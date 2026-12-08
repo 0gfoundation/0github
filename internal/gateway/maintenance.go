@@ -1,0 +1,725 @@
+package gateway
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/ethereum/go-ethereum/crypto"
+
+	"github.com/0gfoundation/0github/internal/org"
+	"github.com/0gfoundation/0github/internal/repack"
+	"github.com/0gfoundation/0github/internal/repo"
+	"github.com/0gfoundation/0github/internal/seal"
+	"github.com/0gfoundation/0github/internal/store"
+)
+
+// Maintenance (design §7): merging an organization's packs means storing the
+// merged pack in its account and deleting the replaced ones, which takes a
+// key of that account. Either the organization gives the gateway one, a
+// maintenance key, and the gateway repacks, re-seals and cleans up by itself;
+// or an admin's client stores the merged pack the gateway prepared, and
+// deletes what the gateway says is due, with the admin's own key.
+
+// Agent is a store acting as one key: the maintenance key.
+type Agent interface {
+	store.Blobs
+	store.Admin
+}
+
+func (s *Server) maintDir() string {
+	if s.MaintDir != "" {
+		return s.MaintDir
+	}
+	return filepath.Join(s.CacheDir, "maint")
+}
+
+func (s *Server) maintKeyPath(orgName string) string {
+	return filepath.Join(s.maintDir(), orgName+".key")
+}
+
+func (s *Server) grace() time.Duration {
+	if s.Grace == 0 {
+		return time.Hour
+	}
+	return s.Grace
+}
+
+// agent is the organization's maintenance key, as a store; nil when the
+// organization gave the gateway none (or this instance does not hold it).
+func (s *Server) agent(ctx context.Context, rec *org.Record) (Agent, *org.Maint, error) {
+	mt, err := org.GetMaint(ctx, s.Streams, *rec)
+	if err != nil || mt == nil || s.As == nil {
+		return nil, nil, err
+	}
+	b, err := os.ReadFile(s.maintKeyPath(rec.Name))
+	if errors.Is(err, os.ErrNotExist) {
+		s.logf("maintenance key of %s (%s) is not on this instance", rec.Name, mt.Address)
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	k, err := crypto.HexToECDSA(strings.TrimSpace(string(b)))
+	if err != nil {
+		return nil, nil, fmt.Errorf("maintenance key of %s: %w", rec.Name, err)
+	}
+	if crypto.PubkeyToAddress(k.PublicKey).Hex() != mt.Address {
+		return nil, nil, fmt.Errorf("maintenance key of %s on disk is not the recorded %s", rec.Name, mt.Address)
+	}
+	a, err := s.As(k)
+	return a, mt, err
+}
+
+func (s *Server) setupMaintenance(w http.ResponseWriter, r *http.Request) {
+	var req MaintenanceRequest
+	c, err := s.authJSON(r, &req)
+	var mt *org.Maint
+	if err == nil {
+		mt, err = s.doSetupMaintenance(r.Context(), c, r.PathValue("org"), req)
+		s.logf("org %s: maintenance key by %s: %v", r.PathValue("org"), c.Wallet, err)
+	}
+	s.reply(w, mt, err)
+}
+
+// doSetupMaintenance makes the organization's maintenance key: the gateway
+// draws a key, registers it for the service principal the owner named with
+// the management key the owner gave (used once, never kept), checks with 0G
+// that it is the organization's account's, and records its public half.
+func (s *Server) doSetupMaintenance(ctx context.Context, c caller, orgName string, req MaintenanceRequest) (*org.Maint, error) {
+	if s.Register == nil || s.As == nil {
+		return nil, fail(http.StatusNotImplemented, "this gateway holds no maintenance keys")
+	}
+	rec, err := s.registry().Lookup(ctx, orgName)
+	if err != nil {
+		return nil, err
+	}
+	if c.KeyOrg != "" {
+		return nil, fail(http.StatusForbidden, "sign with your wallet")
+	}
+	if role, err := s.orgRole(ctx, rec, c.Wallet); err != nil || role != org.Owner {
+		if err == nil {
+			err = fmt.Errorf("%w: only an owner of %s sets its maintenance key", repo.ErrForbidden, rec.Name)
+		}
+		return nil, err
+	}
+	if req.Principal == "" || req.MgmtKey == "" {
+		return nil, fail(http.StatusBadRequest, "name the service principal and give its management key")
+	}
+	k, err := crypto.GenerateKey()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.Register(ctx, req.MgmtKey, rec.Account, req.Principal, k); err != nil {
+		return nil, fail(http.StatusBadRequest, "registering the maintenance key at 0G: %v", err)
+	}
+	a, err := s.As(k)
+	if err != nil {
+		return nil, err
+	}
+	me, err := a.Whoami(ctx)
+	if err != nil {
+		return nil, fail(http.StatusBadGateway, "0G does not vouch for the new key: %v", err)
+	}
+	if me.Account != rec.Account || me.Principal != req.Principal {
+		return nil, fail(http.StatusBadRequest, "the new key is %s/%s at 0G, not %s/%s", me.Account, me.Principal, rec.Account, req.Principal)
+	}
+	if err := os.MkdirAll(s.maintDir(), 0o700); err != nil {
+		return nil, err
+	}
+	tmp := s.maintKeyPath(rec.Name) + ".tmp"
+	if err := os.WriteFile(tmp, []byte(hex.EncodeToString(crypto.FromECDSA(k))), 0o600); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(tmp, s.maintKeyPath(rec.Name)); err != nil {
+		return nil, err
+	}
+	mt := org.Maint{Address: me.Address, Principal: me.Principal, Since: s.now().Unix()}
+	err = s.Streams.Update(ctx, func(tx store.MultiTx) error { return org.PutMaint(tx, *rec, mt) })
+	return &mt, err
+}
+
+// --- repacking ---
+
+// repackAuth resolves a repository c may repack: its admins, and its
+// organization's owners and admins.
+func (s *Server) repackAuth(ctx context.Context, c caller, orgName, name string) (*target, error) {
+	t, err := s.readable(ctx, c, orgName, name)
+	if err != nil {
+		return nil, err
+	}
+	st, err := t.rp.Load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	role, err := s.orgRole(ctx, t.org, c.Wallet)
+	if err != nil {
+		return nil, err
+	}
+	if effective(st.ACL, role, c.Wallet) < repo.RoleAdmin {
+		return nil, fmt.Errorf("%w: only admins repack %s", repo.ErrForbidden, t.name)
+	}
+	return t, nil
+}
+
+func (s *Server) repackHandler(w http.ResponseWriter, r *http.Request) {
+	var req RepackRequest
+	c, err := s.authJSON(r, &req)
+	var resp *RepackResponse
+	if err == nil {
+		var t *target
+		if t, err = s.repackAuth(r.Context(), c, r.PathValue("org"), r.PathValue("name")); err == nil {
+			resp, err = s.repackRepo(r.Context(), t, req.Prune, 0)
+			s.logf("repack %s by %s: %v", t.name, c.Wallet, err)
+		}
+	}
+	s.reply(w, resp, err)
+}
+
+// sealFor seals a built pack under the organization's current epoch, for a
+// private repository; else returns it as is.
+func (s *Server) sealFor(t *target, path string) (string, uint32, bool, error) {
+	if !t.private() {
+		return path, 0, false, nil
+	}
+	epochs := t.ring.Epochs()
+	if len(epochs) == 0 {
+		return "", 0, false, fmt.Errorf("%s has no content key", t.org.Name)
+	}
+	key, err := t.ring.RepoKey(epochs[0], t.rr.ID)
+	if err != nil {
+		return "", 0, false, err
+	}
+	in, err := os.Open(path)
+	if err != nil {
+		return "", 0, false, err
+	}
+	defer in.Close()
+	out, err := os.CreateTemp(s.tmpDir(), "sealed-*.pack")
+	if err != nil {
+		return "", 0, false, err
+	}
+	err = seal.Encrypt(key, epochs[0], in, out)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(out.Name())
+		return "", 0, false, err
+	}
+	return out.Name(), epochs[0], true, nil
+}
+
+// prepared is a merged pack waiting for an admin to store it.
+type prepared struct {
+	Repo   string           `json:"repo"` // org/name
+	Gen    uint64           `json:"gen"`
+	Pushes uint64           `json:"pushes"`
+	Merged []repo.PackEntry `json:"merged"`
+	Entry  repo.PackEntry   `json:"entry"`
+	Prune  bool             `json:"prune"`
+}
+
+func (s *Server) preparedDir() string { return filepath.Join(s.CacheDir, "prepared") }
+
+// repackRepo merges a repository's packs: stored and swapped in with the
+// maintenance key when the organization gave one, else prepared for an
+// admin to store. minPacks 0 uses the default (2); a private repository
+// with packs sealed under an older epoch is repacked whatever its count, so
+// that it is re-sealed.
+func (s *Server) repackRepo(ctx context.Context, t *target, prune bool, minPacks int) (*RepackResponse, error) {
+	unlock := s.lock(t.org.Name + "/" + t.rr.ID)
+	defer unlock()
+	st, err := t.rp.Load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	o := repack.Options{Prune: prune, MinPacks: minPacks, TempDir: s.tmpDir(), Log: s.Log, Grace: s.grace(), Now: s.Now}
+	if t.private() && s.stale(t, st) {
+		o.MinPacks = 1
+	}
+	if why := repack.Worth(st, o); why != "" {
+		return &RepackResponse{Skipped: why}, nil
+	}
+	b, err := repack.Build(ctx, t.name, st, s.packGetter(t, st), o)
+	if err != nil {
+		return nil, err
+	}
+	defer b.Close()
+
+	agent, mt, err := s.agent(ctx, t.org)
+	if err != nil {
+		return nil, err
+	}
+	var entry *repo.PackEntry
+	if b.Path != "" {
+		stored, epoch, sealed, err := s.sealFor(t, b.Path)
+		if err != nil {
+			return nil, err
+		}
+		if stored != b.Path {
+			defer os.Remove(stored)
+		}
+		sum, err := fileSHA(stored)
+		if err != nil {
+			return nil, err
+		}
+		fi, err := os.Stat(stored)
+		if err != nil {
+			return nil, err
+		}
+		if agent == nil {
+			return s.prepare(ctx, t, st, b, stored, sum, fi.Size(), epoch, sealed, prune)
+		}
+		id, err := agent.Put(ctx, stored)
+		if err != nil {
+			return nil, fmt.Errorf("storing the merged pack with the maintenance key: %w", err)
+		}
+		entry = b.Entry(id)
+		entry.SHA256, entry.Size, entry.Sealed, entry.Epoch, entry.Pusher = sum, fi.Size(), sealed, epoch, mt.Address
+	} else if agent == nil {
+		return s.prepare(ctx, t, st, b, "", "", 0, 0, false, prune)
+	}
+	if err := t.rp.ReplacePacks(ctx, st, st.Packs, entry, prune); err != nil {
+		return nil, err
+	}
+	repack.Report(s.Log, t.name, len(st.Packs), entry)
+	return &RepackResponse{Merged: len(st.Packs), Pack: entry}, nil
+}
+
+// prepare keeps a merged pack for an admin to store with their own key.
+func (s *Server) prepare(ctx context.Context, t *target, st *repo.State, b *repack.Built, stored, sum string, size int64, epoch uint32, sealed, prune bool) (*RepackResponse, error) {
+	if stored == "" {
+		return nil, fail(http.StatusConflict, "nothing reachable is left in %s: pruning it to no pack needs the organization's maintenance key", t.name)
+	}
+	id, err := s.Blobs.ID(ctx, stored)
+	if err != nil {
+		return nil, err
+	}
+	entry := b.Entry(id)
+	entry.SHA256, entry.Size, entry.Sealed, entry.Epoch = sum, size, sealed, epoch
+	p := prepared{Repo: t.name, Gen: st.Gen, Pushes: st.Pushes, Merged: st.Packs, Entry: *entry, Prune: prune}
+	dir := filepath.Join(s.preparedDir(), id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	js, _ := json.Marshal(p)
+	if err := os.WriteFile(filepath.Join(dir, "meta.json"), js, 0o600); err != nil {
+		return nil, err
+	}
+	in, err := os.Open(stored)
+	if err != nil {
+		return nil, err
+	}
+	defer in.Close()
+	out, err := os.Create(filepath.Join(dir, "pack"))
+	if err != nil {
+		return nil, err
+	}
+	_, err = io.Copy(out, in)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &RepackResponse{Prepared: &Prepared{ID: id, Size: size, Merged: len(st.Packs)}}, nil
+}
+
+func (s *Server) loadPrepared(t *target, id string) (*prepared, string, error) {
+	if _, err := hex.DecodeString(id); err != nil || len(id) != 64 {
+		return nil, "", fail(http.StatusBadRequest, "bad pack id")
+	}
+	dir := filepath.Join(s.preparedDir(), id)
+	b, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+	if err != nil {
+		return nil, "", fail(http.StatusNotFound, "no prepared pack %s: repack again", id)
+	}
+	var p prepared
+	if err := json.Unmarshal(b, &p); err != nil || p.Repo != t.name {
+		return nil, "", fail(http.StatusNotFound, "no prepared pack %s for %s", id, t.name)
+	}
+	return &p, filepath.Join(dir, "pack"), nil
+}
+
+func (s *Server) getPrepared(w http.ResponseWriter, r *http.Request) {
+	c, err := s.reader(r)
+	var t *target
+	if err == nil {
+		t, err = s.repackAuth(r.Context(), c, r.PathValue("org"), r.PathValue("name"))
+	}
+	var path string
+	if err == nil {
+		_, path, err = s.loadPrepared(t, r.PathValue("id"))
+	}
+	if err != nil {
+		s.reply(w, nil, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	http.ServeFile(w, r, path)
+}
+
+// commitPrepared swaps in a prepared pack an admin stored: it must be a
+// file of the organization's account, uploaded by a key linked to it.
+func (s *Server) commitPrepared(w http.ResponseWriter, r *http.Request) {
+	c, err := s.authJSON(r, nil)
+	var resp *RepackResponse
+	if err == nil {
+		resp, err = s.doCommitPrepared(r.Context(), c, r.PathValue("org"), r.PathValue("name"), r.PathValue("id"))
+		s.logf("repack %s/%s commit by %s: %v", r.PathValue("org"), r.PathValue("name"), c.Wallet, err)
+	}
+	s.reply(w, resp, err)
+}
+
+func (s *Server) doCommitPrepared(ctx context.Context, c caller, orgName, name, id string) (*RepackResponse, error) {
+	t, err := s.repackAuth(ctx, c, orgName, name)
+	if err != nil {
+		return nil, err
+	}
+	p, _, err := s.loadPrepared(t, id)
+	if err != nil {
+		return nil, err
+	}
+	uploaders, err := s.Ledger.Uploaders(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	ours := false
+	for _, u := range uploaders {
+		if ko, err := s.registry().KeyOwner(ctx, u); err == nil && ko != nil && ko.Org == t.org.Name {
+			ours = true
+		}
+	}
+	if !ours {
+		return nil, fail(http.StatusBadRequest, "pack %s is not stored by a key of %s: upload it first", id, t.org.Name)
+	}
+	unlock := s.lock(t.org.Name + "/" + t.rr.ID)
+	defer unlock()
+	entry := p.Entry
+	entry.Pusher = c.Wallet
+	base := &repo.State{Gen: p.Gen, Pushes: p.Pushes}
+	if err := t.rp.ReplacePacks(ctx, base, p.Merged, &entry, p.Prune); err != nil {
+		return nil, err
+	}
+	os.RemoveAll(filepath.Join(s.preparedDir(), id))
+	repack.Report(s.Log, t.name, len(p.Merged), &entry)
+	due, err := s.due(ctx, t)
+	return &RepackResponse{Merged: len(p.Merged), Pack: &entry, Due: due}, err
+}
+
+// stale reports whether a private repository holds packs, or KV values,
+// sealed under an epoch older than the current one.
+func (s *Server) stale(t *target, st *repo.State) bool {
+	epochs := t.ring.Epochs()
+	if len(epochs) == 0 {
+		return false
+	}
+	for _, p := range st.Packs {
+		if p.Sealed && p.Epoch < epochs[0] {
+			return true
+		}
+	}
+	return false
+}
+
+// --- deleting what is no longer needed ---
+
+// due lists the packs past the grace period that may be deleted: retired
+// ones and recorded orphans, neither live in any repository of the
+// organization.
+func (s *Server) due(ctx context.Context, t *target) ([]string, error) {
+	st, err := t.rp.Load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cutoff := s.now().Add(-s.grace()).Unix()
+	var out []string
+	for _, r := range st.Retired {
+		if r.Time <= cutoff {
+			out = append(out, r.ID)
+		}
+	}
+	orphans, err := org.Orphans(ctx, s.Streams, *t.org)
+	if err != nil {
+		return nil, err
+	}
+	for id, at := range orphans {
+		if at <= cutoff && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	var dead []string
+	kv := store.On(s.Streams, t.org.Stream)
+	for _, id := range out {
+		live, err := repo.PackInUse(ctx, kv, id)
+		if err != nil {
+			return nil, err
+		}
+		if !live {
+			dead = append(dead, id)
+		}
+	}
+	return dead, nil
+}
+
+// forget drops the records of packs that were deleted (or are live again):
+// the repository's retired entries, and the organization's orphan entries.
+func (s *Server) forget(ctx context.Context, t *target, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := t.rp.Forget(ctx, ids...); err != nil {
+		return err
+	}
+	return s.Streams.Update(ctx, func(tx store.MultiTx) error {
+		for _, id := range ids {
+			if err := tx.Delete(t.org.Stream, []byte("orphan/"+id)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Server) dueHandler(w http.ResponseWriter, r *http.Request) {
+	c, err := s.reader(r)
+	var t *target
+	var due []string
+	if err == nil {
+		t, err = s.repackAuth(r.Context(), c, r.PathValue("org"), r.PathValue("name"))
+	}
+	if err == nil {
+		due, err = s.due(r.Context(), t)
+	}
+	s.reply(w, RepackResponse{Due: due}, err)
+}
+
+// forgetHandler forgets packs an admin deleted with their own key: only
+// those due, and only once 0G no longer holds them for the organization.
+func (s *Server) forgetHandler(w http.ResponseWriter, r *http.Request) {
+	var req ForgetRequest
+	c, err := s.authJSON(r, &req)
+	var t *target
+	if err == nil {
+		t, err = s.repackAuth(r.Context(), c, r.PathValue("org"), r.PathValue("name"))
+	}
+	if err == nil {
+		err = s.doForget(r.Context(), t, req.IDs)
+	}
+	s.reply(w, map[string]int{"forgotten": len(req.IDs)}, err)
+}
+
+func (s *Server) doForget(ctx context.Context, t *target, ids []string) error {
+	due, err := s.due(ctx, t)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if !slices.Contains(due, id) {
+			return fail(http.StatusBadRequest, "pack %s is not due for deletion", id)
+		}
+		up, err := s.Ledger.Uploaders(ctx, id)
+		if err != nil {
+			return err
+		}
+		for _, u := range up {
+			if ko, err := s.registry().KeyOwner(ctx, u); err == nil && ko != nil && ko.Org == t.org.Name {
+				return fail(http.StatusConflict, "pack %s is still stored in %s's account: delete it first", id, t.org.Name)
+			}
+		}
+	}
+	return s.forget(ctx, t, ids)
+}
+
+// sweep deletes what is due with the maintenance key and forgets it.
+func (s *Server) sweep(ctx context.Context, t *target, agent Agent) (repack.SweepResult, error) {
+	var res repack.SweepResult
+	due, err := s.due(ctx, t)
+	if err != nil {
+		return res, err
+	}
+	var done []string
+	for _, id := range due {
+		err := agent.Delete(ctx, id)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			res.NotOurs++
+		case err != nil:
+			s.logf("sweep %s: delete %.12s: %v", t.name, id, err)
+			continue
+		default:
+			res.Deleted++
+		}
+		done = append(done, id)
+	}
+	return res, s.forget(ctx, t, done)
+}
+
+// --- re-sealing a private repository's KV values ---
+
+// reseal re-seals a private repository's KV values and name under the
+// current epoch, in one transaction, once a member was removed: from then
+// on only the current members' keys open them.
+func (s *Server) reseal(ctx context.Context, t *target) error {
+	epochs := t.ring.Epochs()
+	if !t.private() || len(epochs) == 0 || t.rr.Epoch >= epochs[0] {
+		return nil
+	}
+	unlock := s.lock(t.org.Name + "/" + t.rr.ID)
+	defer unlock()
+	_, short, _ := strings.Cut(t.name, "/")
+	next := *t.rr
+	next.Epoch = epochs[0]
+	if err := t.ring.SealName(&next, short); err != nil {
+		return err
+	}
+	oldCodec, newCodec := t.rp.Codec, mustCodec(t.ring, next)
+	oldH, err := t.ring.NameHMAC(t.rr.Epoch)
+	if err != nil {
+		return err
+	}
+	newH, _ := t.ring.NameHMAC(next.Epoch)
+	prefix := "r/" + t.rr.ID + "/"
+	return s.Streams.Update(ctx, func(tx store.MultiTx) error {
+		kvs, err := tx.Scan(ctx, t.org.Stream, []byte(prefix))
+		if err != nil {
+			return err
+		}
+		for _, kv := range kvs {
+			k := string(kv.Key)
+			v, err := oldCodec.Open(k, kv.Value)
+			if err != nil {
+				return err
+			}
+			nk := k
+			if strings.HasPrefix(k, prefix+"ref/") {
+				var e repo.RefEntry
+				if err := json.Unmarshal(v, &e); err != nil {
+					return err
+				}
+				nk = prefix + "ref/" + newCodec.Name(e.Name)
+			}
+			sealed, err := newCodec.Seal(nk, v)
+			if err != nil {
+				return err
+			}
+			if nk != k {
+				if err := tx.Delete(t.org.Stream, kv.Key); err != nil {
+					return err
+				}
+			}
+			if err := tx.Put(t.org.Stream, []byte(nk), sealed); err != nil {
+				return err
+			}
+		}
+		if err := tx.Delete(t.org.Stream, []byte(org.RepoName(short, true, oldH))); err != nil {
+			return err
+		}
+		if err := tx.Put(t.org.Stream, []byte(org.RepoName(short, true, newH)), jsonBytes(next.ID)); err != nil {
+			return err
+		}
+		stored := next
+		stored.Name = ""
+		return tx.Put(t.org.Stream, []byte("repo/"+next.ID), jsonBytes(stored))
+	})
+}
+
+func mustCodec(ring *org.Keyring, rr org.RepoRec) repo.Codec {
+	c, _ := ring.Codec(rr)
+	return c
+}
+
+func jsonBytes(v any) []byte { b, _ := json.Marshal(v); return b }
+
+// --- the maintenance pass ---
+
+// Maintain runs one maintenance pass over every organization that gave this
+// gateway its maintenance key: for each repository, re-seal a private one
+// after a removal, repack when it has minPacks packs or more (or holds packs
+// sealed under an older epoch), and delete what is due.
+func (s *Server) Maintain(ctx context.Context, minPacks int) error {
+	recs, err := s.registry().Orgs(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for i := range recs {
+		rec := &recs[i]
+		agent, _, err := s.agent(ctx, rec)
+		if err != nil || agent == nil {
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", rec.Name, err))
+			}
+			continue
+		}
+		ring, err := s.keyring(ctx, rec)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		repos, err := org.Repos(ctx, s.Streams, *rec)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, rr := range repos {
+			name, err := ring.OpenName(rr)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if err := s.maintainRepo(ctx, rec.Name, name, agent, minPacks); err != nil {
+				errs = append(errs, fmt.Errorf("%s/%s: %w", rec.Name, name, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (s *Server) maintainRepo(ctx context.Context, orgName, name string, agent Agent, minPacks int) error {
+	t, err := s.resolve(ctx, orgName, name)
+	if err != nil {
+		return err
+	}
+	if err := s.reseal(ctx, t); err != nil {
+		return fmt.Errorf("re-seal: %w", err)
+	}
+	if t, err = s.resolve(ctx, orgName, name); err != nil {
+		return err
+	}
+	if _, err := s.repackRepo(ctx, t, false, minPacks); err != nil && !errors.Is(err, repo.ErrStale) {
+		return fmt.Errorf("repack: %w", err)
+	}
+	res, err := s.sweep(ctx, t, agent)
+	if res.Deleted+res.NotOurs > 0 {
+		s.logf("sweep %s: deleted %d, not the account's %d", t.name, res.Deleted, res.NotOurs)
+	}
+	return err
+}
+
+// RunMaintenance runs Maintain every interval until ctx ends.
+func (s *Server) RunMaintenance(ctx context.Context, every time.Duration, minPacks int) {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		if err := s.Maintain(ctx, minPacks); err != nil {
+			s.logf("maintenance: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}

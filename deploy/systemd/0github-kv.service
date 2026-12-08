@@ -1,0 +1,17 @@
+# zg_kv: the 0G Storage v2 KV node the gateway reads and commits through.
+# Its API has no authentication, so kv.toml must keep `listen` on loopback.
+[Unit]
+Description=0github zg_kv (0G Storage v2 KV)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=0github
+WorkingDirectory=/var/lib/0github
+ExecStart=/opt/0github/zg_kv -config /etc/0github/kv.toml
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

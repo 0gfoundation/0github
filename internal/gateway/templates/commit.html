@@ -1,0 +1,24 @@
+{{define "content"}}
+{{$r := .Repo}}{{$d := .Data}}{{$c := $d.Commit}}
+<div class="box">
+  <div class="boxhead" style="display:block">
+    <h2 class="page" style="margin:0">{{$c.Subject}}</h2>
+    {{if $c.Body}}<div class="commitmsg">{{$c.Body}}</div>{{end}}
+  </div>
+  <div class="boxhead small">
+    <span class="grow"><b>{{$c.Author}}</b> <span class="muted">&lt;{{$c.Email}}&gt; committed {{ago $c.Time}} ({{date $c.Time}})</span></span>
+    <span class="muted">{{if $c.Parents}}parent{{if gt (len $c.Parents) 1}}s{{end}} {{range $c.Parents}}<a class="sha" href="/{{$r.Name}}/-/commit/{{.}}">{{short .}}</a> {{end}}{{else}}root commit{{end}}</span>
+    <span class="sha">{{$c.OID}}</span>
+    <a class="btn" href="/{{$r.Name}}/-/tree/{{$c.OID}}">Browse files</a>
+  </div>
+</div>
+{{if $d.Stat}}<div class="box"><div class="code"><table><tr><td>{{$d.Stat}}</td></tr></table></div></div>{{end}}
+{{range $d.Files}}
+<div class="box">
+  <div class="boxhead"><span class="grow mono">{{.Name}}</span>
+    <a class="small" href="/{{$r.Name}}/-/blob/{{$c.OID}}/{{.Name}}">view file</a></div>
+  <div class="code diff"><table>{{range .Lines}}<tr class="{{.Kind}}"><td>{{.Text}}</td></tr>{{end}}</table></div>
+</div>
+{{end}}
+{{if $d.Truncated}}<p class="muted">The diff is too large to show in full. Clone the repository to see all of it.</p>{{end}}
+{{end}}

@@ -1,0 +1,983 @@
+package gateway
+
+import (
+	"bytes"
+	"embed"
+	"fmt"
+	"html/template"
+	"io/fs"
+	"net/http"
+	"path"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/extension"
+
+	"github.com/0gfoundation/0github/internal/gitx"
+	"github.com/0gfoundation/0github/internal/org"
+	"github.com/0gfoundation/0github/internal/repo"
+)
+
+// The web UI: a read-only repository browser over the gateway's mirrors.
+// Pages are rendered on the server with html/template, which escapes every
+// value. Writes stay with git and git-0g.
+//
+//	GET /                                  organizations and their repositories
+//	GET /{org}                             an organization: repositories, members
+//	GET /{ns}/{name}                       the default branch's tree and README
+//	GET /{ns}/{name}/-/tree/{ref}/{path}   a directory
+//	GET /{ns}/{name}/-/blob/{ref}/{path}   a file
+//	GET /{ns}/{name}/-/raw/{ref}/{path}    a file's bytes, sandboxed
+//	GET /{ns}/{name}/-/commits/{ref}[/{path}]
+//	GET /{ns}/{name}/-/commit/{sha}        a commit and its diff
+//	GET /{ns}/{name}/-/refs                branches and tags, with who signed each
+//
+// A ref may contain slashes: the longest branch or tag name that prefixes
+// the rest of the path is the ref.
+
+//go:embed templates
+var templateFS embed.FS
+
+const (
+	maxBlobView = 1 << 20  // larger files show a raw link only
+	maxRawBytes = 64 << 20 // the raw endpoint's ceiling
+	maxDiff     = 2 << 20
+	commitsPage = 50
+)
+
+var markdown = goldmark.New(goldmark.WithExtensions(extension.GFM)) // raw HTML is dropped (no WithUnsafe)
+
+var pages = map[string]*template.Template{}
+
+func init() {
+	funcs := template.FuncMap{
+		"short":     func(s string) string { return shorten(s, 7) },
+		"shortAddr": shortAddr,
+		"ago":       ago,
+		"size":      humanSize,
+		"join":      func(a, b string) string { return strings.TrimPrefix(a+"/"+b, "/") },
+		"crumbs":    crumbs,
+		"inc":       func(i int) int { return i + 1 },
+		"dec":       func(i int) int { return i - 1 },
+		"date":      func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") },
+		"unix":      func(n int64) time.Time { return time.Unix(n, 0) },
+		"base":      path.Base,
+		"parent": func(p string) string {
+			if d := path.Dir(p); d != "." {
+				return d
+			}
+			return ""
+		},
+		"inBranches": func(rv *repoView) bool {
+			for _, b := range rv.Branches {
+				if b == rv.Ref {
+					return true
+				}
+			}
+			return false
+		},
+	}
+	entries, err := fs.Glob(templateFS, "templates/*.html")
+	if err != nil {
+		panic(err)
+	}
+	for _, e := range entries {
+		name := path.Base(e)
+		if name == "layout.html" {
+			continue
+		}
+		pages[name] = template.Must(template.New("layout.html").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", e))
+	}
+}
+
+// registerUI mounts the UI as the mux's catch-all: the API's /v1/...
+// patterns are more specific and win, and the UI dispatches the rest itself
+// (patterns for both would overlap ambiguously, e.g. /v1/repos/-/refs).
+func (s *Server) registerUI(mux *http.ServeMux) {
+	mux.HandleFunc("GET /", s.uiDispatch)
+	mux.HandleFunc("POST /", s.uiPost)
+}
+
+// uiPost dispatches the UI's forms and sign-in calls.
+func (s *Server) uiPost(w http.ResponseWriter, r *http.Request) {
+	segs := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	switch {
+	case r.URL.Path == "/-/auth/challenge":
+		s.authChallenge(w, r)
+	case r.URL.Path == "/-/auth/login":
+		s.authLogin(w, r)
+	case r.URL.Path == "/-/auth/logout":
+		s.authLogout(w, r)
+	case r.URL.Path == "/-/new":
+		s.uiNewRepo(w, r)
+	case len(segs) == 3 && segs[1] == "-" && segs[2] == "members":
+		s.uiOrgMembers(w, r, segs[0])
+	case len(segs) == 5 && segs[2] == "-" && segs[3] == "settings":
+		r.SetPathValue("ns", segs[0])
+		r.SetPathValue("name", segs[1])
+		s.uiSettingsPost(w, r, segs[4])
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (s *Server) uiDispatch(w http.ResponseWriter, r *http.Request) {
+	segs := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	switch {
+	case r.URL.Path == "/":
+		s.uiHome(w, r)
+		return
+	case r.URL.Path == "/-/new":
+		s.uiNewForm(w, r)
+		return
+	case len(segs) == 1 && segs[0] != "-":
+		s.uiOrg(w, r, segs[0])
+		return
+	case len(segs) == 2:
+		r.SetPathValue("ns", segs[0])
+		r.SetPathValue("name", segs[1])
+		s.uiRepo(w, r)
+		return
+	case len(segs) >= 4 && segs[2] == "-":
+		r.SetPathValue("ns", segs[0])
+		r.SetPathValue("name", segs[1])
+		rest := strings.Join(segs[4:], "/")
+		r.SetPathValue("rest", rest)
+		r.SetPathValue("sha", rest)
+		switch segs[3] {
+		case "tree":
+			s.uiTree(w, r)
+			return
+		case "blob":
+			s.uiBlob(w, r)
+			return
+		case "raw":
+			s.uiRaw(w, r)
+			return
+		case "commits":
+			s.uiCommits(w, r)
+			return
+		case "commit":
+			s.uiCommit(w, r)
+			return
+		case "refs", "settings":
+			if rest == "" && segs[3] == "refs" {
+				s.uiRefs(w, r)
+				return
+			}
+			if rest == "" {
+				s.uiSettings(w, r)
+				return
+			}
+		}
+	}
+	s.notFound(w, r, page{}, "No such page.")
+}
+
+// page is what every page's layout reads.
+type page struct {
+	Title string
+	Repo  *repoView // nil outside a repository
+	Tab   string    // code | commits | refs | settings
+	Data  any
+
+	// Set by render from the request.
+	User  string    // the signed-in address, "" if none
+	CSRF  string    // the token forms carry
+	Role  repo.Role // User's role in Repo
+	Flash *flashMsg
+}
+
+// IsAdmin and IsOwner say what the signed-in user may manage here.
+func (p page) IsAdmin() bool { return p.Role >= repo.RoleAdmin }
+func (p page) IsOwner() bool { return p.Role == repo.RoleOwner }
+
+func (s *Server) withUser(w http.ResponseWriter, r *http.Request, p *page) {
+	user, cookie := s.sessionUser(r)
+	p.User, p.CSRF = user, s.csrfToken(cookie)
+	if p.Repo != nil {
+		p.Role = effective(p.Repo.ACL, p.Repo.OrgRole, user)
+	}
+	p.Flash = takeFlash(w, r)
+}
+
+type repoView struct {
+	Name, NS, Short string
+	Private         bool
+	OrgRole         org.Role // the signed-in user's, in the repository's organization
+	Ref             string   // the ref being browsed, "" if none
+	Head            string   // the default branch's short name
+	Branches        []string
+	ACL             *repo.ACL
+	Empty           bool
+}
+
+func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, p page) {
+	s.withUser(w, r, &p)
+	var buf bytes.Buffer
+	if err := pages[name].Execute(&buf, p); err != nil {
+		s.logf("render %s: %v", name, err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' https: data:; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+	w.WriteHeader(status)
+	w.Write(buf.Bytes())
+}
+
+func (s *Server) notFound(w http.ResponseWriter, r *http.Request, p page, what string) {
+	p.Title = "Not found"
+	p.Data = what
+	s.render(w, r, http.StatusNotFound, "notfound.html", p)
+}
+
+// browse is an opened repository: its state, and a mirror holding it.
+type browse struct {
+	rp *repo.Repo
+	t  *target
+	st *repo.State
+	g  *gitx.Git
+	rv *repoView
+}
+
+// open resolves the page's repository for the signed-in user: a private
+// one is "not found" to anyone but its organization's members.
+func (s *Server) open(w http.ResponseWriter, r *http.Request) (*browse, bool) {
+	user, _ := s.sessionUser(r)
+	t, err := s.readable(r.Context(), caller{Signer: user, Wallet: user}, r.PathValue("ns"), r.PathValue("name"))
+	if err != nil {
+		if statusOf(err) == http.StatusInternalServerError {
+			s.uiError(w, err)
+		} else {
+			s.notFound(w, r, page{}, "No repository named "+r.PathValue("ns")+"/"+r.PathValue("name")+".")
+		}
+		return nil, false
+	}
+	st, err := t.rp.Load(r.Context())
+	if err != nil {
+		s.uiError(w, err)
+		return nil, false
+	}
+	unlock := s.lock(t.org.Name + "/" + t.rr.ID)
+	g, st, err := s.mirror(r.Context(), t, st)
+	unlock()
+	if err != nil {
+		s.uiError(w, err)
+		return nil, false
+	}
+	orgRole, err := s.orgRole(r.Context(), t.org, user)
+	if err != nil {
+		s.uiError(w, err)
+		return nil, false
+	}
+	rp := t.rp
+	ns, short, _ := strings.Cut(rp.Name, "/")
+	rv := &repoView{Name: rp.Name, NS: ns, Short: short, Private: t.private(), OrgRole: orgRole, ACL: st.ACL, Empty: len(st.Refs) == 0}
+	for name := range st.Refs {
+		if b, ok := strings.CutPrefix(name, "refs/heads/"); ok {
+			rv.Branches = append(rv.Branches, b)
+		}
+	}
+	sort.Strings(rv.Branches)
+	rv.Head = strings.TrimPrefix(st.Head, "refs/heads/")
+	if _, ok := st.Refs[st.Head]; !ok {
+		rv.Head = ""
+		if len(rv.Branches) > 0 {
+			rv.Head = rv.Branches[0]
+		}
+	}
+	return &browse{rp: rp, t: t, st: st, g: g, rv: rv}, true
+}
+
+func (s *Server) uiError(w http.ResponseWriter, err error) {
+	s.logf("ui: %v", err)
+	http.Error(w, "internal error", http.StatusInternalServerError)
+}
+
+// resolve splits rest into a ref (branch, tag or full commit id), the commit
+// it names, and a path within it.
+func (b *browse) resolve(rest string) (ref, commit, p string, ok bool) {
+	rest = strings.Trim(rest, "/")
+	best := ""
+	var bestOID string
+	for full, e := range b.st.Refs {
+		var short string
+		switch {
+		case strings.HasPrefix(full, "refs/heads/"):
+			short = strings.TrimPrefix(full, "refs/heads/")
+		case strings.HasPrefix(full, "refs/tags/"):
+			short = strings.TrimPrefix(full, "refs/tags/")
+			if _, isBranch := b.st.Refs["refs/heads/"+short]; isBranch {
+				continue // a branch wins over a tag of the same name
+			}
+		default:
+			continue
+		}
+		if (rest == short || strings.HasPrefix(rest, short+"/")) && len(short) > len(best) {
+			best, bestOID = short, e.OID
+		}
+	}
+	if best == "" {
+		first, _, _ := strings.Cut(rest, "/")
+		if !gitx.SHARE.MatchString(first) {
+			return "", "", "", false
+		}
+		best, bestOID = first, first
+	}
+	c, err := b.g.Peel(bestOID)
+	if err != nil {
+		return "", "", "", false
+	}
+	p = strings.Trim(strings.TrimPrefix(rest, best), "/")
+	if !validPath(p) {
+		return "", "", "", false
+	}
+	return best, c, p, true
+}
+
+func validPath(p string) bool {
+	if p == "" {
+		return true
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// ---- pages ----
+
+type homeOrg struct {
+	Org   org.Record
+	Role  org.Role
+	Repos []homeRow
+}
+
+type homeRow struct {
+	Name, Head string
+	Private    bool
+	Refs       int
+	Pushed     time.Time
+}
+
+// uiHome lists every organization and the repositories the signed-in user
+// may see in it, the user's own organizations first.
+func (s *Server) uiHome(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	user, _ := s.sessionUser(r)
+	recs, err := s.registry().Orgs(ctx)
+	if err != nil {
+		s.uiError(w, err)
+		return
+	}
+	var orgs []homeOrg
+	for _, rec := range recs {
+		v, err := s.orgView(ctx, caller{Signer: user, Wallet: user}, rec.Name)
+		if err != nil {
+			s.uiError(w, err)
+			return
+		}
+		ho := homeOrg{Org: rec, Role: v.Role}
+		for _, rs := range v.Repos {
+			row := homeRow{Name: rec.Name + "/" + rs.Name, Private: rs.Visibility == org.Private}
+			if t, err := s.resolve(ctx, rec.Name, rs.Name); err == nil {
+				if st, err := t.rp.Load(ctx); err == nil {
+					row.Refs, row.Head = len(st.Refs), strings.TrimPrefix(st.Head, "refs/heads/")
+					for _, e := range st.Refs {
+						if e.Update != nil && time.Unix(e.Update.Time, 0).After(row.Pushed) {
+							row.Pushed = time.Unix(e.Update.Time, 0)
+						}
+					}
+				}
+			}
+			ho.Repos = append(ho.Repos, row)
+		}
+		sort.SliceStable(ho.Repos, func(i, j int) bool { return ho.Repos[i].Pushed.After(ho.Repos[j].Pushed) })
+		orgs = append(orgs, ho)
+	}
+	sort.SliceStable(orgs, func(i, j int) bool { return orgs[i].Role.Rank() > orgs[j].Role.Rank() })
+	s.render(w, r, http.StatusOK, "home.html", page{Title: "Organizations", Data: orgs})
+}
+
+// uiOrg shows an organization: its repositories, and to members its members.
+func (s *Server) uiOrg(w http.ResponseWriter, r *http.Request, name string) {
+	user, _ := s.sessionUser(r)
+	v, err := s.orgView(r.Context(), caller{Signer: user, Wallet: user}, name)
+	if err != nil {
+		if statusOf(err) == http.StatusInternalServerError {
+			s.uiError(w, err)
+		} else {
+			s.notFound(w, r, page{}, "No organization named "+name+".")
+		}
+		return
+	}
+	s.render(w, r, http.StatusOK, "org.html", page{Title: name, Data: v})
+}
+
+// uiOrgMembers applies the organization page's member form; the rules are
+// the organization's (org.Registry.SetMember), not the page's.
+func (s *Server) uiOrgMembers(w http.ResponseWriter, r *http.Request, name string) {
+	user, ok := s.formUser(w, r)
+	if !ok {
+		return
+	}
+	addr := repo.Addr(r.PostFormValue("address"))
+	role := r.PostFormValue("role")
+	var err error
+	if addr == "" {
+		err = fmt.Errorf("%q is not an address", r.PostFormValue("address"))
+	} else {
+		err = s.setOrgMember(r.Context(), caller{Signer: user, Wallet: user}, name, addr, role)
+	}
+	if err != nil {
+		flash(w, "err", userMessage(err))
+	} else {
+		s.logf("org %s: %s → %s by %s (web)", name, addr, role, user)
+		msg := shortAddr(addr) + " is now " + role + "."
+		if role == "none" {
+			msg = shortAddr(addr) + " is no longer a member. New pushes to private repositories are sealed from them."
+		}
+		flash(w, "ok", msg)
+	}
+	http.Redirect(w, r, "/"+name, http.StatusSeeOther)
+}
+
+type treeData struct {
+	Path    string
+	Entries []gitx.TreeEntry
+	Last    *gitx.Commit
+	Count   int
+	Readme  *fileView
+}
+
+func (s *Server) uiRepo(w http.ResponseWriter, r *http.Request) {
+	b, ok := s.open(w, r)
+	if !ok {
+		return
+	}
+	if b.rv.Empty || b.rv.Head == "" {
+		s.render(w, r, http.StatusOK, "empty.html", page{Title: b.rp.Name, Repo: b.rv, Tab: "code"})
+		return
+	}
+	s.tree(w, r, b, b.rv.Head, b.st.Refs["refs/heads/"+b.rv.Head].OID, "")
+}
+
+func (s *Server) uiTree(w http.ResponseWriter, r *http.Request) {
+	b, ok := s.open(w, r)
+	if !ok {
+		return
+	}
+	ref, commit, p, ok := b.resolve(r.PathValue("rest"))
+	if !ok {
+		s.notFound(w, r, page{Repo: b.rv, Tab: "code"}, "No such branch, tag or path.")
+		return
+	}
+	s.tree(w, r, b, ref, commit, p)
+}
+
+func (s *Server) tree(w http.ResponseWriter, r *http.Request, b *browse, ref, commit, p string) {
+	b.rv.Ref = ref
+	pg := page{Title: b.rp.Name, Repo: b.rv, Tab: "code"}
+	if t := b.g.ObjectType(commit + ":" + p); t != "tree" {
+		s.notFound(w, r, pg, "No directory "+p+" at "+ref+".")
+		return
+	}
+	entries, err := b.g.LsTree(commit, p)
+	if err != nil {
+		s.uiError(w, err)
+		return
+	}
+	d := treeData{Path: p, Entries: entries}
+	if cs, err := b.g.Log(commit, p, 1, 0); err == nil && len(cs) == 1 {
+		d.Last = &cs[0]
+	}
+	if p == "" {
+		d.Count = b.g.CommitCount(commit)
+	}
+	for _, e := range entries {
+		if e.Type == "blob" && strings.HasPrefix(strings.ToLower(e.Name), "readme") {
+			if fv, err := s.fileView(b, commit, path.Join(p, e.Name), false); err == nil {
+				d.Readme = fv
+			}
+			break
+		}
+	}
+	if p != "" {
+		pg.Title = p + " · " + b.rp.Name
+	}
+	pg.Data = d
+	s.render(w, r, http.StatusOK, "tree.html", pg)
+}
+
+type fileView struct {
+	Path     string
+	Size     int64
+	Binary   bool
+	TooLarge bool
+	Lines    []string
+	Markdown template.HTML // set when rendered
+	Last     *gitx.Commit
+}
+
+func (s *Server) fileView(b *browse, commit, p string, plain bool) (*fileView, error) {
+	data, size, err := b.g.ReadBlob(commit, p, maxBlobView)
+	if err != nil {
+		return nil, err
+	}
+	fv := &fileView{Path: p, Size: size}
+	switch {
+	case size > maxBlobView:
+		fv.TooLarge = true
+	case isBinary(data):
+		fv.Binary = true
+	case !plain && strings.EqualFold(path.Ext(p), ".md"):
+		var buf bytes.Buffer
+		if err := markdown.Convert(data, &buf); err != nil {
+			return nil, err
+		}
+		fv.Markdown = template.HTML(buf.String()) // goldmark escapes text and drops raw HTML
+	default:
+		text := strings.TrimSuffix(string(data), "\n")
+		fv.Lines = strings.Split(text, "\n")
+	}
+	return fv, nil
+}
+
+func isBinary(b []byte) bool {
+	head := b
+	if len(head) > 8000 {
+		head = head[:8000]
+	}
+	return bytes.IndexByte(head, 0) >= 0 || !utf8.Valid(head[:utf8ValidPrefix(head)])
+}
+
+// utf8ValidPrefix trims a rune cut off at the end of a prefix.
+func utf8ValidPrefix(b []byte) int {
+	n := len(b)
+	for i := 0; i < 3 && n > 0 && !utf8.Valid(b[:n]); i++ {
+		n--
+	}
+	return n
+}
+
+func (s *Server) uiBlob(w http.ResponseWriter, r *http.Request) {
+	b, ok := s.open(w, r)
+	if !ok {
+		return
+	}
+	ref, commit, p, ok := b.resolve(r.PathValue("rest"))
+	pg := page{Repo: b.rv, Tab: "code"}
+	if !ok || p == "" || b.g.ObjectType(commit+":"+p) != "blob" {
+		s.notFound(w, r, pg, "No such file.")
+		return
+	}
+	b.rv.Ref = ref
+	fv, err := s.fileView(b, commit, p, r.URL.Query().Get("plain") == "1")
+	if err != nil {
+		s.uiError(w, err)
+		return
+	}
+	if cs, err := b.g.Log(commit, p, 1, 0); err == nil && len(cs) == 1 {
+		fv.Last = &cs[0]
+	}
+	pg.Title = p + " · " + b.rp.Name
+	pg.Data = fv
+	s.render(w, r, http.StatusOK, "blob.html", pg)
+}
+
+// uiRaw serves a file's bytes as an attachment-safe download: never as HTML
+// on the gateway's origin.
+func (s *Server) uiRaw(w http.ResponseWriter, r *http.Request) {
+	b, ok := s.open(w, r)
+	if !ok {
+		return
+	}
+	_, commit, p, ok := b.resolve(r.PathValue("rest"))
+	if !ok || p == "" || b.g.ObjectType(commit+":"+p) != "blob" {
+		http.NotFound(w, r)
+		return
+	}
+	data, size, err := b.g.ReadBlob(commit, p, maxRawBytes)
+	if err != nil {
+		s.uiError(w, err)
+		return
+	}
+	if size > maxRawBytes {
+		http.Error(w, "file too large for the browser: clone the repository", http.StatusRequestEntityTooLarge)
+		return
+	}
+	ct := "text/plain; charset=utf-8"
+	if isBinary(data) {
+		ct = "application/octet-stream"
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", path.Base(p)))
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	w.Write(data)
+}
+
+type commitsData struct {
+	Path    string
+	Commits []gitx.Commit
+	Page    int
+	More    bool
+}
+
+func (s *Server) uiCommits(w http.ResponseWriter, r *http.Request) {
+	b, ok := s.open(w, r)
+	if !ok {
+		return
+	}
+	pg := page{Repo: b.rv, Tab: "commits"}
+	ref, commit, p, ok := b.resolve(r.PathValue("rest"))
+	if !ok {
+		s.notFound(w, r, pg, "No such branch, tag or path.")
+		return
+	}
+	b.rv.Ref = ref
+	n, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	n = max(n, 1)
+	cs, err := b.g.Log(commit, p, commitsPage+1, (n-1)*commitsPage)
+	if err != nil {
+		s.uiError(w, err)
+		return
+	}
+	d := commitsData{Path: p, Page: n, More: len(cs) > commitsPage}
+	if d.More {
+		cs = cs[:commitsPage]
+	}
+	d.Commits = cs
+	pg.Title = "Commits · " + b.rp.Name
+	pg.Data = d
+	s.render(w, r, http.StatusOK, "commits.html", pg)
+}
+
+type diffFile struct {
+	Name  string
+	Lines []diffLine
+}
+
+type diffLine struct {
+	Kind string // add | del | hunk | meta | ctx
+	Text string
+}
+
+type commitData struct {
+	Commit    gitx.Commit
+	Stat      string
+	Files     []diffFile
+	Truncated bool
+}
+
+func (s *Server) uiCommit(w http.ResponseWriter, r *http.Request) {
+	b, ok := s.open(w, r)
+	if !ok {
+		return
+	}
+	pg := page{Repo: b.rv, Tab: "commits"}
+	sha := r.PathValue("sha")
+	if !gitx.SHARE.MatchString(sha) || b.g.ObjectType(sha) != "commit" {
+		s.notFound(w, r, pg, "No such commit.")
+		return
+	}
+	c, err := b.g.CommitInfo(sha)
+	if err != nil {
+		s.uiError(w, err)
+		return
+	}
+	raw, truncated, err := b.g.Diff(sha, maxDiff)
+	if err != nil {
+		s.uiError(w, err)
+		return
+	}
+	d := commitData{Commit: c, Truncated: truncated}
+	d.Stat, d.Files = parseDiff(string(raw))
+	pg.Title = c.Subject + " · " + b.rp.Name
+	pg.Data = d
+	s.render(w, r, http.StatusOK, "commit.html", pg)
+}
+
+// parseDiff splits diff-tree --stat -p output into its stat and per-file
+// line lists.
+func parseDiff(raw string) (string, []diffFile) {
+	var stat strings.Builder
+	var files []diffFile
+	for _, l := range strings.Split(strings.TrimRight(raw, "\n"), "\n") {
+		if strings.HasPrefix(l, "diff --git ") {
+			name := l[len("diff --git "):]
+			if i := strings.Index(name, " b/"); i >= 0 {
+				name = name[i+3:]
+			}
+			files = append(files, diffFile{Name: name})
+			continue
+		}
+		if len(files) == 0 {
+			stat.WriteString(l + "\n")
+			continue
+		}
+		f := &files[len(files)-1]
+		kind := "ctx"
+		switch {
+		case strings.HasPrefix(l, "@@"):
+			kind = "hunk"
+		case strings.HasPrefix(l, "+++"), strings.HasPrefix(l, "---"),
+			strings.HasPrefix(l, "index "), strings.HasPrefix(l, "new file"),
+			strings.HasPrefix(l, "deleted file"), strings.HasPrefix(l, "similarity"),
+			strings.HasPrefix(l, "rename "), strings.HasPrefix(l, "Binary files"):
+			kind = "meta"
+		case strings.HasPrefix(l, "+"):
+			kind = "add"
+		case strings.HasPrefix(l, "-"):
+			kind = "del"
+		}
+		f.Lines = append(f.Lines, diffLine{Kind: kind, Text: l})
+	}
+	return strings.TrimSpace(stat.String()), files
+}
+
+type refRow struct {
+	Name, Kind, OID string
+	Commit          *gitx.Commit
+	Signer          string
+	Signed          time.Time
+	Verified        bool
+	HasStatement    bool
+	Protected       bool
+	Default         bool
+}
+
+func (s *Server) uiRefs(w http.ResponseWriter, r *http.Request) {
+	b, ok := s.open(w, r)
+	if !ok {
+		return
+	}
+	var rows []refRow
+	for full, e := range b.st.Refs {
+		row := refRow{OID: e.OID, Protected: b.st.ACL.IsProtected(full), Default: full == b.st.Head}
+		switch {
+		case strings.HasPrefix(full, "refs/heads/"):
+			row.Name, row.Kind = strings.TrimPrefix(full, "refs/heads/"), "branch"
+		case strings.HasPrefix(full, "refs/tags/"):
+			row.Name, row.Kind = strings.TrimPrefix(full, "refs/tags/"), "tag"
+		default:
+			row.Name, row.Kind = full, "other"
+		}
+		if c, err := b.g.Peel(e.OID); err == nil {
+			if ci, err := b.g.CommitInfo(c); err == nil {
+				row.Commit = &ci
+			}
+		}
+		if e.Update != nil {
+			row.HasStatement = true
+			row.Signer = e.Update.Signer
+			row.Signed = time.Unix(e.Update.Time, 0)
+			row.Verified = e.Update.Verify(b.rp.Name, full, e.OID) == nil
+		}
+		rows = append(rows, row)
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Kind != rows[j].Kind {
+			return rows[i].Kind < rows[j].Kind
+		}
+		if rows[i].Default != rows[j].Default {
+			return rows[i].Default
+		}
+		return rows[i].Name < rows[j].Name
+	})
+	s.render(w, r, http.StatusOK, "refs.html", page{Title: "Branches and tags · " + b.rp.Name, Repo: b.rv, Tab: "refs", Data: rows})
+}
+
+// ---- signed-in actions ----
+
+// uiNewForm offers the organizations the user may create repositories in.
+func (s *Server) uiNewForm(w http.ResponseWriter, r *http.Request) {
+	user, _ := s.sessionUser(r)
+	var orgs []string
+	if user != "" {
+		mine, err := s.registry().UserOrgs(r.Context(), user)
+		if err != nil {
+			s.uiError(w, err)
+			return
+		}
+		for name := range mine {
+			orgs = append(orgs, name)
+		}
+		sort.Strings(orgs)
+	}
+	s.render(w, r, http.StatusOK, "new.html", page{Title: "New repository", Data: orgs})
+}
+
+func (s *Server) uiNewRepo(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.formUser(w, r)
+	if !ok {
+		return
+	}
+	orgName := r.PostFormValue("org")
+	name := strings.TrimSpace(r.PostFormValue("name"))
+	visibility := r.PostFormValue("visibility")
+	err := s.doCreateRepo(r.Context(), caller{Signer: user, Wallet: user}, orgName, name, visibility)
+	if err != nil {
+		flash(w, "err", userMessage(err))
+		http.Redirect(w, r, "/-/new", http.StatusSeeOther)
+		return
+	}
+	full := orgName + "/" + name
+	s.logf("create %s (%s) by %s (web)", full, visibility, user)
+	flash(w, "ok", "Created "+full+". Push to it with git.")
+	http.Redirect(w, r, "/"+full, http.StatusSeeOther)
+}
+
+func (s *Server) uiSettings(w http.ResponseWriter, r *http.Request) {
+	b, ok := s.open(w, r)
+	if !ok {
+		return
+	}
+	pg := page{Title: "Settings · " + b.rp.Name, Repo: b.rv, Tab: "settings"}
+	if b.st.ACL == nil {
+		s.notFound(w, r, pg, "This repository was pushed directly to the store, not created through a gateway: it has no permissions to manage.")
+		return
+	}
+	s.render(w, r, http.StatusOK, "settings.html", pg)
+}
+
+// uiSettingsPost applies a settings form: what is allowed is the
+// repository's rule (repo.SetRole, repo.Protect), not the page's.
+func (s *Server) uiSettingsPost(w http.ResponseWriter, r *http.Request, action string) {
+	user, ok := s.formUser(w, r)
+	if !ok {
+		return
+	}
+	c := caller{Signer: user, Wallet: user}
+	t, err := s.readable(r.Context(), c, r.PathValue("ns"), r.PathValue("name"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	rp := t.rp
+	back := "/" + rp.Name + "/-/settings"
+	var msg string
+	switch action {
+	case "members":
+		role, perr := repo.ParseRole(r.PostFormValue("role"))
+		addr := repo.Addr(r.PostFormValue("address"))
+		switch {
+		case perr != nil:
+			err = perr
+		case addr == "":
+			err = fmt.Errorf("%q is not an address", r.PostFormValue("address"))
+		default:
+			err = s.editRepoACL(r.Context(), t, c, func(acl *repo.ACL, by repo.Role) error { return setRole(acl, by, addr, role) })
+		}
+		msg = shortAddr(addr) + " is now " + role.String() + "."
+		if role == repo.RoleNone {
+			msg = shortAddr(addr) + " no longer has a role."
+		}
+	case "protect":
+		ref := strings.TrimSpace(r.PostFormValue("ref"))
+		on := r.PostFormValue("on") == "1"
+		err = s.editRepoACL(r.Context(), t, c, func(acl *repo.ACL, _ repo.Role) error { return protectRef(acl, ref, on) })
+		msg = ref + " is now protected."
+		if !on {
+			msg = ref + " is no longer protected."
+		}
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		flash(w, "err", userMessage(err))
+	} else {
+		s.logf("settings %s %s by %s (web)", rp.Name, action, user)
+		flash(w, "ok", msg)
+	}
+	http.Redirect(w, r, back, http.StatusSeeOther)
+}
+
+// userMessage is an error as a person reads it.
+func userMessage(err error) string {
+	m := err.Error()
+	m = strings.TrimPrefix(m, "repo: ")
+	if m == "" {
+		return "Something went wrong."
+	}
+	return strings.ToUpper(m[:1]) + m[1:] + "."
+}
+
+// ---- helpers ----
+
+func shorten(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+func shortAddr(a string) string {
+	if len(a) < 12 {
+		return a
+	}
+	return a[:6] + "…" + a[len(a)-4:]
+}
+
+func ago(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	d := time.Since(t)
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return plural(int(d.Minutes()), "minute") + " ago"
+	case d < 24*time.Hour:
+		return plural(int(d.Hours()), "hour") + " ago"
+	case d < 30*24*time.Hour:
+		return plural(int(d.Hours()/24), "day") + " ago"
+	}
+	return "on " + t.UTC().Format("Jan 2, 2006")
+}
+
+func plural(n int, unit string) string {
+	if n == 1 {
+		return "1 " + unit
+	}
+	return strconv.Itoa(n) + " " + unit + "s"
+}
+
+func humanSize(n int64) string {
+	switch {
+	case n < 0:
+		return ""
+	case n < 1024:
+		return fmt.Sprintf("%d B", n)
+	case n < 1<<20:
+		return fmt.Sprintf("%.1f KiB", float64(n)/1024)
+	case n < 1<<30:
+		return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
+	}
+	return fmt.Sprintf("%.1f GiB", float64(n)/(1<<30))
+}
+
+type crumb struct{ Name, Path string }
+
+// crumbs splits a path into its breadcrumbs.
+func crumbs(p string) []crumb {
+	if p == "" {
+		return nil
+	}
+	var out []crumb
+	segs := strings.Split(p, "/")
+	for i, s := range segs {
+		out = append(out, crumb{Name: s, Path: strings.Join(segs[:i+1], "/")})
+	}
+	return out
+}

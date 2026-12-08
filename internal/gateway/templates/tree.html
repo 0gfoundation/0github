@@ -1,0 +1,76 @@
+{{define "content"}}
+{{$r := .Repo}}{{$d := .Data}}
+<div class="layout">
+<div>
+  <div class="toolbar">
+    <select data-nav aria-label="Branch">
+      {{range $r.Branches}}<option value="/{{$r.Name}}/-/tree/{{.}}/{{$d.Path}}" {{if eq . $r.Ref}}selected{{end}}>⎇ {{.}}</option>{{end}}
+      {{if not (inBranches $r)}}<option selected>{{$r.Ref}}</option>{{end}}
+    </select>
+    <span class="crumbs"><a href="/{{$r.Name}}/-/tree/{{$r.Ref}}"><b>{{$r.Short}}</b></a>{{range crumbs $d.Path}} / <a href="/{{$r.Name}}/-/tree/{{$r.Ref}}/{{.Path}}">{{.Name}}</a>{{end}}</span>
+  </div>
+  <div class="box">
+    {{with $d.Last}}
+    <div class="boxhead">
+      <span class="grow"><a href="/{{$r.Name}}/-/commit/{{.OID}}" class="commitrow"><span class="subj">{{.Subject}}</span></a>
+        <span class="muted small"> · {{.Author}}</span></span>
+      <a class="sha" href="/{{$r.Name}}/-/commit/{{.OID}}">{{short .OID}}</a>
+      <span class="muted small">{{ago .Time}}</span>
+      {{if $d.Count}}<a class="small" href="/{{$r.Name}}/-/commits/{{$r.Ref}}">{{$d.Count}} commit{{if ne $d.Count 1}}s{{end}}</a>{{end}}
+    </div>
+    {{end}}
+    <table class="list">
+      {{if $d.Path}}<tr><td class="icon"></td><td colspan="2"><a href="/{{$r.Name}}/-/tree/{{$r.Ref}}/{{parent $d.Path}}">..</a></td></tr>{{end}}
+      {{range $d.Entries}}
+      <tr>
+        <td class="icon">{{if eq .Type "tree"}}📁{{else if eq .Type "commit"}}🔗{{else}}📄{{end}}</td>
+        <td>{{if eq .Type "tree"}}<a href="/{{$r.Name}}/-/tree/{{$r.Ref}}/{{join $d.Path .Name}}">{{.Name}}</a>
+            {{else if eq .Type "commit"}}<span>{{.Name}}</span> <span class="muted small">submodule @ {{short .OID}}</span>
+            {{else}}<a href="/{{$r.Name}}/-/blob/{{$r.Ref}}/{{join $d.Path .Name}}">{{.Name}}</a>{{end}}</td>
+        <td class="right muted small">{{size .Size}}</td>
+      </tr>
+      {{end}}
+    </table>
+  </div>
+  {{with $d.Readme}}
+  <div class="box">
+    <div class="boxhead"><span class="grow"><b>{{base .Path}}</b></span></div>
+    {{if .Markdown}}<div class="markdown">{{.Markdown}}</div>
+    {{else if .Lines}}<div class="code"><table>{{range .Lines}}<tr><td>{{.}}</td></tr>{{end}}</table></div>
+    {{else}}<div class="empty muted">Not shown.</div>{{end}}
+  </div>
+  {{end}}
+</div>
+<aside>
+  <section>
+    <h3>Clone</h3>
+    <div class="clone"><input readonly value="git clone 0g://{{$r.Name}}" aria-label="Clone command">
+      <button class="btn" data-copy="git clone 0g://{{$r.Name}}">Copy</button></div>
+    <p class="muted small">Needs <code>git-remote-0g</code> on your PATH. Packs come from 0G Storage, checked against their hashes.</p>
+  </section>
+  {{with $r.ACL}}
+  <section>
+    <h3>People</h3>
+    <ul class="small">
+      <li><span class="mono" title="{{.Owner}}">{{shortAddr .Owner}}</span><span class="badge">owner</span></li>
+      {{range .Admins}}<li><span class="mono" title="{{.}}">{{shortAddr .}}</span><span class="badge">admin</span></li>{{end}}
+      {{range .Writers}}<li><span class="mono" title="{{.}}">{{shortAddr .}}</span><span class="badge">writer</span></li>{{end}}
+    </ul>
+  </section>
+  {{if .Protected}}
+  <section>
+    <h3>Protected</h3>
+    <ul class="small">{{range .Protected}}<li><span class="mono">{{.}}</span><span class="badge warn">admins only</span></li>{{end}}</ul>
+    <p class="muted small">Writers may fast-forward these; only admins may rewrite or delete them.</p>
+  </section>
+  {{end}}
+  {{else}}
+  <section><h3>People</h3><p class="muted small">Pushed directly to the store, not through a gateway: no permissions recorded.</p></section>
+  {{end}}
+  <section>
+    <h3>Branches</h3>
+    <p class="small"><a href="/{{$r.Name}}/-/refs">{{len $r.Branches}} branch{{if ne (len $r.Branches) 1}}es{{end}} and tags →</a></p>
+  </section>
+</aside>
+</div>
+{{end}}

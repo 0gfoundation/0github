@@ -1,0 +1,705 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ethereum/go-ethereum/crypto"
+
+	"github.com/0gfoundation/0github/internal/gitx"
+	"github.com/0gfoundation/0github/internal/helper"
+	"github.com/0gfoundation/0github/internal/org"
+	"github.com/0gfoundation/0github/internal/repo"
+	"github.com/0gfoundation/0github/internal/seal"
+	"github.com/0gfoundation/0github/internal/store/local"
+)
+
+// The rig stands in for 0G with a local store: the gateway's key belongs
+// to the operator's account, and its KV principal "gw" writes the
+// registry. Alice owns the organization "alice", whose account pays for
+// it; Bob has a storage key of that account too, but is a member only once
+// a test makes him one. aliceK and bobK are their wallets (their 0github
+// identities); aliceS and bobS their storage keys.
+type rig struct {
+	t      *testing.T
+	s      *local.Store
+	gw     *Server
+	srv    *httptest.Server
+	src    string // a working repository the pushes are built from
+	g      *gitx.Git
+	alice  *Client // as alice's storage key
+	bob    *Client // as bob's storage key
+	aliceK *ecdsa.PrivateKey
+	bobK   *ecdsa.PrivateKey
+	aliceS *ecdsa.PrivateKey
+	bobS   *ecdsa.PrivateKey
+}
+
+const orgAccount = "acct-alice-org"
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	ctx := context.Background()
+	s, err := local.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gk, _ := crypto.GenerateKey()
+	s.RegisterKey(addrOf(gk), "acct-operator", "gw")
+	reg, err := s.As(gk).CreateStream(ctx, "0github-registry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := &Server{Streams: s, Registry: reg, Principal: "gw", Blobs: s, Ledger: s, Key: gk, CacheDir: t.TempDir()}
+	srv := httptest.NewServer(gw.Handler())
+	t.Cleanup(srv.Close)
+	r := &rig{t: t, s: s, gw: gw, srv: srv, src: t.TempDir()}
+	r.aliceK, _ = crypto.GenerateKey()
+	r.bobK, _ = crypto.GenerateKey()
+	r.aliceS, _ = crypto.GenerateKey()
+	r.bobS, _ = crypto.GenerateKey()
+	s.RegisterKey(addrOf(r.aliceS), orgAccount, "p-alice")
+	s.RegisterKey(addrOf(r.bobS), orgAccount, "p-bob")
+	r.createOrg("alice", r.aliceK, r.aliceS)
+	r.alice, _ = NewClient(srv.URL, r.aliceS, "alice/app", s.As(r.aliceS))
+	r.bob, _ = NewClient(srv.URL, r.bobS, "alice/app", s.As(r.bobS))
+	r.git("init", "-q", "-b", "main")
+	r.g = &gitx.Git{Dir: filepath.Join(r.src, ".git")}
+	return r
+}
+
+func addrOf(k *ecdsa.PrivateKey) string { return crypto.PubkeyToAddress(k.PublicKey).Hex() }
+
+// wallet is a gateway client signing as a wallet.
+func (r *rig) wallet(k *ecdsa.PrivateKey) *Gateway {
+	g, err := NewGateway(r.srv.URL, k)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return g
+}
+
+// createOrg does what `git-0g org create` does.
+func (r *rig) createOrg(name string, wallet, storage *ecdsa.PrivateKey) error {
+	ctx := context.Background()
+	admin := r.s.As(storage)
+	stream, err := admin.CreateStream(ctx, "0github")
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := admin.GrantWriter(ctx, stream, "gw"); err != nil {
+		r.t.Fatal(err)
+	}
+	l, err := MakeLink(name, wallet, storage, admin, time.Now())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return r.wallet(wallet).CreateOrg(ctx, CreateOrgRequest{Name: name, Stream: stream, Link: l})
+}
+
+// join makes bob a member of alice's organization and links his key.
+func (r *rig) join(role string) {
+	r.t.Helper()
+	ctx := context.Background()
+	if err := r.wallet(r.aliceK).SetOrgMember(ctx, "alice", addrOf(r.bobK), role); err != nil {
+		r.t.Fatal(err)
+	}
+	l, _ := MakeLink("alice", r.bobK, r.bobS, r.s.As(r.bobS), time.Now())
+	if err := r.wallet(r.bobK).LinkKey(ctx, l); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *rig) git(args ...string) string {
+	r.t.Helper()
+	c := exec.Command("git", args...)
+	c.Dir = r.src
+	c.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@e", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@e")
+	out, err := c.CombinedOutput()
+	if err != nil {
+		r.t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (r *rig) commit(file, content string) string {
+	r.t.Helper()
+	os.WriteFile(filepath.Join(r.src, file), []byte(content), 0o644)
+	r.git("add", file)
+	r.git("commit", "-qm", file)
+	return r.git("rev-parse", "HEAD")
+}
+
+// pack builds a pack of wants beyond haves; nil when empty.
+func (r *rig) pack(wants, haves []string) *helper.PackFile {
+	r.t.Helper()
+	path := filepath.Join(r.t.TempDir(), "p.pack")
+	n, err := r.g.PackObjects(path, wants, haves)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if n == 0 {
+		return nil
+	}
+	sum, size, _ := helper.FileSHA256(path)
+	return &helper.PackFile{Path: path, Size: size, Objects: n, SHA256: sum}
+}
+
+// push pushes one ref with c, returning its outcome ("" is success).
+func (r *rig) push(c *Client, pack *helper.PackFile, u repo.RefUpdate) string {
+	r.t.Helper()
+	st, err := c.Load(context.Background())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	res, _, err := c.Push(context.Background(), st.Gen, pack, []repo.RefUpdate{u})
+	if err != nil {
+		return err.Error()
+	}
+	return res[0].Err
+}
+
+func wantRefused(t *testing.T, got, want string) {
+	t.Helper()
+	if !strings.Contains(got, want) {
+		t.Fatalf("got %q, want a refusal containing %q", got, want)
+	}
+}
+
+func TestPushNeedsRepoAndMembership(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	c1 := r.commit("f", "1\n")
+	wantRefused(t, r.push(r.alice, r.pack([]string{c1}, nil), repo.RefUpdate{Name: "refs/heads/main", New: c1}), "no such repository")
+	if err := r.alice.Create(ctx, "public"); err != nil {
+		t.Fatal(err)
+	}
+	// Bob's key is the organization account's, but he is not a member.
+	wantRefused(t, r.push(r.bob, r.pack([]string{c1}, nil), repo.RefUpdate{Name: "refs/heads/main", New: c1}), "permission denied")
+	if got := r.push(r.alice, r.pack([]string{c1}, nil), repo.RefUpdate{Name: "refs/heads/main", New: c1}); got != "" {
+		t.Fatalf("owner push: %s", got)
+	}
+	// Bob cannot make himself a member.
+	if err := r.wallet(r.bobK).SetOrgMember(ctx, "alice", addrOf(r.bobK), "member"); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("self-add: %v", err)
+	}
+	r.join("member")
+	c2 := r.commit("f", "2\n")
+	if got := r.push(r.bob, r.pack([]string{c2}, []string{c1}), repo.RefUpdate{Name: "refs/heads/main", Old: c1, New: c2}); got != "" {
+		t.Fatalf("member push: %s", got)
+	}
+	st, _ := r.alice.Load(ctx)
+	e := st.Refs["refs/heads/main"]
+	if e.OID != c2 || e.Update == nil || e.Update.Signer != addrOf(r.bobS) || e.Update.Verify("alice/app", "refs/heads/main", c2) != nil {
+		t.Fatalf("ref entry does not carry bob's verifiable statement: %+v", e)
+	}
+	last := st.Packs[len(st.Packs)-1]
+	if last.Pusher != addrOf(r.bobK) {
+		t.Fatalf("pack pusher: %+v", last)
+	}
+	// The pack is the organization account's file, created by bob's key.
+	if up, _ := r.s.Uploaders(ctx, last.ID); len(up) != 1 || up[0] != addrOf(r.bobS) {
+		t.Fatalf("uploaders of bob's pack: %v", up)
+	}
+}
+
+// The gateway records only a pack the pushing key uploaded itself.
+func TestPackMustBeThePushers(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.alice.Create(ctx, "public")
+	r.join("member")
+	c1 := r.commit("f", "1\n")
+	pack := r.pack([]string{c1}, nil)
+
+	// Bob claims a pack only alice uploaded.
+	id, _ := r.s.As(r.aliceS).Put(ctx, pack.Path)
+	r.bob.Load(ctx)
+	signed, _ := repo.NewSigner(r.bobS).Sign(repo.Update{Repo: "alice/app", Ref: "refs/heads/main", New: c1, Pack: pack.SHA256, Time: time.Now().Unix()})
+	_, err := r.bob.pushRequest(ctx, PushRequest{Pack: id, Updates: []WireUpdate{{Ref: "refs/heads/main", New: c1, Signed: signed}}}, pack.Path)
+	if err == nil || !strings.Contains(err.Error(), "was not uploaded by") {
+		t.Fatalf("someone else's upload: %v", err)
+	}
+	// Bob names one id and sends other bytes.
+	other := r.pack([]string{r.commit("g", "x\n")}, nil)
+	_, err = r.bob.pushRequest(ctx, PushRequest{Pack: id, Updates: []WireUpdate{{Ref: "refs/heads/main", New: c1, Signed: signed}}}, other.Path)
+	if err == nil || !strings.Contains(err.Error(), "bytes are blob") {
+		t.Fatalf("other bytes: %v", err)
+	}
+	// A refused push's upload is deleted again: the organization does not
+	// pay for it.
+	r.git("checkout", "-q", "--orphan", "x")
+	c3 := r.commit("h", "y\n")
+	p3 := r.pack([]string{c3}, nil)
+	wantRefused(t, r.push(r.bob, p3, repo.RefUpdate{Name: "refs/heads/main", Old: "0000", New: c3}), "fetch first")
+	if up, _ := r.s.Uploaders(ctx, mustID(t, r.s, p3.Path)); len(up) != 0 {
+		t.Fatalf("a refused push's pack is still stored: %v", up)
+	}
+}
+
+func mustID(t *testing.T, s *local.Store, path string) string {
+	id, err := s.ID(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestOrgRegistration(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	carolW, _ := crypto.GenerateKey()
+	carolS, _ := crypto.GenerateKey()
+	r.s.RegisterKey(addrOf(carolS), "acct-carol", "p-carol")
+
+	// The name, and alice's account, are taken.
+	if err := r.createOrg("alice", carolW, carolS); err == nil || !strings.Contains(err.Error(), "409") {
+		t.Fatalf("taken name: %v", err)
+	}
+	if err := r.createOrg("alice2", r.aliceK, r.aliceS); err == nil || !strings.Contains(err.Error(), "already backs") {
+		t.Fatalf("second org on one account: %v", err)
+	}
+	// A stream the gateway may not write.
+	admin := r.s.As(carolS)
+	stream, _ := admin.CreateStream(ctx, "0github-carol")
+	l, _ := MakeLink("carol", carolW, carolS, admin, time.Now())
+	if err := r.wallet(carolW).CreateOrg(ctx, CreateOrgRequest{Name: "carol", Stream: stream, Link: l}); err == nil || !strings.Contains(err.Error(), "writer") {
+		t.Fatalf("stream without the gateway: %v", err)
+	}
+	// Alice's stream, claimed with carol's key.
+	aliceStream, _ := r.gw.registry().Lookup(ctx, "alice")
+	if err := r.wallet(carolW).CreateOrg(ctx, CreateOrgRequest{Name: "carol", Stream: aliceStream.Stream, Link: l}); err == nil || !strings.Contains(err.Error(), "not acct-carol") {
+		t.Fatalf("another account's stream: %v", err)
+	}
+	// A link the wallet did not sign.
+	bad := l
+	bad.WalletSig, _ = repo.SignText(r.bobK, LinkMessage(l.Org, l.Wallet, l.Key, l.Time))
+	admin.GrantWriter(ctx, stream, "gw")
+	if err := r.wallet(carolW).CreateOrg(ctx, CreateOrgRequest{Name: "carol", Stream: stream, Link: bad}); err == nil || !strings.Contains(err.Error(), "wallet signature") {
+		t.Fatalf("forged wallet signature: %v", err)
+	}
+	if err := r.wallet(carolW).CreateOrg(ctx, CreateOrgRequest{Name: "carol", Stream: stream, Link: l}); err != nil {
+		t.Fatal(err)
+	}
+	orgs, _ := r.gw.registry().UserOrgs(ctx, addrOf(carolW))
+	if orgs["carol"] != org.Owner {
+		t.Fatalf("carol's orgs: %v", orgs)
+	}
+	// Carol cannot link a key of her account into alice's organization.
+	l2, _ := MakeLink("alice", carolW, carolS, admin, time.Now())
+	if err := r.wallet(carolW).LinkKey(ctx, l2); err == nil {
+		t.Fatal("linked a key of another account")
+	}
+}
+
+// The server decides fast-forward and completeness itself: a client that
+// skips git's checks, or lies about force, gains nothing.
+func TestServerEnforcesHistory(t *testing.T) {
+	r := newRig(t)
+	r.alice.Create(context.Background(), "public")
+	c1 := r.commit("f", "1\n")
+	if got := r.push(r.alice, r.pack([]string{c1}, nil), repo.RefUpdate{Name: "refs/heads/main", New: c1}); got != "" {
+		t.Fatal(got)
+	}
+	c2 := r.commit("f", "2\n")
+	// A ref to objects the gateway was never sent.
+	wantRefused(t, r.push(r.alice, nil, repo.RefUpdate{Name: "refs/heads/main", Old: c1, New: c2}), "missing objects")
+	// A rewrite sent without force.
+	r.git("reset", "-q", "--hard", "HEAD~1")
+	r.git("checkout", "-q", "--orphan", "other")
+	other := r.commit("g", "unrelated\n")
+	wantRefused(t, r.push(r.alice, r.pack([]string{other}, nil), repo.RefUpdate{Name: "refs/heads/main", Old: c1, New: other}), "non-fast-forward")
+	// A tag moved without force.
+	r.push(r.alice, nil, repo.RefUpdate{Name: "refs/tags/v1", New: c1})
+	wantRefused(t, r.push(r.alice, r.pack([]string{other}, nil), repo.RefUpdate{Name: "refs/tags/v1", Old: c1, New: other}), "already exists")
+}
+
+func TestProtectedRefs(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.alice.Create(ctx, "public")
+	r.join("member")
+	c1 := r.commit("f", "1\n")
+	r.push(r.alice, r.pack([]string{c1}, nil), repo.RefUpdate{Name: "refs/heads/main", New: c1})
+	if err := r.bob.Protect(ctx, "refs/heads/main", true); err == nil {
+		t.Fatal("a member protected a ref")
+	}
+	if err := r.alice.Protect(ctx, "refs/heads/main", true); err != nil {
+		t.Fatal(err)
+	}
+
+	c2 := r.commit("f", "2\n")
+	if got := r.push(r.bob, r.pack([]string{c2}, []string{c1}), repo.RefUpdate{Name: "refs/heads/main", Old: c1, New: c2}); got != "" {
+		t.Fatalf("member fast-forward of a protected ref: %s", got)
+	}
+	r.git("reset", "-q", "--hard", "HEAD~1")
+	c3 := r.commit("f", "3\n")
+	rewrite := repo.RefUpdate{Name: "refs/heads/main", Old: c2, New: c3, Force: true}
+	wantRefused(t, r.push(r.bob, r.pack([]string{c3}, []string{c2}), rewrite), "only admins may rewrite")
+	wantRefused(t, r.push(r.bob, nil, repo.RefUpdate{Name: "refs/heads/main", Old: c2}), "only admins may delete")
+	// Unprotected refs are the writer's to rewrite.
+	r.push(r.bob, nil, repo.RefUpdate{Name: "refs/heads/dev", New: c2})
+	if got := r.push(r.bob, r.pack([]string{c3}, []string{c2}), repo.RefUpdate{Name: "refs/heads/dev", Old: c2, New: c3, Force: true}); got != "" {
+		t.Fatalf("member rewrite of dev: %s", got)
+	}
+	// A repository admin role lifts bob above the protection.
+	if err := r.alice.SetRole(ctx, addrOf(r.bobK), "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.push(r.bob, nil, rewrite); got != "" {
+		t.Fatalf("admin rewrite: %s", got)
+	}
+}
+
+func TestAuthentication(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.alice.Create(ctx, "public")
+	c1 := r.commit("f", "1\n")
+
+	// A clock far off is refused.
+	skewed, _ := NewClient(r.srv.URL, r.aliceS, "alice/app", nil)
+	skewed.Now = func() time.Time { return time.Now().Add(-time.Hour) }
+	if err := skewed.Protect(ctx, "refs/heads/main", true); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("skewed clock: %v", err)
+	}
+
+	// A request whose Authorization names another address is refused.
+	req, _ := http.NewRequest(http.MethodPost, r.srv.URL+"/v1/repos/alice/app/protect", strings.NewReader(`{"ref":"refs/heads/x","protected":true}`))
+	h, _ := AuthHeader(r.bobK, http.MethodPost, "/v1/repos/alice/app/protect", time.Now(), strings.Repeat("0", 64))
+	req.Header.Set("Authorization", strings.Replace(h, addrOf(r.bobK), addrOf(r.aliceK), 1))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("forged Authorization: %v %v", resp.StatusCode, err)
+	}
+
+	// Alice cannot pass off a statement signed by another key, nor one that
+	// names another pack than the push's.
+	pack := r.pack([]string{c1}, nil)
+	id, _ := r.s.As(r.aliceS).Put(ctx, pack.Path)
+	bobSigned, _ := repo.NewSigner(r.bobS).Sign(repo.Update{Repo: "alice/app", Ref: "refs/heads/main", New: c1, Pack: pack.SHA256, Time: time.Now().Unix()})
+	res, err := r.alice.pushRequest(ctx, PushRequest{Pack: id, Updates: []WireUpdate{{Ref: "refs/heads/main", New: c1, Signed: bobSigned}}}, pack.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRefused(t, res.Results[0].Error, "another key")
+	aliceSigned, _ := repo.NewSigner(r.aliceS).Sign(repo.Update{Repo: "alice/app", Ref: "refs/heads/main", New: c1, Pack: "deadbeef", Time: time.Now().Unix()})
+	res, _ = r.alice.pushRequest(ctx, PushRequest{Pack: id, Updates: []WireUpdate{{Ref: "refs/heads/main", New: c1, Signed: aliceSigned}}}, pack.Path)
+	wantRefused(t, res.Results[0].Error, "does not match")
+}
+
+// A private repository is sealed on 0G: its packs, its values and its
+// names. Members read it; others are told it does not exist; a removed
+// member cannot open what is pushed after.
+func TestPrivateRepository(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.join("member")
+	if err := r.alice.Create(ctx, "private"); err != nil {
+		t.Fatal(err)
+	}
+	c1 := r.commit("secret.txt", "launch codes\n")
+	if got := r.push(r.alice, r.pack([]string{c1}, nil), repo.RefUpdate{Name: "refs/heads/main", New: c1}); got != "" {
+		t.Fatalf("push: %s", got)
+	}
+	st, _ := r.alice.Load(ctx)
+	p := st.Packs[0]
+	if !p.Sealed || p.Epoch != 1 {
+		t.Fatalf("pack entry: %+v", p)
+	}
+	var raw bytes.Buffer
+	r.s.Get(ctx, p.ID, &raw)
+	if bytes.HasPrefix(raw.Bytes(), []byte("PACK")) || bytes.Contains(raw.Bytes(), []byte("launch codes")) {
+		t.Fatal("the stored pack is not sealed")
+	}
+	// Nothing in the organization's stream names the repository or its refs.
+	rec, _ := r.gw.registry().Lookup(ctx, "alice")
+	kvs, _ := r.s.Scan(ctx, rec.Stream, nil)
+	for _, kv := range kvs {
+		for _, leak := range []string{"app", "refs/heads", c1} {
+			if strings.Contains(string(kv.Key), leak) || strings.Contains(string(kv.Value), leak) {
+				t.Fatalf("%s leaks %q", kv.Key, leak)
+			}
+		}
+	}
+
+	// Bob, a member, reads it, and fetches the pack opened.
+	bst, err := r.bob.Load(ctx)
+	if err != nil || bst.Refs["refs/heads/main"].OID != c1 {
+		t.Fatalf("member load: %v %+v", err, bst)
+	}
+	var got bytes.Buffer
+	if err := r.bob.GetPack(ctx, p.ID, &got); err != nil || !bytes.HasPrefix(got.Bytes(), []byte("PACK")) {
+		t.Fatalf("member pack: %v", err)
+	}
+	// Anonymous readers, and a non-member's key, see nothing.
+	anon, _ := NewClient(r.srv.URL, nil, "alice/app", nil)
+	if st, err := anon.Load(ctx); err != nil || len(st.Refs) != 0 {
+		t.Fatalf("anonymous load: %v %+v", err, st)
+	}
+	if code, _, _ := (&rig{t: t, srv: r.srv}).get("/alice/app"); code != http.StatusNotFound {
+		t.Fatalf("anonymous page: %d", code)
+	}
+	if o, _ := anon.Org(ctx, "alice"); len(o.Repos) != 0 || len(o.Members) != 0 {
+		t.Fatalf("anonymous org view: %+v", o)
+	}
+
+	// Removing bob starts epoch 2, which he cannot open.
+	if err := r.wallet(r.aliceK).SetOrgMember(ctx, "alice", addrOf(r.bobK), "none"); err != nil {
+		t.Fatal(err)
+	}
+	c2 := r.commit("secret.txt", "new codes\n")
+	if got := r.push(r.alice, r.pack([]string{c2}, []string{c1}), repo.RefUpdate{Name: "refs/heads/main", Old: c1, New: c2}); got != "" {
+		t.Fatalf("push after removal: %s", got)
+	}
+	st, _ = r.alice.Load(ctx)
+	if e := st.Packs[len(st.Packs)-1].Epoch; e != 2 {
+		t.Fatalf("pack after removal sealed under epoch %d", e)
+	}
+	wraps, _ := org.Wraps(ctx, r.s, *rec)
+	for _, w := range wraps {
+		if w.Epoch == 2 && w.Address == addrOf(r.bobS) {
+			t.Fatal("epoch 2 wrapped to the removed member")
+		}
+	}
+	if st, _ := r.bob.Load(ctx); len(st.Refs) != 0 {
+		t.Fatal("a removed member still reads the repository through the gateway")
+	}
+}
+
+// maintenance gives the rig's gateway what it needs to hold maintenance
+// keys, and makes replaced packs due at once.
+func (r *rig) maintenance() {
+	r.gw.Register = func(_ context.Context, mgmt, account, principal string, k *ecdsa.PrivateKey) error {
+		if mgmt != "mk-test" {
+			return errors.New("bad management key")
+		}
+		return r.s.RegisterKey(addrOf(k), account, principal)
+	}
+	r.gw.As = func(k *ecdsa.PrivateKey) (Agent, error) { return r.s.As(k), nil }
+	r.gw.Grace = -time.Minute
+}
+
+// pushes makes n commits on main, one push each.
+func (r *rig) pushes(c *Client, n int) []string {
+	r.t.Helper()
+	var oids []string
+	prev := ""
+	if st, _ := c.Load(context.Background()); st != nil {
+		prev = st.Refs["refs/heads/main"].OID
+	}
+	for i := range n {
+		oid := r.commit("f", fmt.Sprintf("%d %d\n", i, time.Now().UnixNano()))
+		var haves []string
+		if prev != "" {
+			haves = []string{prev}
+		}
+		if got := r.push(c, r.pack([]string{oid}, haves), repo.RefUpdate{Name: "refs/heads/main", Old: prev, New: oid}); got != "" {
+			r.t.Fatalf("push %d: %s", i, got)
+		}
+		prev = oid
+		oids = append(oids, oid)
+	}
+	return oids
+}
+
+func gone(t *testing.T, s *local.Store, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		if up, _ := s.Uploaders(context.Background(), id); len(up) != 0 {
+			t.Fatalf("pack %.12s is still stored (by %v)", id, up)
+		}
+	}
+}
+
+func TestMaintenanceKey(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.maintenance()
+	r.join("member")
+	r.alice.Create(ctx, "public")
+	r.pushes(r.alice, 3)
+	before, _ := r.alice.Load(ctx)
+
+	// Only an owner gives the gateway a maintenance key, and only with a
+	// management key 0G accepts.
+	if _, err := r.wallet(r.bobK).SetupMaintenance(ctx, "alice", "p-maint", "mk-test"); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("a member set the maintenance key: %v", err)
+	}
+	if _, err := r.wallet(r.aliceK).SetupMaintenance(ctx, "alice", "p-maint", "mk-wrong"); err == nil {
+		t.Fatal("a bad management key was accepted")
+	}
+	mt, err := r.wallet(r.aliceK).SetupMaintenance(ctx, "alice", "p-maint", "mk-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o, _ := r.wallet(r.aliceK).Org(ctx, "alice"); o.Maintenance == nil || o.Maintenance.Address != mt.Address {
+		t.Fatalf("org view: %+v", o.Maintenance)
+	}
+	if fi, err := os.Stat(r.gw.maintKeyPath("alice")); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("maintenance key file: %v %v", fi, err)
+	}
+
+	// A maintenance pass merges the three packs into one the
+	// organization's account owns, stored by the maintenance key...
+	if err := r.gw.Maintain(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := r.alice.Load(ctx)
+	if len(st.Packs) != 1 || len(st.Packs[0].Covers) != 3 || st.Packs[0].Pusher != mt.Address {
+		t.Fatalf("after maintenance: %+v", st.Packs)
+	}
+	if up, _ := r.s.Uploaders(ctx, st.Packs[0].ID); len(up) != 1 || up[0] != mt.Address {
+		t.Fatalf("merged pack uploaded by %v", up)
+	}
+	// ...and deletes the replaced ones once due.
+	if err := r.gw.Maintain(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range before.Packs {
+		gone(t, r.s, p.ID)
+	}
+	if st, _ = r.alice.Load(ctx); len(st.Retired) != 0 {
+		t.Fatalf("retired packs not forgotten: %+v", st.Retired)
+	}
+	// The repository still clones: a new push builds on the merged pack.
+	r.pushes(r.bob, 1)
+	var b bytes.Buffer
+	if err := r.bob.GetPack(ctx, st.Packs[0].ID, &b); err != nil || !bytes.HasPrefix(b.Bytes(), []byte("PACK")) {
+		t.Fatalf("merged pack: %v", err)
+	}
+
+	// A refused push's pack, which the client did not delete, is an orphan
+	// the next pass deletes.
+	r.git("checkout", "-q", "--orphan", "stray")
+	stray := r.commit("g", "stray\n")
+	p := r.pack([]string{stray}, nil)
+	id, _ := r.s.As(r.bobS).Put(ctx, p.Path)
+	signed, _ := repo.NewSigner(r.bobS).Sign(repo.Update{Repo: "alice/app", Ref: "refs/heads/main", New: stray, Pack: p.SHA256, Time: time.Now().Unix()})
+	res, err := r.bob.pushRequest(ctx, PushRequest{Pack: id, Updates: []WireUpdate{{Ref: "refs/heads/main", New: stray, Signed: signed}}}, p.Path)
+	if err != nil || res.Results[0].Error == "" {
+		t.Fatalf("stray push: %v %+v", err, res)
+	}
+	rec, _ := r.gw.registry().Lookup(ctx, "alice")
+	if o, _ := org.Orphans(ctx, r.s, *rec); len(o) != 1 {
+		t.Fatalf("orphans: %v", o)
+	}
+	if err := r.gw.Maintain(ctx, 99); err != nil {
+		t.Fatal(err)
+	}
+	gone(t, r.s, id)
+	if o, _ := org.Orphans(ctx, r.s, *rec); len(o) != 0 {
+		t.Fatalf("orphans after maintenance: %v", o)
+	}
+}
+
+// Without a maintenance key, an admin repacks: the gateway prepares the
+// merged pack, the admin's key stores it and deletes what is due.
+func TestAdminRepack(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.gw.Grace = -time.Minute
+	r.join("member")
+	r.alice.Create(ctx, "private")
+	r.pushes(r.alice, 3)
+	before, _ := r.alice.Load(ctx)
+
+	if _, err := r.bob.AdminRepack(ctx, false, io.Discard); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("a member repacked: %v", err)
+	}
+	res, err := r.alice.AdminRepack(ctx, false, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Pack == nil || res.Merged != 3 || !res.Pack.Sealed {
+		t.Fatalf("admin repack: %+v", res)
+	}
+	if up, _ := r.s.Uploaders(ctx, res.Pack.ID); len(up) != 1 || up[0] != addrOf(r.aliceS) {
+		t.Fatalf("merged pack uploaded by %v", up)
+	}
+	for _, p := range before.Packs {
+		gone(t, r.s, p.ID)
+	}
+	st, _ := r.bob.Load(ctx)
+	if len(st.Packs) != 1 || len(st.Retired) != 0 || st.Refs["refs/heads/main"].OID != before.Refs["refs/heads/main"].OID {
+		t.Fatalf("after admin repack: %+v", st)
+	}
+	// A pack no one stored is not swapped in.
+	if _, err := r.alice.Repack(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	r.pushes(r.alice, 2)
+	pr, _ := r.alice.Repack(ctx, false)
+	if pr.Prepared == nil {
+		t.Fatalf("no prepared pack: %+v", pr)
+	}
+	if err := r.alice.post(ctx, r.alice.repoPath("/repack/"+pr.Prepared.ID), nil, nil); err == nil || !strings.Contains(err.Error(), "upload it first") {
+		t.Fatalf("committed an unstored pack: %v", err)
+	}
+	// Nor can an admin have a live pack forgotten.
+	if err := r.alice.postJSON(ctx, r.alice.repoPath("/forget"), ForgetRequest{IDs: []string{st.Packs[0].ID}}); err == nil {
+		t.Fatal("forgot a live pack")
+	}
+}
+
+// Removing a member re-seals a private repository at the next maintenance:
+// its packs under the new epoch, the old ones deleted, its KV values and
+// name re-sealed; the remaining members read on.
+func TestResealAfterRemoval(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.maintenance()
+	r.join("member")
+	r.alice.Create(ctx, "private")
+	r.pushes(r.alice, 2)
+	if _, err := r.wallet(r.aliceK).SetupMaintenance(ctx, "alice", "p-maint", "mk-test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.wallet(r.aliceK).SetOrgMember(ctx, "alice", addrOf(r.bobK), "none"); err != nil {
+		t.Fatal(err)
+	}
+	old, _ := r.alice.Load(ctx)
+	if err := r.gw.Maintain(ctx, 99); err != nil { // re-sealing repacks whatever the count
+		t.Fatal(err)
+	}
+	if err := r.gw.Maintain(ctx, 99); err != nil {
+		t.Fatal(err)
+	}
+	st, err := r.alice.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Packs) != 1 || st.Packs[0].Epoch != 2 || st.Refs["refs/heads/main"].OID != old.Refs["refs/heads/main"].OID {
+		t.Fatalf("after re-seal: %+v", st)
+	}
+	for _, p := range old.Packs {
+		gone(t, r.s, p.ID)
+	}
+	tg, err := r.gw.resolve(ctx, "alice", "app")
+	if err != nil || tg.rr.Epoch != 2 {
+		t.Fatalf("repository record after re-seal: %+v %v", tg, err)
+	}
+	// Nothing in the stream opens with epoch 1's key any more.
+	rec, _ := r.gw.registry().Lookup(ctx, "alice")
+	k1, _ := tg.ring.RepoKey(1, tg.rr.ID)
+	kvs, _ := r.s.Scan(ctx, rec.Stream, []byte("r/"+tg.rr.ID+"/"))
+	for _, kv := range kvs {
+		if _, err := seal.OpenValue(k1, string(kv.Key), kv.Value); err == nil {
+			t.Fatalf("%s still opens with epoch 1's key", kv.Key)
+		}
+	}
+	r.pushes(r.alice, 1)
+}

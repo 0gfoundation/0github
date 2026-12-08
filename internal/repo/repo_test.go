@@ -1,0 +1,215 @@
+package repo
+
+import (
+	"context"
+	"sync"
+	"testing"
+
+	"github.com/ethereum/go-ethereum/crypto"
+
+	"github.com/0gfoundation/0github/internal/store/local"
+)
+
+func newRepo(t *testing.T) *Repo {
+	t.Helper()
+	s, err := local.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := crypto.GenerateKey()
+	return &Repo{Name: "alice/hello", KV: s.Default(), Blobs: s, Signer: NewSigner(key)}
+}
+
+const (
+	a = "1111111111111111111111111111111111111111"
+	b = "2222222222222222222222222222222222222222"
+	c = "3333333333333333333333333333333333333333"
+)
+
+func TestPushCompareAndSwap(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	res, err := r.Push(ctx, 0, &PackEntry{ID: "p1"}, []RefUpdate{{Name: "refs/heads/main", New: a}})
+	if err != nil || res[0].Err != "" {
+		t.Fatalf("create: %v %v", res, err)
+	}
+	// A pusher that saw nothing (stale) is refused; one that saw a wins.
+	res, _ = r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/main", New: b}})
+	if res[0].Err != "fetch first" {
+		t.Fatalf("stale push: %v", res)
+	}
+	res, _ = r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/main", Old: a, New: b}})
+	if res[0].Err != "" {
+		t.Fatalf("fresh push: %v", res)
+	}
+	// Force ignores the old value.
+	res, _ = r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/main", Old: a, New: c, Force: true}})
+	if res[0].Err != "" {
+		t.Fatalf("force push: %v", res)
+	}
+	st, err := r.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Refs["refs/heads/main"].OID != c || st.Head != "refs/heads/main" || len(st.Packs) != 1 {
+		t.Fatalf("state: %+v", st)
+	}
+	if err := st.Refs["refs/heads/main"].Update.Verify(r.Name, "refs/heads/main", c); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if err := st.Refs["refs/heads/main"].Update.Verify(r.Name, "refs/heads/main", a); err == nil {
+		t.Fatal("verify accepted another oid")
+	}
+}
+
+func TestRefusedPushRecordsNoPack(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/main", New: a}})
+	res, err := r.Push(ctx, 0, &PackEntry{ID: "orphan"}, []RefUpdate{{Name: "refs/heads/main", New: b}})
+	if err != nil || res[0].Err == "" {
+		t.Fatalf("want refusal: %v %v", res, err)
+	}
+	st, _ := r.Load(ctx)
+	if len(st.Packs) != 0 {
+		t.Fatalf("refused push recorded a pack: %+v", st.Packs)
+	}
+}
+
+func TestConcurrentPushesOneWinner(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/main", New: a}})
+	const n = 16
+	var wg sync.WaitGroup
+	wins := make(chan string, n)
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			oid := crypto.Keccak256Hash([]byte{byte(i)}).Hex()[2:42]
+			res, err := r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/main", Old: a, New: oid}})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if res[0].Err == "" {
+				wins <- oid
+			}
+		}()
+	}
+	wg.Wait()
+	close(wins)
+	var got []string
+	for w := range wins {
+		got = append(got, w)
+	}
+	if len(got) != 1 {
+		t.Fatalf("%d pushes from the same base won: %v", len(got), got)
+	}
+	st, _ := r.Load(ctx)
+	if st.Refs["refs/heads/main"].OID != got[0] {
+		t.Fatalf("ref is %s, winner %s", st.Refs["refs/heads/main"].OID, got[0])
+	}
+}
+
+func TestDeleteMovesHead(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/main", New: a}, {Name: "refs/heads/dev", New: b}})
+	res, _ := r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/main", Old: a}})
+	if res[0].Err != "" {
+		t.Fatalf("delete: %v", res)
+	}
+	r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/dev", Old: b, New: c}})
+	st, _ := r.Load(ctx)
+	if _, ok := st.Refs["refs/heads/main"]; ok || st.Head != "refs/heads/dev" {
+		t.Fatalf("state: %+v", st)
+	}
+}
+
+func TestValidName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"hello": true, "alice/hello": true, "a/b.c-d_e": true,
+		"": false, "../x": false, "a//b": false, "a b": false, "/a": false,
+		"a/ref/b": false, "pack": false, "x/HEAD": false, "references": true,
+	} {
+		if ValidName(name) != want {
+			t.Errorf("ValidName(%q) = %v", name, !want)
+		}
+	}
+}
+
+func TestReplacePacksRetiresAndCovers(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	r.Push(ctx, 0, &PackEntry{ID: "p1"}, []RefUpdate{{Name: "refs/heads/main", New: a}})
+	r.Push(ctx, 0, &PackEntry{ID: "p2"}, []RefUpdate{{Name: "refs/heads/main", Old: a, New: b}})
+	st, _ := r.Load(ctx)
+	if err := r.ReplacePacks(ctx, st, st.Packs, &PackEntry{ID: "r1", Covers: []string{"p1", "p2"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	st2, _ := r.Load(ctx)
+	if len(st2.Packs) != 1 || st2.Packs[0].ID != "r1" || len(st2.Retired) != 2 || st2.Gen != 0 {
+		t.Fatalf("after repack: %+v", st2)
+	}
+	// Replacing packs that are gone is stale and changes nothing.
+	if err := r.ReplacePacks(ctx, st, st.Packs, &PackEntry{ID: "r2"}, false); err != ErrStale {
+		t.Fatalf("second repack of the same packs: %v", err)
+	}
+}
+
+func TestPruneFencesPushes(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	r.Push(ctx, 0, &PackEntry{ID: "p1"}, []RefUpdate{{Name: "refs/heads/main", New: a}})
+	base, _ := r.Load(ctx)
+
+	// A push after the repack's snapshot makes a pruning swap stale...
+	r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/dev", New: a}})
+	if err := r.ReplacePacks(ctx, base, base.Packs, &PackEntry{ID: "r1"}, true); err != ErrStale {
+		t.Fatalf("prune over a newer push: %v", err)
+	}
+	// ...but not a non-pruning one, which keeps every object.
+	base2, _ := r.Load(ctx)
+	r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/x", New: a}})
+	if err := r.ReplacePacks(ctx, base2, base2.Packs, &PackEntry{ID: "r1"}, false); err != nil {
+		t.Fatalf("keep-all repack over a newer push: %v", err)
+	}
+
+	// A prune bumps the generation; a push listed before it is refused.
+	base3, _ := r.Load(ctx)
+	if err := r.ReplacePacks(ctx, base3, base3.Packs, &PackEntry{ID: "r2"}, true); err != nil {
+		t.Fatal(err)
+	}
+	res, _ := r.Push(ctx, base3.Gen, &PackEntry{ID: "p9"}, []RefUpdate{{Name: "refs/heads/main", Old: a, New: b}})
+	if res[0].Err != "fetch first" {
+		t.Fatalf("push listed before a prune: %v", res)
+	}
+	st, _ := r.Load(ctx)
+	if st.Gen != base3.Gen+1 || st.Refs["refs/heads/main"].OID != a {
+		t.Fatalf("state: %+v", st)
+	}
+	res, _ = r.Push(ctx, st.Gen, nil, []RefUpdate{{Name: "refs/heads/main", Old: a, New: b}})
+	if res[0].Err != "" {
+		t.Fatalf("push listed after the prune: %v", res)
+	}
+}
+
+func TestNamesAndPackInUse(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	r.Push(ctx, 0, &PackEntry{ID: "shared"}, []RefUpdate{{Name: "refs/heads/main", New: a}})
+	o := &Repo{Name: "bob/fork", KV: r.KV, Blobs: r.Blobs}
+	o.Push(ctx, 0, &PackEntry{ID: "shared"}, []RefUpdate{{Name: "refs/heads/HEAD", New: a}})
+	names, err := Names(ctx, r.KV)
+	if err != nil || len(names) != 2 || names[0] != "alice/hello" || names[1] != "bob/fork" {
+		t.Fatalf("names: %v %v", names, err)
+	}
+	if in, _ := PackInUse(ctx, r.KV, "shared"); !in {
+		t.Fatal("shared pack not in use")
+	}
+	if in, _ := PackInUse(ctx, r.KV, "other"); in {
+		t.Fatal("unknown pack in use")
+	}
+}

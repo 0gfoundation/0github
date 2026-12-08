@@ -1,0 +1,20 @@
+# The 0github gateway and web UI, on loopback behind a TLS proxy (Caddyfile).
+[Unit]
+Description=0github gateway and web UI
+Requires=0github-kv.service
+After=0github-kv.service
+
+[Service]
+User=0github
+WorkingDirectory=/var/lib/0github
+Environment=HOME=/var/lib/0github
+EnvironmentFile=/etc/0github/gateway.env
+ExecStart=/opt/0github/0github-gateway -listen 127.0.0.1:8080 \
+  -cache /var/lib/0github/cache \
+  -session-key-file /etc/0github/session.key \
+  -public-url ${PUBLIC_URL}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

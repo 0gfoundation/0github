@@ -1,0 +1,8 @@
+# Replace the hostname; Caddy obtains its certificate automatically.
+# Only the gateway is exposed. zg_kv stays on 127.0.0.1:7600.
+staging.example.org {
+	request_body {
+		max_size 2GB
+	}
+	reverse_proxy 127.0.0.1:8080
+}

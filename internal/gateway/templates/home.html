@@ -1,0 +1,25 @@
+{{define "content"}}
+<h2 class="page">Organizations</h2>
+{{range .Data}}
+<div class="box">
+  <div class="boxhead"><span class="grow"><a href="/{{.Org.Name}}"><b>{{.Org.Name}}</b></a>
+    {{if eq .Org.Kind "personal"}}<span class="badge">personal</span>{{end}}</span>
+    {{if .Role}}<span class="badge">{{.Role}}</span>{{end}}</div>
+  {{if .Repos}}
+  <table class="list">
+    {{range .Repos}}
+    <tr>
+      <td><a href="/{{.Name}}"><b>{{.Name}}</b></a> {{if .Private}}<span class="badge warn">private</span>{{end}}</td>
+      <td class="muted small">{{if .Head}}default <span class="mono">{{.Head}}</span> · {{end}}{{.Refs}} ref{{if ne .Refs 1}}s{{end}}</td>
+      <td class="right muted small">{{if not .Pushed.IsZero}}pushed {{ago .Pushed}}{{else}}empty{{end}}</td>
+    </tr>
+    {{end}}
+  </table>
+  {{else}}
+  <div class="empty muted">No repositories you can see.</div>
+  {{end}}
+</div>
+{{else}}
+<div class="box"><div class="empty muted">No organizations yet. Create one with <code>git-0g org create &lt;name&gt;</code>: its 0G account pays for its repositories.</div></div>
+{{end}}
+{{end}}

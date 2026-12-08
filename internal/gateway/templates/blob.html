@@ -1,0 +1,25 @@
+{{define "content"}}
+{{$r := .Repo}}{{$d := .Data}}
+<div class="toolbar">
+  <span class="badge">⎇ {{$r.Ref}}</span>
+  <span class="crumbs"><a href="/{{$r.Name}}/-/tree/{{$r.Ref}}"><b>{{$r.Short}}</b></a>{{range crumbs $d.Path}} / <a href="/{{$r.Name}}/-/{{if eq .Path $d.Path}}blob{{else}}tree{{end}}/{{$r.Ref}}/{{.Path}}">{{.Name}}</a>{{end}}</span>
+</div>
+<div class="box">
+  {{with $d.Last}}
+  <div class="boxhead">
+    <span class="grow"><a href="/{{$r.Name}}/-/commit/{{.OID}}" class="commitrow"><span class="subj">{{.Subject}}</span></a><span class="muted small"> · {{.Author}}</span></span>
+    <a class="sha" href="/{{$r.Name}}/-/commit/{{.OID}}">{{short .OID}}</a><span class="muted small">{{ago .Time}}</span>
+  </div>
+  {{end}}
+  <div class="boxhead">
+    <span class="grow muted small">{{if $d.Lines}}{{len $d.Lines}} line{{if ne (len $d.Lines) 1}}s{{end}} · {{end}}{{size $d.Size}}</span>
+    {{if $d.Markdown}}<a class="btn" href="?plain=1">Source</a>{{end}}
+    <a class="btn" href="/{{$r.Name}}/-/commits/{{$r.Ref}}/{{$d.Path}}">History</a>
+    <a class="btn" href="/{{$r.Name}}/-/raw/{{$r.Ref}}/{{$d.Path}}">Raw</a>
+  </div>
+  {{if $d.TooLarge}}<div class="empty muted">This file is too large to show ({{size $d.Size}}). <a href="/{{$r.Name}}/-/raw/{{$r.Ref}}/{{$d.Path}}">Download it</a>.</div>
+  {{else if $d.Binary}}<div class="empty muted">Binary file not shown. <a href="/{{$r.Name}}/-/raw/{{$r.Ref}}/{{$d.Path}}">Download it</a>.</div>
+  {{else if $d.Markdown}}<div class="markdown">{{$d.Markdown}}</div>
+  {{else}}<div class="code"><table>{{range $i, $l := $d.Lines}}<tr id="L{{inc $i}}"><td class="ln"><a href="#L{{inc $i}}">{{inc $i}}</a></td><td>{{$l}}</td></tr>{{end}}</table></div>{{end}}
+</div>
+{{end}}

@@ -1,0 +1,43 @@
+{{define "content"}}
+{{$p := .}}{{$o := .Data}}
+<h2 class="page">{{$o.Org.Name}} {{if eq $o.Org.Kind "personal"}}<span class="badge">personal</span>{{end}} {{if $o.Role}}<span class="badge">you: {{$o.Role}}</span>{{end}}</h2>
+<p class="muted small">0G account <span class="mono">{{$o.Org.Account}}</span> owns and pays for every pack and KV record of these repositories · stream <span class="mono">{{$o.Org.Stream}}</span>
+  · {{with $o.Maintenance}}maintenance key <span class="mono" title="{{.Address}}">{{shortAddr .Address}}</span>: the gateway repacks and cleans up{{else}}no maintenance key: admins repack with <code>git-0g repack</code>{{end}}</p>
+
+<div class="box">
+  <div class="boxhead"><span class="grow"><b>Repositories</b></span>{{if $o.Role}}<a class="btn" href="/-/new">New repository</a>{{end}}</div>
+  <table class="list">
+    {{range $o.Repos}}
+    <tr><td><a href="/{{$o.Org.Name}}/{{.Name}}"><b>{{.Name}}</b></a> {{if eq .Visibility "private"}}<span class="badge warn">private</span>{{end}}</td>
+      <td class="right muted small">created {{ago (unix .Created)}}</td></tr>
+    {{else}}
+    <tr><td class="muted">No repositories you can see.</td></tr>
+    {{end}}
+  </table>
+</div>
+
+{{if $o.Role}}
+<div class="box">
+  <div class="boxhead"><span class="grow"><b>Members</b></span><span class="muted small">Members read every private repository and write every repository.</span></div>
+  <table class="list">
+    {{range $o.Members}}
+    <tr><td><span class="mono" title="{{.Wallet}}">{{.Wallet}}</span>
+        <div class="muted small">{{len .Keys}} storage key{{if ne (len .Keys) 1}}s{{end}} linked</div></td>
+      <td class="right"><span class="badge">{{.Role}}</span>
+        {{if or (eq $o.Role "owner") (and (eq $o.Role "admin") (eq .Role "member"))}}{{if ne .Wallet $p.User}}
+        <form class="inline" method="post" action="/{{$o.Org.Name}}/-/members"><input type="hidden" name="csrf" value="{{$p.CSRF}}"><input type="hidden" name="address" value="{{.Wallet}}"><input type="hidden" name="role" value="none"><button class="btn danger">Remove</button></form>
+        {{end}}{{end}}</td></tr>
+    {{end}}
+  </table>
+  {{if or (eq $o.Role "owner") (eq $o.Role "admin")}}
+  <form class="formrow" method="post" action="/{{$o.Org.Name}}/-/members">
+    <input type="hidden" name="csrf" value="{{$p.CSRF}}">
+    <input type="text" name="address" placeholder="0x… wallet address" required autocomplete="off" spellcheck="false" aria-label="Address">
+    <select name="role" aria-label="Role"><option value="member">member</option>{{if eq $o.Role "owner"}}<option value="admin">admin</option><option value="owner">owner</option>{{end}}</select>
+    <button class="btn primary">Add</button>
+  </form>
+  <p class="muted small" style="padding:0 16px 12px">Also add them to the organization's 0G account (member role, with deleting files turned off), so they can register a storage key and link it: <code>git-0g org link {{$o.Org.Name}}</code>. Removing a member starts a new content key: what is pushed afterwards is sealed from them.</p>
+  {{end}}
+</div>
+{{end}}
+{{end}}

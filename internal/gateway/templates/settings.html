@@ -1,0 +1,54 @@
+{{define "content"}}
+{{$p := .}}{{$r := .Repo}}{{$acl := $r.ACL}}
+{{if not .User}}<div class="flash err">Sign in with the owner's or an admin's wallet to manage this repository.</div>
+{{else if not .IsAdmin}}<div class="flash err">You are {{.Role}} here: only the owner and admins manage people and protected refs.</div>{{end}}
+
+<div class="box">
+  <div class="boxhead"><span class="grow"><b>People</b></span><span class="muted small">{{if $r.Private}}Members of {{$r.NS}} read it;{{else}}Reads are public;{{end}} the organization's members write it, its owners and admins administer it; these hold roles of their own.</span></div>
+  <table class="list">
+    <tr><td><span class="mono" title="{{$acl.Owner}}">{{$acl.Owner}}</span></td><td class="right"><span class="badge">owner</span></td></tr>
+    {{range $acl.Admins}}
+    <tr><td><span class="mono">{{.}}</span></td>
+      <td class="right"><span class="badge">admin</span>
+        {{if $p.IsOwner}}
+        <form class="inline" method="post" action="/{{$r.Name}}/-/settings/members"><input type="hidden" name="csrf" value="{{$p.CSRF}}"><input type="hidden" name="address" value="{{.}}"><input type="hidden" name="role" value="writer"><button class="btn">Make writer</button></form>
+        <form class="inline" method="post" action="/{{$r.Name}}/-/settings/members"><input type="hidden" name="csrf" value="{{$p.CSRF}}"><input type="hidden" name="address" value="{{.}}"><input type="hidden" name="role" value="none"><button class="btn danger">Remove</button></form>
+        {{end}}</td></tr>
+    {{end}}
+    {{range $acl.Writers}}
+    <tr><td><span class="mono">{{.}}</span></td>
+      <td class="right"><span class="badge">writer</span>
+        {{if $p.IsOwner}}<form class="inline" method="post" action="/{{$r.Name}}/-/settings/members"><input type="hidden" name="csrf" value="{{$p.CSRF}}"><input type="hidden" name="address" value="{{.}}"><input type="hidden" name="role" value="admin"><button class="btn">Make admin</button></form>{{end}}
+        {{if $p.IsAdmin}}<form class="inline" method="post" action="/{{$r.Name}}/-/settings/members"><input type="hidden" name="csrf" value="{{$p.CSRF}}"><input type="hidden" name="address" value="{{.}}"><input type="hidden" name="role" value="none"><button class="btn danger">Remove</button></form>{{end}}</td></tr>
+    {{end}}
+  </table>
+  {{if .IsAdmin}}
+  <form class="formrow" method="post" action="/{{$r.Name}}/-/settings/members">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="text" name="address" placeholder="0x… address" required autocomplete="off" spellcheck="false" aria-label="Address">
+    <select name="role" aria-label="Role"><option value="writer">writer</option>{{if .IsOwner}}<option value="admin">admin</option>{{end}}</select>
+    <button class="btn primary">Add</button>
+  </form>
+  {{end}}
+</div>
+
+<div class="box">
+  <div class="boxhead"><span class="grow"><b>Protected refs</b></span><span class="muted small">Writers may fast-forward these; only admins may rewrite or delete them.</span></div>
+  <table class="list">
+    {{range $acl.Protected}}
+    <tr><td><span class="mono">{{.}}</span></td>
+      <td class="right">{{if $p.IsAdmin}}<form class="inline" method="post" action="/{{$r.Name}}/-/settings/protect"><input type="hidden" name="csrf" value="{{$p.CSRF}}"><input type="hidden" name="ref" value="{{.}}"><input type="hidden" name="on" value="0"><button class="btn danger">Unprotect</button></form>{{else}}<span class="badge warn">protected</span>{{end}}</td></tr>
+    {{else}}
+    <tr><td class="muted">None.</td></tr>
+    {{end}}
+  </table>
+  {{if .IsAdmin}}
+  <form class="formrow" method="post" action="/{{$r.Name}}/-/settings/protect">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="on" value="1">
+    <input type="text" name="ref" placeholder="refs/heads/main, or a prefix like refs/tags/*" required autocomplete="off" spellcheck="false" aria-label="Ref">
+    <button class="btn primary">Protect</button>
+  </form>
+  {{end}}
+</div>
+<p class="muted small">Changes are recorded in the repository's permissions in 0G KV and apply to the next push, even one already in flight.</p>
+{{end}}

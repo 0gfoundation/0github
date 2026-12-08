@@ -1,0 +1,217 @@
+// Package gateway is 0github's HTTP gateway: the one writer of every
+// organization's KV stream, which enforces permissions on users' behalf,
+// and the client git-remote-0g and git-0g use to reach it.
+//
+// The gateway uploads nothing and holds no key of any organization's
+// account. Members upload packs with their own storage keys, into their
+// organization's account, which owns and pays for them; the gateway checks,
+// with 0G, that each pack is that account's before it records it. Its KV
+// instance's principal is a writer of each organization's stream, whose
+// account pays for the commits (design: docs/design/accounts-orgs-private-repos.md).
+//
+// API (JSON unless noted; writes are signed, see auth.go; reads of private
+// repositories are signed by a member):
+//
+//	GET  /v1/info                              Info
+//	POST /v1/orgs                              CreateOrgRequest: register an organization
+//	GET  /v1/orgs/{org}                        OrgResponse
+//	POST /v1/orgs/{org}/members                MemberRequest: add, change or remove a member
+//	POST /v1/orgs/{org}/keys                   Link: link the caller's storage key
+//	GET  /v1/repos/{org}/{name}                RepoState
+//	POST /v1/repos/{org}/{name}                CreateRepoRequest
+//	GET  /v1/repos/{org}/{name}/key            KeyResponse: the content key, wrapped to the caller's key
+//	GET  /v1/repos/{org}/{name}/packs/{id}     a pack's bytes (opened, for a private repository)
+//	POST /v1/repos/{org}/{name}/members        MemberRequest: a repository role
+//	POST /v1/repos/{org}/{name}/protect        ProtectRequest
+//	POST /v1/repos/{org}/{name}/push           a push (framed, below)
+//	POST /v1/orgs/{org}/maintenance            MaintenanceRequest: give the gateway a maintenance key
+//	POST /v1/repos/{org}/{name}/repack         RepackRequest → RepackResponse (admins)
+//	GET  /v1/repos/{org}/{name}/repack/{id}    a prepared merged pack's bytes, to store
+//	POST /v1/repos/{org}/{name}/repack/{id}    swap in a prepared pack an admin stored
+//	GET  /v1/repos/{org}/{name}/due            packs due for deletion (RepackResponse.Due)
+//	POST /v1/repos/{org}/{name}/forget         ForgetRequest: packs an admin deleted
+//
+// A push body is a 4-byte big-endian length, that many bytes of JSON
+// (PushRequest), then the pack's bytes as uploaded, if any.
+package gateway
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/0gfoundation/0github/internal/org"
+	"github.com/0gfoundation/0github/internal/repo"
+	"github.com/0gfoundation/0github/internal/store"
+)
+
+// Info describes the gateway.
+type Info struct {
+	// Registry is the registry stream.
+	Registry store.StreamID `json:"registry"`
+	// Principal is the gateway's KV principal: an organization makes it a
+	// writer of its stream.
+	Principal string `json:"principal"`
+	// Address is the gateway's key, which content keys are wrapped to.
+	Address string `json:"address"`
+}
+
+// Link binds a storage key of an organization's account to a member's
+// wallet. Both sign LinkMessage; the standing proof lets the gateway ask 0G
+// which account and principal the key belongs to.
+type Link struct {
+	Org       string              `json:"org"`
+	Wallet    string              `json:"wallet"`
+	Key       string              `json:"key"`
+	Time      int64               `json:"time"`
+	KeySig    string              `json:"keySig"`
+	WalletSig string              `json:"walletSig"`
+	Standing  store.StandingProof `json:"standing"`
+}
+
+// LinkMessage is what a Link's two signatures cover.
+func LinkMessage(orgName, wallet, key string, unix int64) string {
+	return fmt.Sprintf("0github link\norg: %s\nwallet: %s\nkey: %s\ntime: %d", orgName, repo.Addr(wallet), repo.Addr(key), unix)
+}
+
+// LinkWindow is how old a Link may be.
+const LinkWindow = 10 * time.Minute
+
+// CreateOrgRequest registers an organization whose stream the caller made.
+type CreateOrgRequest struct {
+	Name   string         `json:"name"`
+	Kind   org.Kind       `json:"kind"`
+	Stream store.StreamID `json:"stream"`
+	// Link is the owner's storage key: the key that created the stream.
+	Link Link `json:"link"`
+}
+
+// OrgResponse describes an organization: members and private repositories
+// only to members.
+type OrgResponse struct {
+	Org     org.Record      `json:"org"`
+	Role    org.Role        `json:"role,omitempty"` // the caller's
+	Members []org.MemberRec `json:"members,omitempty"`
+	// Maintenance is the maintenance key the gateway holds, if any.
+	Maintenance *org.Maint    `json:"maintenance,omitempty"`
+	Repos       []RepoSummary `json:"repos"`
+}
+
+// RepoSummary is a repository in a listing.
+type RepoSummary struct {
+	Name       string `json:"name"`
+	Visibility string `json:"visibility"`
+	Created    int64  `json:"created"`
+}
+
+// CreateRepoRequest creates a repository.
+type CreateRepoRequest struct {
+	Visibility string `json:"visibility"` // public (default) or private
+}
+
+// RepoState is a repository's state with its organization's facts.
+type RepoState struct {
+	repo.State
+	ID         string `json:"id"`
+	Visibility string `json:"visibility"`
+	// Epoch is the content key epoch new packs are sealed under (private).
+	Epoch uint32 `json:"epoch,omitempty"`
+	// Account is the organization's account: packs must be uploaded into it.
+	Account string `json:"account"`
+}
+
+// KeyResponse is the current content key, wrapped to the caller's key.
+type KeyResponse struct {
+	Epoch   uint32 `json:"epoch"`
+	Wrapped []byte `json:"wrapped"`
+}
+
+// PushRequest is a push's JSON part.
+type PushRequest struct {
+	// Gen is the prune generation the pusher listed at.
+	Gen uint64 `json:"gen"`
+	// Pack is the blob id the pusher uploaded the pack as, with the key
+	// signing the request; "" when the push carries no pack.
+	Pack    string       `json:"pack,omitempty"`
+	Updates []WireUpdate `json:"updates"`
+}
+
+// WireUpdate is one ref of a push, with the pusher's signed statement of it.
+type WireUpdate struct {
+	Ref    string             `json:"ref"`
+	Old    string             `json:"old,omitempty"`
+	New    string             `json:"new,omitempty"`
+	Force  bool               `json:"force,omitempty"`
+	Signed *repo.SignedUpdate `json:"signed"`
+}
+
+// PushResponse answers a push.
+type PushResponse struct {
+	Results []WireResult    `json:"results"`
+	Pack    *repo.PackEntry `json:"pack,omitempty"` // the pack recorded, if any
+}
+
+// WireResult is one ref's outcome: Error empty on success.
+type WireResult struct {
+	Ref   string `json:"ref"`
+	Error string `json:"error,omitempty"`
+}
+
+// MemberRequest sets an address's role: in an organization, owner, admin,
+// member or none; in a repository, writer, admin or none.
+type MemberRequest struct {
+	Address string `json:"address"`
+	Role    string `json:"role"`
+}
+
+// ProtectRequest protects or unprotects a ref (or prefix*).
+type ProtectRequest struct {
+	Ref       string `json:"ref"`
+	Protected bool   `json:"protected"`
+}
+
+// MaintenanceRequest gives the gateway a maintenance key: Principal is a
+// service principal of the organization's account, MgmtKey ("mk-…") a
+// management key of it holding keys:create, which the gateway uses once to
+// register a key of its own, and does not keep.
+type MaintenanceRequest struct {
+	Principal string `json:"principal"`
+	MgmtKey   string `json:"mgmtKey"`
+}
+
+// RepackRequest asks for a repack.
+type RepackRequest struct {
+	// Prune drops objects no ref reaches.
+	Prune bool `json:"prune,omitempty"`
+}
+
+// RepackResponse is a repack's outcome: done with the maintenance key
+// (Merged, Pack), prepared for the caller to store (Prepared), or skipped.
+// Due lists packs past the grace period that may be deleted: the
+// maintenance pass deletes them; without a maintenance key an admin does,
+// then forgets them.
+type RepackResponse struct {
+	Merged   int             `json:"merged,omitempty"`
+	Pack     *repo.PackEntry `json:"pack,omitempty"`
+	Skipped  string          `json:"skipped,omitempty"`
+	Prepared *Prepared       `json:"prepared,omitempty"`
+	Due      []string        `json:"due,omitempty"`
+}
+
+// Prepared is a merged pack the gateway built (and sealed, for a private
+// repository), for the caller to store with their own storage key and
+// commit.
+type Prepared struct {
+	ID     string `json:"id"`
+	Size   int64  `json:"size"`
+	Merged int    `json:"merged"`
+}
+
+// ForgetRequest names packs the caller deleted.
+type ForgetRequest struct {
+	IDs []string `json:"ids"`
+}
+
+// ErrorResponse is every error's body.
+type ErrorResponse struct {
+	Error string `json:"error"`
+}

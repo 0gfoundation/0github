@@ -1,0 +1,10 @@
+{{define "content"}}
+<div class="box"><div class="empty">
+  <h2 class="page">This repository is empty</h2>
+  <p class="muted">Push to it with git; the remote helper and a gateway are all you need.</p>
+<pre>git config --global zerog.gateway &lt;this gateway's URL&gt;
+git config --global zerog.keyFile ~/user.key
+git remote add origin 0g://{{.Repo.Name}}
+git push -u origin main</pre>
+</div></div>
+{{end}}

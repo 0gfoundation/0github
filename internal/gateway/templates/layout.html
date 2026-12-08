@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · 0github</title>
+<style>
+:root {
+  --bg: #ffffff; --bg-subtle: #f6f8fa; --bg-muted: #eef1f4;
+  --fg: #1f2328; --fg-muted: #59636e; --border: #d1d9e0;
+  --accent: #0b6bcb; --accent-fg: #ffffff;
+  --ok: #1a7f37; --bad: #cf222e; --warn: #9a6700;
+  --add-bg: #e6ffec; --add-fg: #116329; --del-bg: #ffebe9; --del-fg: #82071e; --hunk-bg: #ddf4ff;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117; --bg-subtle: #151b23; --bg-muted: #1f2630;
+    --fg: #e6edf3; --fg-muted: #9198a1; --border: #30363d;
+    --accent: #4493f8; --accent-fg: #0d1117;
+    --ok: #3fb950; --bad: #f85149; --warn: #d29922;
+    --add-bg: #12261e; --add-fg: #7ee2a8; --del-bg: #2d1416; --del-fg: #ffa198; --hunk-bg: #121d2f;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 var(--sans); min-height: 100vh; display: flex; flex-direction: column; }
+body > main { flex: 1; }
+pre, .code td { tab-size: 4; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, pre, .mono { font-family: var(--mono); font-size: 12.5px; }
+header.site { border-bottom: 1px solid var(--border); background: var(--bg-subtle); }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 0 16px; }
+header.site .wrap { display: flex; align-items: center; gap: 12px; height: 56px; }
+.logo { font-weight: 700; font-size: 17px; color: var(--fg); letter-spacing: -0.2px; }
+.logo span { color: var(--accent); }
+.tagline { color: var(--fg-muted); font-size: 13px; }
+.repohead { padding: 20px 0 0; border-bottom: 1px solid var(--border); }
+.repohead h1 { font-size: 20px; font-weight: 400; margin: 0 0 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.repohead h1 b { font-weight: 600; }
+.badge { display: inline-block; border: 1px solid var(--border); border-radius: 999px; padding: 0 8px; font-size: 12px; line-height: 20px; color: var(--fg-muted); font-weight: 500; }
+.badge.ok { color: var(--ok); border-color: currentColor; }
+.badge.bad { color: var(--bad); border-color: currentColor; }
+.badge.warn { color: var(--warn); border-color: currentColor; }
+nav.tabs { display: flex; gap: 4px; overflow-x: auto; }
+nav.tabs a { padding: 8px 14px; color: var(--fg); border-bottom: 2px solid transparent; white-space: nowrap; }
+nav.tabs a.on { border-bottom-color: var(--accent); font-weight: 600; }
+nav.tabs a:hover { text-decoration: none; background: var(--bg-muted); border-radius: 6px 6px 0 0; }
+main { padding: 20px 0 48px; }
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 24px; }
+@media (max-width: 860px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+.box { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg); }
+.box + .box { margin-top: 16px; }
+.boxhead { background: var(--bg-subtle); border-bottom: 1px solid var(--border); padding: 10px 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 44px; }
+.boxhead .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.muted { color: var(--fg-muted); }
+.small { font-size: 12px; }
+table.list { width: 100%; border-collapse: collapse; }
+table.list td { padding: 7px 14px; border-top: 1px solid var(--border); vertical-align: middle; }
+table.list tr:first-child td { border-top: 0; }
+table.list tr:hover td { background: var(--bg-subtle); }
+td.icon { width: 28px; padding-right: 0 !important; color: var(--fg-muted); }
+td.right { text-align: right; white-space: nowrap; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+.toolbar .crumbs { font-size: 15px; }
+.toolbar .crumbs b { font-weight: 600; }
+select, .btn { font: inherit; font-size: 13px; color: var(--fg); background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; line-height: 20px; }
+.btn { cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+.btn:hover { background: var(--bg-muted); text-decoration: none; }
+.clone { display: flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.clone input { flex: 1; min-width: 0; border: 0; background: var(--bg); color: var(--fg); font-family: var(--mono); font-size: 12px; padding: 6px 8px; }
+.clone button { border: 0; border-left: 1px solid var(--border); border-radius: 0; }
+aside h3 { font-size: 13px; margin: 0 0 8px; }
+aside section { padding: 0 0 16px; margin-bottom: 16px; border-bottom: 1px solid var(--border); }
+aside ul { list-style: none; margin: 0; padding: 0; }
+aside li { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; }
+.markdown { padding: 8px 28px 24px; overflow-wrap: break-word; }
+.markdown h1, .markdown h2 { border-bottom: 1px solid var(--border); padding-bottom: .3em; }
+.markdown pre { background: var(--bg-subtle); padding: 12px; border-radius: 6px; overflow: auto; }
+.markdown code { background: var(--bg-muted); padding: .1em .35em; border-radius: 4px; }
+.markdown pre code { background: none; padding: 0; }
+.markdown table { border-collapse: collapse; }
+.markdown td, .markdown th { border: 1px solid var(--border); padding: 4px 10px; }
+.markdown img { max-width: 100%; }
+.code { overflow-x: auto; }
+.code table { border-collapse: collapse; width: 100%; }
+.code td { padding: 0 12px; font-family: var(--mono); font-size: 12.5px; line-height: 20px; white-space: pre; vertical-align: top; }
+.code td.ln { width: 1%; text-align: right; color: var(--fg-muted); user-select: none; padding-left: 16px; }
+.code td.ln a { color: inherit; }
+.code tr:target td { background: var(--hunk-bg); }
+.diff td { white-space: pre-wrap; word-break: break-all; }
+.diff tr.add td { background: var(--add-bg); color: var(--add-fg); }
+.diff tr.del td { background: var(--del-bg); color: var(--del-fg); }
+.diff tr.hunk td { background: var(--hunk-bg); color: var(--fg-muted); }
+.diff tr.meta td { color: var(--fg-muted); }
+.empty { padding: 40px 20px; text-align: center; }
+.empty pre { text-align: left; display: inline-block; background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 6px; padding: 12px 16px; max-width: 100%; overflow: auto; }
+.pager { display: flex; gap: 8px; justify-content: center; margin-top: 16px; }
+.commitrow .subj { font-weight: 600; color: var(--fg); }
+.sha { font-family: var(--mono); font-size: 12px; }
+h2.page { font-size: 16px; margin: 0 0 12px; }
+.commitmsg { white-space: pre-wrap; font-family: var(--mono); font-size: 12.5px; color: var(--fg-muted); margin: 8px 0 0; }
+.who { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+@media (max-width: 640px) { .tagline, .who .mono, .signin-err:empty { display: none; } .who .btn { padding: 4px 8px; } }
+.who form { margin: 0; }
+.btn.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
+.btn.primary:hover { background: var(--accent); filter: brightness(1.08); }
+.btn.danger { color: var(--bad); }
+.flash { border: 1px solid; border-radius: 8px; padding: 10px 14px; margin-bottom: 16px; }
+.flash.ok { color: var(--ok); background: var(--add-bg); }
+.flash.err { color: var(--bad); background: var(--del-bg); }
+.signin-err { color: var(--bad); font-size: 12px; max-width: 320px; }
+form.inline { display: inline; margin: 0; }
+.field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
+.field label { font-weight: 600; font-size: 13px; }
+input[type=text] { font: inherit; font-size: 13px; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px; min-width: 0; }
+.formrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 14px; border-top: 1px solid var(--border); }
+.formrow input[type=text] { flex: 1; min-width: 200px; }
+footer { border-top: 1px solid var(--border); color: var(--fg-muted); font-size: 12px; padding: 16px 0; }
+</style>
+</head>
+<body>
+<header class="site"><div class="wrap">
+  <a class="logo" href="/">0<span>github</span></a>
+  <span class="tagline">git on 0G Storage</span>
+  <div class="who">
+    {{if .User}}
+      <a class="btn" href="/-/new">New repository</a>
+      <span class="mono small" title="{{.User}}">{{shortAddr .User}}</span>
+      <form method="post" action="/-/auth/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="btn">Sign out</button></form>
+    {{else}}
+      <span class="signin-err" id="signin-err" role="status"></span>
+      <button class="btn primary" id="signin">Sign in with wallet</button>
+    {{end}}
+  </div>
+</div></header>
+{{with .Repo}}{{$p := $}}
+<div class="repohead"><div class="wrap">
+  <h1><a href="/{{.NS}}">{{.NS}}</a> / <b><a href="/{{.Name}}">{{.Short}}</a></b>
+    {{if .Private}}<span class="badge warn">private</span>{{else}}<span class="badge">public</span>{{end}}</h1>
+  <nav class="tabs">
+    <a href="/{{.Name}}{{if .Ref}}/-/tree/{{.Ref}}{{end}}" class="{{if eq $.Tab "code"}}on{{end}}">Code</a>
+    {{if not .Empty}}<a href="/{{.Name}}/-/commits/{{if .Ref}}{{.Ref}}{{else}}{{.Head}}{{end}}" class="{{if eq $.Tab "commits"}}on{{end}}">Commits</a>
+    <a href="/{{.Name}}/-/refs" class="{{if eq $.Tab "refs"}}on{{end}}">Branches &amp; tags</a>{{end}}
+    {{if .ACL}}<a href="/{{.Name}}/-/settings" class="{{if eq $.Tab "settings"}}on{{end}}">{{if $p.IsAdmin}}Settings{{else}}People{{end}}</a>{{end}}
+  </nav>
+</div></div>
+{{end}}
+<main><div class="wrap">
+{{with .Flash}}<div class="flash {{.Kind}}" role="status">{{.Text}}</div>{{end}}
+{{template "content" .}}
+</div></main>
+<footer><div class="wrap">Objects stored as packs on 0G Storage v2 · refs in its transactional KV · every ref update signed by its pusher.</div></footer>
+<script>
+document.addEventListener("click", function (e) {
+  var b = e.target.closest("[data-copy]");
+  if (!b) return;
+  navigator.clipboard.writeText(b.getAttribute("data-copy")).then(function () {
+    var t = b.textContent; b.textContent = "Copied"; setTimeout(function () { b.textContent = t; }, 1200);
+  });
+});
+// Sign-In with Ethereum: the wallet signs the gateway's EIP-4361 message;
+// the gateway checks it and sets a session cookie.
+(function () {
+  var btn = document.getElementById("signin");
+  if (!btn) return;
+  var out = document.getElementById("signin-err");
+  function hex(s) {
+    return "0x" + Array.from(new TextEncoder().encode(s), function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+  }
+  function post(path, body) {
+    return fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), credentials: "same-origin" })
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.statusText); return j; }); });
+  }
+  btn.addEventListener("click", async function () {
+    out.textContent = "";
+    if (!window.ethereum) { out.textContent = "No wallet found: install MetaMask or another browser wallet."; return; }
+    btn.disabled = true;
+    try {
+      var accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
+      var address = accounts[0];
+      var c = await post("/-/auth/challenge", { address: address });
+      var signature = await window.ethereum.request({ method: "personal_sign", params: [hex(c.message), address] });
+      await post("/-/auth/login", { address: address, nonce: c.nonce, signature: signature });
+      location.reload();
+    } catch (e) {
+      out.textContent = (e && e.message) || String(e);
+      btn.disabled = false;
+    }
+  });
+})();
+document.addEventListener("change", function (e) {
+  if (e.target.matches("select[data-nav]")) location.href = e.target.value;
+});
+</script>
+</body>
+</html>

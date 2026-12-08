@@ -1,0 +1,210 @@
+// Package gitx runs the git plumbing the helper needs, in the repository
+// git started the helper for (GIT_DIR in the environment).
+package gitx
+
+import (
+	"bytes"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+// Git runs git subcommands.
+type Git struct {
+	Stderr io.Writer // progress and errors; nil discards
+	// Dir, when set, is the git directory every command runs in (GIT_DIR);
+	// otherwise the environment's or the working directory's repository.
+	Dir string
+}
+
+func (g *Git) cmd(args ...string) *exec.Cmd {
+	c := exec.Command("git", args...)
+	c.Stderr = g.Stderr
+	if g.Dir != "" {
+		c.Env = append(os.Environ(), "GIT_DIR="+g.Dir)
+	}
+	return c
+}
+
+// Output runs git and returns its trimmed stdout.
+func (g *Git) Output(args ...string) (string, error) {
+	var out, errb bytes.Buffer
+	c := g.cmd(args...)
+	c.Stdout, c.Stderr = &out, &errb
+	if err := c.Run(); err != nil {
+		return "", fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+// GitDir is the repository's git directory.
+func (g *Git) GitDir() (string, error) {
+	if g.Dir != "" {
+		return g.Dir, nil
+	}
+	if d := os.Getenv("GIT_DIR"); d != "" {
+		return d, nil
+	}
+	return g.Output("rev-parse", "--absolute-git-dir")
+}
+
+// Has reports whether the object exists locally.
+func (g *Git) Has(oid string) bool {
+	c := g.cmd("cat-file", "-e", oid)
+	c.Stderr = nil
+	return c.Run() == nil
+}
+
+// IsAncestor reports whether commit a is an ancestor of (or equal to) b.
+// Both must exist locally.
+func (g *Git) IsAncestor(a, b string) bool {
+	c := g.cmd("merge-base", "--is-ancestor", a, b)
+	c.Stderr = nil
+	return c.Run() == nil
+}
+
+// Resolve names the object src refers to, unpeeled (a tag stays a tag).
+func (g *Git) Resolve(src string) (string, error) {
+	return g.Output("rev-parse", "--verify", src)
+}
+
+// Config reads a git config value, "" when unset.
+func (g *Git) Config(key string) string {
+	v, _ := g.Output("config", "--get", key)
+	return v
+}
+
+// PackObjects writes to path a self-contained pack of everything reachable
+// from wants and not from haves, and returns its object count. haves must
+// exist locally.
+func (g *Git) PackObjects(path string, wants, haves []string) (uint32, error) {
+	f, err := os.Create(path)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	var in bytes.Buffer
+	for _, w := range wants {
+		fmt.Fprintln(&in, w)
+	}
+	for _, h := range haves {
+		fmt.Fprintln(&in, "^"+h)
+	}
+	c := g.cmd("pack-objects", "--revs", "--stdout", "--delta-base-offset", "-q")
+	c.Stdin, c.Stdout = &in, f
+	if err := c.Run(); err != nil {
+		return 0, fmt.Errorf("git pack-objects: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		return 0, err
+	}
+	return PackCount(path)
+}
+
+// PackCount reads a pack's object count from its header.
+func PackCount(path string) (uint32, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	var h [12]byte
+	if _, err := io.ReadFull(f, h[:]); err != nil {
+		return 0, fmt.Errorf("pack %s: %w", path, err)
+	}
+	if string(h[:4]) != "PACK" {
+		return 0, fmt.Errorf("pack %s: bad signature", path)
+	}
+	return binary.BigEndian.Uint32(h[8:]), nil
+}
+
+// IndexPack stores the pack at path in the repository's object store.
+func (g *Git) IndexPack(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	c := g.cmd("index-pack", "--stdin")
+	c.Stdin = f
+	c.Stdout = io.Discard
+	if err := c.Run(); err != nil {
+		return fmt.Errorf("git index-pack: %w", err)
+	}
+	return nil
+}
+
+// InitBare creates an empty bare repository at dir and returns a Git that
+// runs in it.
+func InitBare(dir string, stderr io.Writer) (*Git, error) {
+	c := exec.Command("git", "init", "-q", "--bare", dir)
+	c.Stderr = stderr
+	if err := c.Run(); err != nil {
+		return nil, fmt.Errorf("git init --bare %s: %w", dir, err)
+	}
+	return &Git{Stderr: stderr, Dir: dir}, nil
+}
+
+// SetRefs creates each ref at its object, in one update-ref transaction.
+func (g *Git) SetRefs(refs map[string]string) error {
+	var in bytes.Buffer
+	for name, oid := range refs {
+		fmt.Fprintf(&in, "update %s %s\n", name, oid)
+	}
+	c := g.cmd("update-ref", "--stdin")
+	c.Stdin = &in
+	if err := c.Run(); err != nil {
+		return fmt.Errorf("git update-ref: %w", err)
+	}
+	return nil
+}
+
+// CheckConnected fails unless every object the refs reach is present.
+func (g *Git) CheckConnected() error {
+	_, err := g.Output("rev-list", "--objects", "--all", "--quiet")
+	return err
+}
+
+// Repack rewrites the object store as one pack. keepUnreachable keeps the
+// objects no ref reaches; otherwise they are dropped.
+func (g *Git) Repack(keepUnreachable bool) error {
+	args := []string{"-c", "repack.writeBitmaps=false", "repack", "-a", "-d", "-q"}
+	if keepUnreachable {
+		args = append(args, "--keep-unreachable")
+	}
+	if err := g.cmd(args...).Run(); err != nil {
+		return fmt.Errorf("git repack: %w", err)
+	}
+	return nil
+}
+
+// Packs lists the pack files in the object store.
+func (g *Git) Packs() ([]string, error) {
+	dir, err := g.GitDir()
+	if err != nil {
+		return nil, err
+	}
+	return filepath.Glob(filepath.Join(dir, "objects", "pack", "*.pack"))
+}
+
+// Connected fails unless every object tip reaches, short of what the bases
+// reach, is present: what a receiving server checks before it accepts a
+// ref. Bases must be present.
+func (g *Git) Connected(tip string, bases []string) error {
+	var in bytes.Buffer
+	fmt.Fprintln(&in, tip)
+	for _, b := range bases {
+		fmt.Fprintln(&in, "^"+b)
+	}
+	var errb bytes.Buffer
+	c := g.cmd("rev-list", "--objects", "--quiet", "--stdin")
+	c.Stdin, c.Stderr = &in, &errb
+	if err := c.Run(); err != nil {
+		return fmt.Errorf("objects missing below %s: %s", tip, strings.TrimSpace(errb.String()))
+	}
+	return nil
+}

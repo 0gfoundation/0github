@@ -1,0 +1,59 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      # Keep in step with scripts/deps.sh.
+      OG_STORAGE_V2_VERSION: v0.2.0
+    steps:
+      - uses: actions/checkout@v4
+
+      # go.mod's replace directives point at the 0G Storage v2 SDKs, which
+      # live in a private repository: OG_STORAGE_V2_TOKEN must be able to
+      # read 0gfoundation/0g-storage-v2 (fine-grained, Contents: read).
+      - name: Check for the SDK token
+        env:
+          TOKEN: ${{ secrets.OG_STORAGE_V2_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::secret OG_STORAGE_V2_TOKEN is not set (pull requests from forks don't get it)"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          repository: 0gfoundation/0g-storage-v2
+          ref: ${{ env.OG_STORAGE_V2_VERSION }}
+          token: ${{ secrets.OG_STORAGE_V2_TOKEN }}
+          path: third_party/0g-storage-v2
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: gofmt
+        run: |
+          out=$(gofmt -l cmd internal)
+          if [ -n "$out" ]; then
+            echo "::error::not gofmt'd:"; echo "$out"; exit 1
+          fi
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@example.invalid
+          go test -race -count=1 ./...

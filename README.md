@@ -393,3 +393,7 @@ A repository name may not contain the segments `HEAD`, `ref`, `pack`,
   about 1 MiB of rent that never goes away.
 - Only the `fetch`/`push` helper capabilities are implemented. No shallow
   or partial clone, and no Git LFS yet.
+
+## License
+
+Apache License 2.0; see [LICENSE](LICENSE).

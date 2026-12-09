@@ -210,6 +210,19 @@ func (g Registry) Lookup(ctx context.Context, name string) (*Record, error) {
 	return &r, nil
 }
 
+// ByAccount is the organization a 0G account backs.
+func (g Registry) ByAccount(ctx context.Context, account string) (string, error) {
+	var name string
+	found, err := Read(ctx, g.Streams, g.ID, "acct/"+account, &name)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", fmt.Errorf("%w: no organization for account %s", ErrNoOrg, account)
+	}
+	return name, nil
+}
+
 // KeyOwner reads whose a storage key is.
 func (g Registry) KeyOwner(ctx context.Context, addr string) (*KeyOwner, error) {
 	var k KeyOwner

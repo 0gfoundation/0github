@@ -1,6 +1,6 @@
 # 0github on 0G Storage accounts: organizations, payment, public and private repos
 
-Status: agreed, steps 1–6 built · 2026-12-08 · built on 0G Storage v0.2.0; now builds against the public SDK, v0.3.1
+Status: agreed, steps 1–6 built; §12 (0G accounts in 0github) proposed, first part built · 2026-12-10 · built on 0G Storage v0.2.0; now builds against the public SDK, v0.3.1
 
 ## 1. Goals
 
@@ -314,8 +314,109 @@ options, the org's choice:
    admin-run repacks through the gateway with the admin's own key.
 7. **Next:** a testnet run with a funded org account (needs 0G to fund it,
    and an email-bound owner).
+8. **Built (§12, first part):** sign in with a 0G account by email; the
+   account page (the person's 0G accounts, the organization each backs, its
+   balance); card top-ups through 0G Pay from the account and org pages.
+9. **Next (§12, after the account team answers §12.6):** account setup from
+   the web (org account, storage key in the browser, stream, registration);
+   members by 0G user and invitation; Google and GitHub sign-in.
 
 Decisions taken (2026-12-08): the gateway reads private repositories (§6.5);
 outside collaborators become members (§10.1); repacking supports both a
 maintenance key and admin-run repacks (§7); 0github keeps its own member
 list (§10.2).
+
+## 12. 0G accounts in 0github: sign-in, setup, funding
+
+So far a person reaches 0G's account service with `client register` and
+0github with a wallet, and an account is funded by asking 0G. The account
+service (`0g-account`, its `docs/api/`) offers what a console needs to do all
+of it from a web page, and 0github can be that console.
+
+### 12.1 What the account service offers
+
+| Need | Route |
+|---|---|
+| Sign in | `POST /v1/auth/email/start` then `/verify` (a code by mail); also wallet (SIWE naming the console's host), Google and GitHub (`/v1/auth/oauth/...`) |
+| Who the person is | `GET /v1/me`: user id, email bound, logins (email, wallet, …) |
+| Their accounts | `GET /v1/accounts`: personal first, then orgs, with their role and principal |
+| Make an org | `POST /v1/orgs {"name"}`: the caller owns it |
+| Members | `GET/PATCH/DELETE /v1/accounts/{id}/members/...`; invitations by user, email or wallet |
+| Service principals | `POST /v1/accounts/{id}/services` (the maintenance key's principal) |
+| Storage keys | `POST /v1/keys/nonce`, `POST /v1/accounts/{id}/keys` (signed by the new key) |
+| Money | `GET /v1/accounts/{id}/balance`: live balance, debt, daily cost, runway, as read from 0G Pay |
+| Top up | `POST /v1/accounts/{id}/topups {"amount_micros"}`: a Stripe checkout for 0G Pay, $0.50 to $10,000; `GET …/topups/{id}`: paid? |
+
+Owners and billing managers see the balance and top up. Money reaches the
+account's 0G Pay account (card top-ups, crypto deposits, grants), and the
+balance shows it within a minute.
+
+### 12.2 0github as a console
+
+The account service answers no other site's browser (no CORS), so the
+gateway calls it on the person's behalf, from the server:
+
+1. **Sign in.** The sign-in page takes an email; the gateway has the
+   service mail a code, and signs in with the code the person types. A new
+   email makes a new 0G user with a personal account, email bound.
+2. **The session** is sealed (AES-GCM, key derived from the gateway's
+   session key) into an HttpOnly cookie, never shown to the page, and used
+   only for the person's own requests. Signing out drops it; the service's
+   session ends at its expiry.
+3. **Identity.** 0github's memberships name wallets (§4). A 0G user with a
+   wallet login is signed in to 0github as that wallet as well; the account
+   service verified the wallet when it was linked. A user without one sees
+   their accounts and money but is in no organization, until identities
+   move to 0G users (12.5).
+4. **Abuse.** Every code is mailed from the gateway's address, so the
+   gateway limits how many each client asks for (5 per 10 minutes).
+
+### 12.3 Funding
+
+The account page lists the person's 0G accounts, the 0github organization
+each backs (registry `acct/<id>`), and, to owners and billing managers, the
+balance (live, debt, daily cost, runway) and a top-up form. The org page
+shows the same for its account. A top-up opens 0G Pay's Stripe checkout
+and sends the person there; 0github never sees the card. Stripe returns
+them to the account service's configured pages (12.6.1); 0github remembers
+the checkout and shows on the account page whether it was paid.
+
+### 12.4 Setup from the web (next)
+
+On sign-in, 0github checks what is missing and offers each step:
+
+| Missing | Step |
+|---|---|
+| A 0G account | made by the first sign-in |
+| Money | top up (12.3) |
+| An org account | `POST /v1/orgs` |
+| A storage key | made **in the browser** and registered with the session; the person downloads it for `git` (0github never holds it) |
+| The org's stream | created with that key; the gateway's principal made a writer |
+| The 0github organization | registered as `git-0g org create` does |
+
+The storage key could instead be held by the gateway (git then signs in
+with a token, as on GitHub), but then 0github could spend the account; the
+browser keeps that power with the person.
+
+### 12.5 Membership through 0G (next)
+
+Replace decision §10.2: the org's 0G membership is the member list. Adding
+a member in 0github is a 0G invitation (by email or wallet); accepting it
+joins the 0G org, and the gateway mirrors the members (user id, role,
+principal) into the org stream, so access checks stay in KV. Identities
+become 0G user ids; a wallet is one login among others.
+
+### 12.6 Questions for the account team
+
+1. **Return to 0github after paying.** Stripe returns to the service's
+   `[topups] success_url`/`cancel_url`, which a caller cannot set. 0github
+   needs its own (a per-console setting).
+2. **0github as a console.** Is a third-party console relaying sign-ins
+   (and holding sessions server-side) intended, or should 0github get a
+   console registration, its own OAuth-style flow with scopes, or a product
+   key (`sessions:check`, lookups)? Rate limits per client address see
+   every 0github user as the gateway's address.
+3. **The testnet's settings:** are `[topups]` and `[accounts] orgs_enabled`
+   on at galileo-account-server.0g.ai?
+4. **Stability.** The API docs are in a private repository; 0github is
+   public. Which routes are committed to?

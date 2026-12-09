@@ -65,6 +65,8 @@ func init() {
 		"dec":       func(i int) int { return i - 1 },
 		"date":      func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") },
 		"unix":      func(n int64) time.Time { return time.Unix(n, 0) },
+		"usd":       usd,
+		"runway":    runway,
 		"base":      path.Base,
 		"parent": func(p string) string {
 			if d := path.Dir(p); d != "." {
@@ -112,6 +114,12 @@ func (s *Server) uiPost(w http.ResponseWriter, r *http.Request) {
 		s.authLogin(w, r)
 	case r.URL.Path == "/-/auth/logout":
 		s.authLogout(w, r)
+	case r.URL.Path == "/-/auth/email/start" && s.Accounts != nil:
+		s.zgEmailStart(w, r)
+	case r.URL.Path == "/-/auth/email/verify" && s.Accounts != nil:
+		s.zgEmailVerify(w, r)
+	case r.URL.Path == "/-/account/topup" && s.Accounts != nil:
+		s.zgTopup(w, r)
 	case r.URL.Path == "/-/new":
 		s.uiNewRepo(w, r)
 	case len(segs) == 3 && segs[1] == "-" && segs[2] == "members":
@@ -133,6 +141,12 @@ func (s *Server) uiDispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	case r.URL.Path == "/-/new":
 		s.uiNewForm(w, r)
+		return
+	case r.URL.Path == "/-/signin":
+		s.uiSignin(w, r)
+		return
+	case r.URL.Path == "/-/account" && s.Accounts != nil:
+		s.uiAccount(w, r)
 		return
 	case len(segs) == 1 && segs[0] != "-":
 		s.uiOrg(w, r, segs[0])
@@ -187,6 +201,8 @@ type page struct {
 
 	// Set by render from the request.
 	User  string    // the signed-in address, "" if none
+	ZG    string    // the email signed in to a 0G account, "" if none
+	Email bool      // 0G email sign-in is on
 	CSRF  string    // the token forms carry
 	Role  repo.Role // User's role in Repo
 	Flash *flashMsg
@@ -198,7 +214,13 @@ func (p page) IsOwner() bool { return p.Role == repo.RoleOwner }
 
 func (s *Server) withUser(w http.ResponseWriter, r *http.Request, p *page) {
 	user, cookie := s.sessionUser(r)
-	p.User, p.CSRF = user, s.csrfToken(cookie)
+	if z, zc := s.zgSessionOf(r); z != nil {
+		p.ZG = or(z.Email, "0G account")
+		if cookie == "" {
+			cookie = zc
+		}
+	}
+	p.User, p.CSRF, p.Email = user, s.csrfToken(cookie), s.Accounts != nil
 	if p.Repo != nil {
 		p.Role = effective(p.Repo.ACL, p.Repo.OrgRole, user)
 	}
@@ -419,7 +441,18 @@ func (s *Server) uiOrg(w http.ResponseWriter, r *http.Request, name string) {
 		}
 		return
 	}
-	s.render(w, r, http.StatusOK, "org.html", page{Title: name, Data: v})
+	d := orgPage{OrgResponse: v}
+	if s.Accounts != nil {
+		d.Billing = s.orgBilling(r.Context(), r, v.Org)
+	}
+	s.render(w, r, http.StatusOK, "org.html", page{Title: name, Data: d})
+}
+
+// orgPage is the organization page: the organization, and its money for
+// an owner or billing manager of its 0G account signed in with it.
+type orgPage struct {
+	*OrgResponse
+	Billing *orgBilling
 }
 
 // uiOrgMembers applies the organization page's member form; the rules are

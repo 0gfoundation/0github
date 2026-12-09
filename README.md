@@ -25,8 +25,9 @@
   owner, admins, writers and protected branches.
 - **A web UI.** The gateway also serves a read-only repository browser: the
   file tree and README, files, history, diffs, and branches and tags with
-  who signed each. People sign in with their browser wallet (Sign-In with
-  Ethereum) to create repositories and manage who may push.
+  who signed each. People sign in with their 0G account (an emailed code)
+  or a browser wallet to create repositories and manage who may push, and
+  owners see their accounts' balance and top up by card through 0G Pay.
 
 ```
 direct:   git ──▶ git-remote-0g ──┬─ relayer (HTTPS) ──▶ 0G storage nodes      packs
@@ -232,6 +233,8 @@ The gateway serves a repository browser on the same address as its API:
 | History, optionally of a path | `/alice/app/-/commits/<ref>[/<path>]` |
 | A commit and its diff | `/alice/app/-/commit/<sha>` |
 | Branches and tags, each with its signer and whether the signature verifies | `/alice/app/-/refs` |
+| Sign in: with a 0G account (emailed code) or a wallet | `/-/signin` |
+| Your 0G accounts: the organization each pays for, balance, top-up | `/-/account` |
 
 A `<ref>` is a branch, a tag or a full commit id, and may contain slashes
 (`feature/x`). The longest matching branch or tag name wins.
@@ -249,6 +252,29 @@ How it works:
   script on the gateway's origin. Pages send a strict CSP.
 - **Always current.** Each page syncs the repository's mirror from the live
   packs first, the way a fetch does.
+
+### Sign in with a 0G account, and fund it
+
+The sign-in page takes an email: 0G's account service mails a code, and
+the gateway signs in with it (a new email makes a new 0G user with a
+personal account). Then:
+
+- **`/-/account`** lists your 0G accounts, the 0github organization each
+  pays for, and, to owners and billing managers, the balance: live, debt,
+  daily cost of what it stores, runway.
+- **Top up by card** (on that page, and on an organization's page for its
+  account) opens 0G Pay's checkout on Stripe; 0github never sees the card,
+  and the balance shows the money within a minute.
+- **A 0G user with a wallet login** is signed in to 0github as that wallet
+  too, which is what organizations' memberships name today.
+
+The gateway calls the account service on your behalf (it answers no other
+site's browser). Your 0G session is sealed in an `HttpOnly` cookie with a
+key derived from the gateway's session key, never shown to the page, and
+used only for your own requests. Codes are limited to 5 per client per 10
+minutes. `-account-service` picks the service (default the testnet's, none
+with the local backend; `off` turns it off). Design and open questions:
+[§12](docs/design/accounts-orgs-private-repos.md#12-0g-accounts-in-0github-sign-in-setup-funding).
 
 ### Wallet sign-in
 

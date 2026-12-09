@@ -1,0 +1,33 @@
+{{define "content"}}
+{{$d := .Data}}
+<h2 class="page">Sign in</h2>
+{{if .Email}}
+<div class="box">
+  <div class="boxhead"><span class="grow"><b>With your 0G account</b></span><span class="muted small">a new email makes a new 0G account</span></div>
+  {{if $d.Email}}
+  <form class="formrow" method="post" action="/-/auth/email/verify">
+    <input type="hidden" name="email" value="{{$d.Email}}">
+    <input type="hidden" name="return" value="{{$d.Return}}">
+    <input type="text" name="code" placeholder="the code mailed to {{$d.Email}}" required autocomplete="one-time-code" inputmode="numeric" spellcheck="false" aria-label="Code" autofocus>
+    <button class="btn primary">Sign in</button>
+  </form>
+  <p class="muted small" style="padding:0 16px 12px">0G's account service mailed a code to <b>{{$d.Email}}</b>. <a href="/-/signin{{if $d.Return}}?return={{$d.Return}}{{end}}">Use another email</a></p>
+  {{else}}
+  <form class="formrow" method="post" action="/-/auth/email/start">
+    <input type="hidden" name="return" value="{{$d.Return}}">
+    <input type="email" name="email" placeholder="you@example.com" required autocomplete="email" aria-label="Email" autofocus>
+    <button class="btn primary">Email me a code</button>
+  </form>
+  <p class="muted small" style="padding:0 16px 12px">Your 0G account pays for what your organizations store, and is where you fund it. 0github keeps your 0G sign-in in an encrypted cookie and uses it only for your own requests.</p>
+  {{end}}
+</div>
+{{end}}
+<div class="box">
+  <div class="boxhead"><span class="grow"><b>With a wallet</b></span></div>
+  <div class="formrow">
+    <button class="btn{{if not .Email}} primary{{end}}" id="signin">Sign in with wallet</button>
+    <span class="signin-err" id="signin-err" role="status"></span>
+  </div>
+  <p class="muted small" style="padding:0 16px 12px">Organizations' members are wallets today. Signing in with a 0G account that has a wallet linked signs you in as that wallet too.</p>
+</div>
+{{end}}

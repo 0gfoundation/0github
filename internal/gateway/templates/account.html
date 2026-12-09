@@ -1,0 +1,43 @@
+{{define "content"}}
+{{$p := .}}{{$d := .Data}}
+<h2 class="page">Your 0G accounts</h2>
+<p class="muted small">Signed in to 0G as <b>{{$d.Email}}</b>{{if $d.Wallet}} · in 0github as <span class="mono" title="{{$d.Wallet}}">{{shortAddr $d.Wallet}}</span>{{else}} · no wallet linked to this 0G user, so you are not a member of any organization yet{{end}}.</p>
+
+{{with $d.Topup}}
+<div class="box"><div class="formrow">
+  {{if .Err}}<span class="muted">Your top-up of {{usd .Micros}}: {{.Err}}</span>
+  {{else if .Paid}}<span>Your top-up of <b>{{usd .Micros}}</b> was paid. It shows in the balance within a minute.</span>
+  {{else}}<span>Your top-up of <b>{{usd .Micros}}</b> is not paid yet. <a href="/-/account">Check again</a></span>{{end}}
+</div></div>
+{{end}}
+
+{{range $d.Accounts}}
+<div class="box">
+  <div class="boxhead"><span class="grow"><b>{{.Name}}</b> <span class="badge">{{.Kind}}</span> {{if ne .Status "active"}}<span class="badge warn">{{.Status}}</span>{{end}}</span>
+    <span class="badge">you: {{.Role}}</span></div>
+  <table class="list">
+    <tr><td class="muted small">0G account</td><td class="mono small">{{.ID}}</td></tr>
+    <tr><td class="muted small">0github</td><td>{{if .Org}}<a href="/{{.Org}}"><b>{{.Org}}</b></a>: this account pays for its repositories{{else}}<span class="muted">backs no organization yet: <code>git-0g org create{{if eq .Kind "personal"}} -personal{{end}} &lt;name&gt;</code> with a storage key of it</span>{{end}}</td></tr>
+    {{if .SeesMoney}}
+    <tr><td class="muted small">Balance</td><td>
+      {{with .Balance}}
+        {{if .Pending}}<span class="muted">being read from 0G Pay: reload in a moment</span>
+        {{else}}<b>{{usd .LiveMicros}}</b>{{if .DebtMicros}} <span class="badge warn">owes {{usd .DebtMicros}}</span>{{end}}
+          {{if .RecurringMicros}}<span class="muted small"> · {{usd .RecurringMicros}} a day for what it stores{{if .RunwaySecs}}, lasting {{runway .RunwaySecs}}{{end}}</span>{{end}}{{end}}
+      {{else}}<span class="muted">{{.BalErr}}</span>{{end}}</td></tr>
+    {{end}}
+  </table>
+  {{if and .SeesMoney (eq .Status "active")}}
+  <form class="formrow" method="post" action="/-/account/topup">
+    <input type="hidden" name="csrf" value="{{$p.CSRF}}">
+    <input type="hidden" name="account" value="{{.ID}}">
+    <input type="hidden" name="idem" value="{{.TopupKey}}">
+    <input type="text" name="amount" value="20" required inputmode="decimal" aria-label="Amount in US dollars" class="amount">
+    <span class="muted small">USD</span>
+    <button class="btn primary">Top up by card</button>
+  </form>
+  <p class="muted small" style="padding:0 16px 12px">Paid through 0G Pay, on Stripe's page; 0github never sees your card. $0.50 to $10,000.</p>
+  {{end}}
+</div>
+{{end}}
+{{end}}

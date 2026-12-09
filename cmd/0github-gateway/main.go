@@ -30,6 +30,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/0gfoundation/0github/internal/account"
 	"github.com/0gfoundation/0github/internal/config"
 	"github.com/0gfoundation/0github/internal/gateway"
 	"github.com/0gfoundation/0github/internal/gitx"
@@ -57,6 +58,7 @@ func run() error {
 	maintainMin := flag.Int("maintain-min-packs", 4, "repack a repository at maintenance once it has this many packs")
 	grace := flag.Duration("grace", time.Hour, "keep replaced and orphaned packs this long before deleting them")
 	maintDir := flag.String("maint-dir", "", "where organizations' maintenance keys are kept (default <cache>/maint)")
+	accountService := flag.String("account-service", "", "0G's account service, for signing in with a 0G account and funding it (default: GIT_0G_ACCOUNT_SERVICE, or the testnet's; none with the local backend); \"off\" turns it off")
 	flag.Parse()
 
 	var sessionKey []byte
@@ -113,6 +115,10 @@ func run() error {
 		Register: config.Registrar(g), As: as, MaintDir: *maintDir, Grace: *grace,
 		CacheDir: *cache, MaxPush: *maxPush, Log: os.Stderr,
 		SessionKey: sessionKey, PublicURL: *publicURL, ChainID: *chainID}
+	if svc := config.AccountService(g, *accountService); svc != "" {
+		s.Accounts = &account.Client{Base: svc}
+		fmt.Fprintf(os.Stderr, "0github-gateway: 0G sign-in and top-ups through %s\n", svc)
+	}
 
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {

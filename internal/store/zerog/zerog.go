@@ -27,14 +27,14 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
-	"github.com/0gfoundation/0g-storage-v2/0g-storage-client/relayclient"
-	"github.com/0gfoundation/0g-storage-v2/0g-storage-client/transfer"
-	"github.com/0gfoundation/0g-storage-v2/0g-storage-common/datahash"
-	kvv1 "github.com/0gfoundation/0g-storage-v2/0g-storage-common/proto/gen/kvv1"
-	layoutv1 "github.com/0gfoundation/0g-storage-v2/0g-storage-common/proto/gen/layoutv1"
-	"github.com/0gfoundation/0g-storage-v2/0g-storage-common/relayauth"
-	"github.com/0gfoundation/0g-storage-v2/0g-storage-common/relaywire"
-	"github.com/0gfoundation/0g-storage-v2/0g-storage-kv/sdk"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/relayclient"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/transfer"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/datahash"
+	kvv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/kvv1"
+	layoutv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/relayauth"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/relaywire"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/sdk"
 
 	"github.com/0gfoundation/0github/internal/store"
 )

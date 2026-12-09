@@ -114,9 +114,11 @@ h2.page { font-size: 16px; margin: 0 0 12px; }
 form.inline { display: inline; margin: 0; }
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
 .field label { font-weight: 600; font-size: 13px; }
-input[type=text] { font: inherit; font-size: 13px; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px; min-width: 0; }
+input[type=text], input[type=email] { font: inherit; font-size: 13px; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px; min-width: 0; }
 .formrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 14px; border-top: 1px solid var(--border); }
-.formrow input[type=text] { flex: 1; min-width: 200px; }
+.formrow input[type=text], .formrow input[type=email] { flex: 1; min-width: 200px; }
+.formrow input.amount { flex: 0 0 7em; width: 7em; min-width: 0; }
+.formrow .grow { flex: 1; }
 footer { border-top: 1px solid var(--border); color: var(--fg-muted); font-size: 12px; padding: 16px 0; }
 </style>
 </head>
@@ -125,10 +127,13 @@ footer { border-top: 1px solid var(--border); color: var(--fg-muted); font-size:
   <a class="logo" href="/">0<span>github</span></a>
   <span class="tagline">git on 0G Storage</span>
   <div class="who">
-    {{if .User}}
-      <a class="btn" href="/-/new">New repository</a>
-      <span class="mono small" title="{{.User}}">{{shortAddr .User}}</span>
+    {{if or .User .ZG}}
+      {{if .User}}<a class="btn" href="/-/new">New repository</a>
+      <span class="mono small" title="{{.User}}">{{shortAddr .User}}</span>{{end}}
+      {{if .ZG}}<a class="small" href="/-/account" title="Your 0G accounts: balance and top-up">{{.ZG}}</a>{{end}}
       <form method="post" action="/-/auth/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="btn">Sign out</button></form>
+    {{else if .Email}}
+      <a class="btn primary" href="/-/signin">Sign in</a>
     {{else}}
       <span class="signin-err" id="signin-err" role="status"></span>
       <button class="btn primary" id="signin">Sign in with wallet</button>

@@ -240,12 +240,15 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	s.reply(w, map[string]string{"address": addr}, nil)
 }
 
+// authLogout ends both sessions: the wallet's and the 0G account's (the
+// account service's session itself ends at its expiry).
 func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.formUser(w, r); !ok {
+	if _, _, ok := s.formAny(w, r); !ok {
 		return
 	}
-	scheme, _ := s.origin(r)
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: scheme == "https", SameSite: http.SameSiteStrictMode})
+	clearCookie(w, r, s, sessionCookie)
+	clearCookie(w, r, s, zgCookie)
+	clearCookie(w, r, s, topupCookie)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 

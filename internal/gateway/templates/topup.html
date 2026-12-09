@@ -1,0 +1,9 @@
+{{define "content"}}
+{{$d := .Data}}
+<h2 class="page">Top up {{usd $d.Micros}}</h2>
+<div class="box"><div class="formrow">
+  <a class="btn primary" id="topup-go" href="{{$d.URL}}" rel="noreferrer">Continue to payment</a>
+  <span class="muted small">on Stripe, for 0G Pay. Afterwards, come back to <a href="{{$d.Return}}">0github</a>: the balance shows the money within a minute.</span>
+</div></div>
+<script>setTimeout(function () { location.href = document.getElementById("topup-go").href; }, 300);</script>
+{{end}}

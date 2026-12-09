@@ -18,6 +18,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/crypto"
 
+	"github.com/0gfoundation/0github/internal/account"
 	"github.com/0gfoundation/0github/internal/gitx"
 	"github.com/0gfoundation/0github/internal/org"
 	"github.com/0gfoundation/0github/internal/packsync"
@@ -72,8 +73,13 @@ type Server struct {
 	PublicURL  string
 	ChainID    uint64
 
-	locks sync.Map // repository → *sync.Mutex
-	sess  sessions
+	// Accounts is 0G's account service, for signing in with a 0G account
+	// and seeing and funding its balance (zg.go); nil turns that off.
+	Accounts *account.Client
+
+	locks     sync.Map // repository → *sync.Mutex
+	sess      sessions
+	mailLimit limiter // sign-in codes asked for, per client
 }
 
 const maxJSON = 1 << 20

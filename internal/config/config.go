@@ -180,6 +180,20 @@ func or(v, def string) string {
 // DefaultAccountService is the testnet's 0G account service.
 const DefaultAccountService = "https://galileo-account-server.0g.ai"
 
+// AccountService is the 0G account service a gateway signs people in
+// through: flag, else GIT_0G_ACCOUNT_SERVICE, else the testnet's, but none
+// with the local backend unless named; "" when "off".
+func AccountService(g *gitx.Git, flag string) string {
+	v := or(flag, Setting(g, "GIT_0G_ACCOUNT_SERVICE", "zerog.accountService"))
+	if v == "" && os.Getenv("GIT_0G_LOCAL_DIR") == "" {
+		v = DefaultAccountService
+	}
+	if v == "off" {
+		return ""
+	}
+	return strings.TrimSuffix(v, "/")
+}
+
 // Registrar registers a storage key for a principal of an account with a
 // management key: at 0G's account service (GIT_0G_ACCOUNT_SERVICE, default
 // the testnet's), or in the local store's stand-in for it.

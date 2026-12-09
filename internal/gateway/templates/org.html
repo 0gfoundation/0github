@@ -4,6 +4,25 @@
 <p class="muted small">0G account <span class="mono">{{$o.Org.Account}}</span> owns and pays for every pack and KV record of these repositories · stream <span class="mono">{{$o.Org.Stream}}</span>
   · {{with $o.Maintenance}}maintenance key <span class="mono" title="{{.Address}}">{{shortAddr .Address}}</span>: the gateway repacks and cleans up{{else}}no maintenance key: admins repack with <code>git-0g repack</code>{{end}}</p>
 
+{{with $o.Billing}}
+<div class="box">
+  <div class="boxhead"><span class="grow"><b>Balance</b> <span class="muted small">of the 0G account, which pays for these repositories</span></span><span class="badge">you: {{.Role}}</span></div>
+  <div class="formrow">
+    {{with .Balance}}{{if .Pending}}<span class="muted">being read from 0G Pay: reload in a moment</span>
+    {{else}}<b>{{usd .LiveMicros}}</b>{{if .DebtMicros}} <span class="badge warn">owes {{usd .DebtMicros}}</span>{{end}}
+      {{if .RecurringMicros}}<span class="muted small">{{usd .RecurringMicros}} a day{{if .RunwaySecs}}, lasting {{runway .RunwaySecs}}{{end}}</span>{{end}}{{end}}
+    {{else}}<span class="muted">{{.Err}}</span>{{end}}
+    <span class="grow"></span>
+    <form class="inline" method="post" action="/-/account/topup">
+      <input type="hidden" name="csrf" value="{{$p.CSRF}}"><input type="hidden" name="account" value="{{$o.Org.Account}}">
+      <input type="hidden" name="idem" value="{{.TopupKey}}"><input type="hidden" name="return" value="/{{$o.Org.Name}}">
+      <input type="text" name="amount" value="20" required inputmode="decimal" aria-label="Amount in US dollars" class="amount">
+      <button class="btn primary">Top up by card</button>
+    </form>
+  </div>
+</div>
+{{end}}
+
 <div class="box">
   <div class="boxhead"><span class="grow"><b>Repositories</b></span>{{if $o.Role}}<a class="btn" href="/-/new">New repository</a>{{end}}</div>
   <table class="list">

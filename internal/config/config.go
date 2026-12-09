@@ -31,7 +31,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/crypto"
 
-	"github.com/0gfoundation/0g-storage-v2/0g-storage-client/register"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/register"
 
 	"github.com/0gfoundation/0github/internal/gitx"
 	"github.com/0gfoundation/0github/internal/repo"

@@ -39,7 +39,6 @@ gateway:  git ──▶ git-remote-0g ──HTTPS, signed──▶ 0github-gatew
 ## Build and test
 
 ```bash
-scripts/deps.sh                      # clones the pinned 0g-storage-v2 SDKs (private repo)
 go build -o bin/ ./cmd/...           # git-remote-0g, git-0g and 0github-gateway
 go test -race ./...                  # unit tests and real-git end-to-end tests, local backend
 ```
@@ -49,9 +48,18 @@ branch delete, the non-fast-forward and tag rules, and six clones racing to
 push, repacking with and without pruning, and two users working through a
 running gateway) against `GIT_0G_LOCAL_DIR`. That backend implements the same
 `store.Blobs` and `store.KV` contract on a directory, with an flock for
-serializability. Go 1.25+ is required.
+serializability. Go 1.26+ is required. The 0G backend uses the public
+[0G Storage v2 SDK](https://github.com/0gfoundation/0g-storage-v2-sdk)
+(v0.3.1), fetched by `go` like any other module.
 
 ## Use on the 0G testnet
+
+The `client` and `kvload` tools below come from the SDK:
+
+```bash
+go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/cmd/client@v0.3.1
+go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0.3.1
+```
 
 1. **Register keys and have the account funded.** Since 0G Storage v0.2.0,
    storage is paid by an account at the 0G account service, in USD, not by
@@ -61,7 +69,7 @@ serializability. Go 1.25+ is required.
    `register` prints. The account needs an email login and a balance.
 
 2. **Run a KV instance.** Follow the
-   [KV guide](third_party/0g-storage-v2/0g-storage-kv/README.md): start
+   [KV guide](https://github.com/0gfoundation/0g-storage-v2-sdk/blob/v0.3.1/0g-storage-kv/README.md): start
    `zg_kv` with `kv.key`, then create a stream and make the instance's
    principal a writer:
 

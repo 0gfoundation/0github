@@ -2,16 +2,10 @@ module github.com/0gfoundation/0github
 
 go 1.26.11
 
-replace (
-	github.com/0gfoundation/0g-storage-v2/0g-storage-client => ./third_party/0g-storage-v2/0g-storage-client
-	github.com/0gfoundation/0g-storage-v2/0g-storage-common => ./third_party/0g-storage-v2/0g-storage-common
-	github.com/0gfoundation/0g-storage-v2/0g-storage-kv => ./third_party/0g-storage-v2/0g-storage-kv
-)
-
 require (
-	github.com/0gfoundation/0g-storage-v2/0g-storage-client v0.0.0
-	github.com/0gfoundation/0g-storage-v2/0g-storage-common v0.2.0
-	github.com/0gfoundation/0g-storage-v2/0g-storage-kv v0.2.0
+	github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client v0.3.1
+	github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common v0.3.1
+	github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv v0.3.1
 	github.com/ethereum/go-ethereum v1.15.11
 	github.com/yuin/goldmark v1.7.8
 	google.golang.org/grpc v1.81.1

@@ -1,6 +1,6 @@
 # 0github on 0G Storage accounts: organizations, payment, public and private repos
 
-Status: agreed, steps 1–6 built · 2026-12-08 · built on 0G Storage v0.2.0
+Status: agreed, steps 1–6 built · 2026-12-08 · built on 0G Storage v0.2.0; now builds against the public SDK, v0.3.1
 
 ## 1. Goals
 

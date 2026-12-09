@@ -28,7 +28,7 @@
     {{end}}
   </table>
   {{if and .SeesMoney (eq .Status "active")}}
-  <form class="formrow" method="post" action="/-/account/topup">
+  <form class="formrow" method="post" action="/-/account/topup" target="_blank" data-topup>
     <input type="hidden" name="csrf" value="{{$p.CSRF}}">
     <input type="hidden" name="account" value="{{.ID}}">
     <input type="hidden" name="idem" value="{{.TopupKey}}">
@@ -36,7 +36,7 @@
     <span class="muted small">USD</span>
     <button class="btn primary">Top up by card</button>
   </form>
-  <p class="muted small" style="padding:0 16px 12px">Paid through 0G Pay, on Stripe's page; 0github never sees your card. $0.50 to $10,000.</p>
+  <p class="muted small" style="padding:0 16px 12px">Paid through 0G Pay, on Stripe's page, in a new tab; 0github never sees your card. $0.50 to $10,000. Come back to this tab when you are done.</p>
   {{end}}
 </div>
 {{end}}

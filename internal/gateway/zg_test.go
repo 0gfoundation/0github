@@ -107,6 +107,9 @@ func TestZGSignInBalanceAndTopup(t *testing.T) {
 	// A top-up opens a checkout and sends the person there; the same form
 	// sent again opens no second one.
 	_, page := b.get("/alice")
+	if !strings.Contains(page, `action="/-/account/topup" target="_blank" data-topup`) {
+		t.Fatal("the top-up form does not open the checkout in a new tab")
+	}
 	csrf := csrfRE.FindStringSubmatch(page)[1]
 	idem := idemRE.FindStringSubmatch(page)[1]
 	vals := url.Values{"csrf": {csrf}, "account": {orgAccount}, "amount": {"25"}, "idem": {idem}, "return": {"/alice"}}

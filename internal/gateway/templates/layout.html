@@ -130,7 +130,9 @@ footer { border-top: 1px solid var(--border); color: var(--fg-muted); font-size:
     {{if or .User .ZG}}
       {{if .User}}<a class="btn" href="/-/new">New repository</a>
       <span class="mono small" title="{{.User}}">{{shortAddr .User}}</span>{{end}}
-      {{if .ZG}}<a class="small" href="/-/account" title="Your 0G accounts: balance and top-up">{{.ZG}}</a>{{end}}
+      {{if .ZG}}<span class="small muted" title="Signed in to 0G">{{.ZG}}</span>
+      <a class="btn" href="/-/account" title="Your 0G accounts: balance and top-up">Account &amp; billing</a>{{else if .Email}}
+      <a class="btn" href="/-/signin?return=/-/account" title="Sign in with your 0G account to see its balance and top up">Account &amp; billing</a>{{end}}
       <form method="post" action="/-/auth/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="btn">Sign out</button></form>
     {{else if .Email}}
       <a class="btn primary" href="/-/signin">Sign in</a>

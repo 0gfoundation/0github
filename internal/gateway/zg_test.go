@@ -65,6 +65,9 @@ func TestZGSignInBalanceAndTopup(t *testing.T) {
 	// A new email makes a 0G user with a personal account; with no wallet
 	// linked, they are in no 0github organization.
 	zgSignIn(t, b, f, "alice@example.com")
+	if _, body := b.get("/"); !strings.Contains(body, `href="/-/account"`) || !strings.Contains(body, "Account &amp; billing") {
+		t.Fatalf("no way to the account page from the header:\n%s", body)
+	}
 	_, body := b.get("/-/account")
 	for _, want := range []string{"alice@example.com", "no wallet linked", "personal", "$0.00", "Top up by card", "backs no organization yet"} {
 		if !strings.Contains(body, want) {

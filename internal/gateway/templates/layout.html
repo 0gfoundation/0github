@@ -197,6 +197,17 @@ document.addEventListener("click", function (e) {
     }
   });
 })();
+// A top-up opens the checkout in a new tab; when the person comes back to
+// this one, reload it to show the payment and the balance.
+(function () {
+  var waiting = false;
+  document.addEventListener("submit", function (e) {
+    if (e.target.matches("form[data-topup]")) waiting = true;
+  });
+  document.addEventListener("visibilitychange", function () {
+    if (waiting && document.visibilityState === "visible") location.reload();
+  });
+})();
 document.addEventListener("change", function (e) {
   if (e.target.matches("select[data-nav]")) location.href = e.target.value;
 });

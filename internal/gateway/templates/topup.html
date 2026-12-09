@@ -3,7 +3,12 @@
 <h2 class="page">Top up {{usd $d.Micros}}</h2>
 <div class="box"><div class="formrow">
   <a class="btn primary" id="topup-go" href="{{$d.URL}}" rel="noreferrer">Continue to payment</a>
-  <span class="muted small">on Stripe, for 0G Pay. Afterwards, come back to <a href="{{$d.Return}}">0github</a>: the balance shows the money within a minute.</span>
+  <span class="muted small">on Stripe, for 0G Pay. When you are done, close this tab and go back to the 0github tab: it shows the payment and, within a minute, the balance. (<a href="{{$d.Return}}">Back to 0github</a>)</span>
 </div></div>
-<script>setTimeout(function () { location.href = document.getElementById("topup-go").href; }, 300);</script>
+<script>
+// Opened in a new tab by the top-up form: cut the tie to the 0github tab
+// before leaving for the checkout, so no other site can reach it.
+try { window.opener = null; } catch (e) {}
+setTimeout(function () { location.replace(document.getElementById("topup-go").href); }, 300);
+</script>
 {{end}}

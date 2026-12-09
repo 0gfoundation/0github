@@ -13,7 +13,7 @@
       {{if .RecurringMicros}}<span class="muted small">{{usd .RecurringMicros}} a day{{if .RunwaySecs}}, lasting {{runway .RunwaySecs}}{{end}}</span>{{end}}{{end}}
     {{else}}<span class="muted">{{.Err}}</span>{{end}}
     <span class="grow"></span>
-    <form class="inline" method="post" action="/-/account/topup">
+    <form class="inline" method="post" action="/-/account/topup" target="_blank" data-topup>
       <input type="hidden" name="csrf" value="{{$p.CSRF}}"><input type="hidden" name="account" value="{{$o.Org.Account}}">
       <input type="hidden" name="idem" value="{{.TopupKey}}"><input type="hidden" name="return" value="/{{$o.Org.Name}}">
       <input type="text" name="amount" value="20" required inputmode="decimal" aria-label="Amount in US dollars" class="amount">

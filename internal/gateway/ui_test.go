@@ -131,3 +131,17 @@ func TestUIEmptyRepo(t *testing.T) {
 	r.page("/alice/app", "This repository is empty", "git remote add origin 0g://alice/app")
 	r.page("/", "alice/app", "empty")
 }
+
+// The site serves an installer that names it, whatever its Host says.
+func TestInstallScript(t *testing.T) {
+	r := newRig(t)
+	r.gw.PublicURL = "https://git.example.org"
+	code, h, body := r.get("/install.sh")
+	if code != 200 || !strings.HasPrefix(h.Get("Content-Type"), "text/x-shellscript") || !strings.Contains(body, "ZEROGIT_GATEWAY='https://git.example.org'") ||
+		!strings.Contains(body, "raw.githubusercontent.com/0gfoundation/0github/main/install.sh | sh") {
+		t.Fatalf("install.sh: %d %v\n%s", code, h, body)
+	}
+	if got := safeSite("http://evil';rm -rf ~;'x"); strings.ContainsAny(got, "'; ~") {
+		t.Fatalf("safeSite let through: %q", got)
+	}
+}

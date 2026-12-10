@@ -35,3 +35,23 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS \
             --title "$GITHUB_REF_NAME" --generate-notes \
             $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)
+
+  # Install the published release the way people do, on Linux and macOS,
+  # and run it: this checks install.sh, the archives and the binaries.
+  install:
+    needs: release
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, macos-13]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: install.sh
+        env:
+          ZEROGIT_VERSION: ${{ github.ref_name }}
+          INSTALL_DIR: ${{ runner.temp }}/bin
+        run: |
+          sh install.sh
+          "$INSTALL_DIR/0git" version
+          "$INSTALL_DIR/0git" version | grep -q "0git $ZEROGIT_VERSION"
+          test -x "$INSTALL_DIR/git-remote-0g"

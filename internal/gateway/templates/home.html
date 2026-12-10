@@ -11,7 +11,8 @@
   </div>
   <div class="term" aria-hidden="true">
     <div class="dots"><i></i><i></i><i></i></div>
-<pre><span class="p">$</span> 0git login
+<pre><span class="p">$</span> curl -fsSL {{.Site}}/install.sh | sh
+<span class="p">$</span> 0git login
 <span class="c">✓ Approved in your browser</span>
 <span class="p">$</span> 0git clone ada/notes &amp;&amp; cd notes
 <span class="p">$</span> 0git commit -am "Ship it" &amp;&amp; 0git push

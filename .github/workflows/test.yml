@@ -28,6 +28,8 @@ jobs:
           if [ -n "$out" ]; then
             echo "::error::not gofmt'd:"; echo "$out"; exit 1
           fi
+      - name: shellcheck
+        run: shellcheck install.sh scripts/*.sh
       - name: go vet
         run: go vet ./...
       - name: go test

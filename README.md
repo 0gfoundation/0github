@@ -39,7 +39,18 @@ gateway:  git ──▶ git-remote-0g ──HTTPS, signed──▶ 0github-gatew
 
 ## Install
 
-Download the archive for your computer from
+```bash
+curl -fsSL https://raw.githubusercontent.com/0gfoundation/0github/main/install.sh | sh
+```
+
+or, from a 0github site, `curl -fsSL https://<site>/install.sh | sh`, which
+names that site in the steps it prints. The installer picks the latest
+release for your computer (macOS or Linux, x86-64 or arm64), checks it
+against the release's `SHA256SUMS`, and puts `0git` and `git-remote-0g` in
+`/usr/local/bin` (asking for sudo if needed) or `~/.local/bin`.
+`ZEROGIT_VERSION=v0.1.0` picks a release; `INSTALL_DIR` picks the folder.
+
+Or download the archive for your computer from
 [Releases](https://github.com/0gfoundation/0github/releases) (macOS on
 Apple silicon or Intel, Linux on x86-64 or arm64), and put `0git` and
 `git-remote-0g` on your PATH. `0git` is the command you run; git runs

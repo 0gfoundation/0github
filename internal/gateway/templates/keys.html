@@ -23,7 +23,8 @@
   </table>
 {{else}}
   <div class="empty"><div class="ico">{{template "i-key"}}</div><h2>No push keys yet</h2>
-<pre class="steps">0git login</pre>
+<pre class="steps">curl -fsSL {{.Site}}/install.sh | sh
+0git login -gateway {{.Site}}</pre>
   <p class="muted small">Run it on a computer you push from, then approve it here.</p></div>
 {{end}}
 </div>

@@ -159,6 +159,9 @@ func (s *Server) uiPost(w http.ResponseWriter, r *http.Request) {
 func (s *Server) uiDispatch(w http.ResponseWriter, r *http.Request) {
 	segs := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	switch {
+	case r.URL.Path == "/install.sh":
+		s.installScript(w, r)
+		return
 	case r.URL.Path == "/":
 		s.uiHome(w, r)
 		return
@@ -246,6 +249,7 @@ type page struct {
 	CSRF     string    // the token forms carry
 	Role     repo.Role // User's role in Repo
 	Flash    *flashMsg
+	Site     string // the https://host people reach this site at
 
 	who func(string) string
 }
@@ -265,6 +269,8 @@ func (p page) IsOwner() bool { return p.Role == repo.RoleOwner }
 func (s *Server) withUser(w http.ResponseWriter, r *http.Request, p *page) {
 	user, cookie := s.sessionUser(r)
 	p.User, p.CSRF, p.Email = user, s.csrfToken(cookie), s.Accounts != nil
+	scheme, host := s.origin(r)
+	p.Site = scheme + "://" + host
 	p.Name = shortAddr(user)
 	if z, _ := s.zgSessionOf(r); z != nil {
 		p.ZG = true
@@ -1154,4 +1160,35 @@ func initial(name string) string {
 		}
 	}
 	return "?"
+}
+
+// installScript installs 0git and git-remote-0g from the latest GitHub
+// release (the repository's install.sh), naming this site in the steps it
+// prints:
+//
+//	curl -fsSL https://<site>/install.sh | sh
+func (s *Server) installScript(w http.ResponseWriter, r *http.Request) {
+	scheme, host := s.origin(r)
+	site := scheme + "://" + host
+	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	fmt.Fprintf(w, `#!/bin/sh
+# Installs 0git and git-remote-0g, 0github's command-line tools, for %s.
+# The installer itself: https://github.com/0gfoundation/0github/blob/main/install.sh
+set -eu
+ZEROGIT_GATEWAY='%s'
+export ZEROGIT_GATEWAY
+curl -fsSL https://raw.githubusercontent.com/0gfoundation/0github/main/install.sh | sh
+`, safeSite(site), safeSite(site))
+}
+
+// safeSite keeps a site URL to the characters a URL of it needs, so the
+// request's Host cannot write shell into the script.
+func safeSite(u string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(":/.-_[]", r) {
+			return r
+		}
+		return -1
+	}, u)
 }

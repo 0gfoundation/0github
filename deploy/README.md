@@ -56,7 +56,7 @@ grants write access to that principal when it is set up, and only the
 namespace's owner can grant it to another. Moving a running site to a new
 principal means each namespace owner granting the new one first. `-org` names the account (default `0github-operator`); a
 second run finds it again and leaves registered keys as they are. Top the
-account up from the web UI's Account & billing, signed in with the same
+account up from the web UI's Billing page, signed in with the same
 email, before the first start: the gateway makes the registry stream then.
 
 ## Steps

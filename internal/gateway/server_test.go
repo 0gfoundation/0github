@@ -23,6 +23,7 @@ import (
 	"github.com/0gfoundation/0github/internal/org"
 	"github.com/0gfoundation/0github/internal/repo"
 	"github.com/0gfoundation/0github/internal/seal"
+	"github.com/0gfoundation/0github/internal/store"
 	"github.com/0gfoundation/0github/internal/store/local"
 )
 
@@ -665,6 +666,11 @@ func TestResealAfterRemoval(t *testing.T) {
 	r.join("member")
 	r.alice.Create(ctx, "private")
 	r.pushes(r.alice, 2)
+	if tg, err := r.gw.resolve(ctx, "alice", "app"); err != nil {
+		t.Fatal(err)
+	} else if _, err := tg.rp.OpenIssue(ctx, addrOf(r.aliceK), "an issue", "its text", func(store.Tx) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := r.wallet(r.aliceK).SetupMaintenance(ctx, "alice", "p-maint", "mk-test"); err != nil {
 		t.Fatal(err)
 	}
@@ -696,7 +702,14 @@ func TestResealAfterRemoval(t *testing.T) {
 	rec, _ := r.gw.registry().Lookup(ctx, "alice")
 	k1, _ := tg.ring.RepoKey(1, tg.rr.ID)
 	kvs, _ := r.s.Scan(ctx, rec.Stream, []byte("r/"+tg.rr.ID+"/"))
-	for _, kv := range kvs {
+	issues, _ := r.s.Scan(ctx, rec.Stream, []byte("i/"+tg.rr.ID+"/"))
+	if len(issues) == 0 {
+		t.Fatal("no issue keys")
+	}
+	if is, _, err := tg.rp.Issue(ctx, 1); err != nil || is.Body != "its text" {
+		t.Fatalf("issue after re-seal: %+v %v", is, err)
+	}
+	for _, kv := range append(kvs, issues...) {
 		if _, err := seal.OpenValue(k1, string(kv.Key), kv.Value); err == nil {
 			t.Fatalf("%s still opens with epoch 1's key", kv.Key)
 		}

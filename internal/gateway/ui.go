@@ -24,9 +24,10 @@ import (
 	"github.com/0gfoundation/0github/internal/repo"
 )
 
-// The web UI: a read-only repository browser over the gateway's mirrors.
-// Pages are rendered on the server with html/template, which escapes every
-// value. Writes stay with git and 0git.
+// The web UI: a repository browser over the gateway's mirrors, and the
+// repositories' issues. Pages are rendered on the server with
+// html/template, which escapes every value. Code is written with git and
+// 0git.
 //
 //	GET /                                  organizations and their repositories
 //	GET /{org}                             an organization: repositories, members
@@ -37,6 +38,7 @@ import (
 //	GET /{ns}/{name}/-/commits/{ref}[/{path}]
 //	GET /{ns}/{name}/-/commit/{sha}        a commit and its diff
 //	GET /{ns}/{name}/-/refs                branches and tags, with who signed each
+//	GET /{ns}/{name}/-/issues[/new|/{n}]   issues (issues.go)
 //
 // A ref may contain slashes: the longest branch or tag name that prefixes
 // the rest of the path is the ref.
@@ -147,6 +149,10 @@ func (s *Server) uiPost(w http.ResponseWriter, r *http.Request) {
 		s.uiSetUp(w, r, segs[0])
 	case len(segs) == 3 && segs[1] == "-" && segs[2] == "members":
 		s.uiOrgMembers(w, r, segs[0])
+	case len(segs) >= 4 && segs[2] == "-" && segs[3] == "issues":
+		r.SetPathValue("ns", segs[0])
+		r.SetPathValue("name", segs[1])
+		s.uiIssuesPost(w, r, segs[4:])
 	case len(segs) == 5 && segs[2] == "-" && segs[3] == "settings":
 		r.SetPathValue("ns", segs[0])
 		r.SetPathValue("name", segs[1])
@@ -218,6 +224,9 @@ func (s *Server) uiDispatch(w http.ResponseWriter, r *http.Request) {
 			return
 		case "commit":
 			s.uiCommit(w, r)
+			return
+		case "issues":
+			s.uiIssuesGet(w, r, segs[4:])
 			return
 		case "refs", "settings":
 			if rest == "" && segs[3] == "refs" {
@@ -302,6 +311,8 @@ type repoView struct {
 	Branches        []string
 	ACL             *repo.ACL
 	Empty           bool
+	IssuesOn        bool // the repository has issues (made through a gateway, not turned off)
+	OpenIssues      int
 }
 
 func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, p page) {
@@ -373,6 +384,12 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request) (*browse, bool) {
 		}
 	}
 	sort.Strings(rv.Branches)
+	if st.ACL != nil && !st.ACL.NoIssues {
+		rv.IssuesOn = true
+		if ix, err := rp.IssueCounts(r.Context()); err == nil {
+			rv.OpenIssues = ix.Open
+		}
+	}
 	rv.Head = strings.TrimPrefix(st.Head, "refs/heads/")
 	if _, ok := st.Refs[st.Head]; !ok {
 		rv.Head = ""
@@ -1049,6 +1066,13 @@ func (s *Server) uiSettingsPost(w http.ResponseWriter, r *http.Request, action s
 		msg = ref + " is now protected."
 		if !on {
 			msg = ref + " is no longer protected."
+		}
+	case "issues":
+		on := r.PostFormValue("on") == "1"
+		err = s.editRepoACL(r.Context(), t, c, func(acl *repo.ACL, _ repo.Role) error { acl.NoIssues = !on; return nil })
+		msg = "Issues are on."
+		if !on {
+			msg = "Issues are off. Existing issues are kept, hidden, until they are turned back on."
 		}
 	default:
 		http.NotFound(w, r)

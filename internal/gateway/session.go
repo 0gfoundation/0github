@@ -323,7 +323,12 @@ func (s *Server) csrfToken(cookie string) string {
 // formUser authenticates a UI form POST: the session, its CSRF token and the
 // origin. On failure it has answered.
 func (s *Server) formUser(w http.ResponseWriter, r *http.Request) (string, bool) {
-	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	return s.formUserMax(w, r, 64<<10)
+}
+
+// formUserMax is formUser for a form of up to limit bytes.
+func (s *Server) formUserMax(w http.ResponseWriter, r *http.Request, limit int64) (string, bool) {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	user, cookie := s.sessionUser(r)
 	switch {
 	case !s.sameOrigin(r):

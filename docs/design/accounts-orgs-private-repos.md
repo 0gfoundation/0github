@@ -93,6 +93,7 @@ string fixed at creation, so renames and private names cost nothing.
 | `name/~<HMAC(content key, repo name)>` | `{repo}` for a private repo |
 | `repo/<repo>` | `{visibility, epoch, created}`, plus `{name}` in clear when public, sealed when private |
 | `r/<repo>/HEAD`, `r/<repo>/ref/<name>`, `r/<repo>/pack/<id>`, `r/<repo>/acl`, … | today's per-repo keys (`internal/repo`). In a private repo, ref names are HMACs and values are sealed (§6.3) |
+| `i/<repo>/index`, `i/<repo>/n/<n>`, `i/<repo>/c/<n>/<seq>` | issues: counts, each issue, each issue's comments and events. Apart from `r/<repo>/` so that loading a repository does not read them; sealed like the rest in a private repo (the numbers stay visible) |
 
 ### 4.3 Cross-stream transactions
 

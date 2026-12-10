@@ -571,7 +571,7 @@ func (s *Server) sweep(ctx context.Context, t *target, agent Agent) (repack.Swee
 
 // --- re-sealing a private repository's KV values ---
 
-// reseal re-seals a private repository's KV values and name under the
+// reseal re-seals a private repository's KV values (its issues too) and name under the
 // current epoch, in one transaction, once a member was removed: from then
 // on only the current members' keys open them.
 func (s *Server) reseal(ctx context.Context, t *target) error {
@@ -599,7 +599,11 @@ func (s *Server) reseal(ctx context.Context, t *target) error {
 		if err != nil {
 			return err
 		}
-		for _, kv := range kvs {
+		issues, err := tx.Scan(ctx, t.org.Stream, []byte(t.rp.IssuePrefix())) // their keys stay
+		if err != nil {
+			return err
+		}
+		for _, kv := range append(kvs, issues...) {
 			k := string(kv.Key)
 			v, err := oldCodec.Open(k, kv.Value)
 			if err != nil {

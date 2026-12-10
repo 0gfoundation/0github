@@ -82,6 +82,8 @@ type Server struct {
 	mailLimit  limiter   // sign-in codes asked for, per client
 	logins     loginBook // 0git logins waiting (login.go)
 	loginLimit limiter   // logins started, per client
+	issueLimit limiter   // issues and comments by outsiders, per person and repository
+	issueOnce  sync.Once
 }
 
 const maxJSON = 1 << 20

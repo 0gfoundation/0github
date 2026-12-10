@@ -398,9 +398,11 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
   repacks from scratch, with no incremental or geometric repack. The sweep's
   check that a pack is not live elsewhere scans the whole stream. A pack's
   `covers` list grows by one id per push ever made.
-- **Sweep race.** The sweep checks that a retired pack isn't live elsewhere,
-  then deletes it. If the same key re-uploads identical pack bytes in
-  between, the delete hits the new copy too. This is unlikely but possible.
+- **Deleting packs is fenced against pushes, per site.** Before deleting,
+  maintenance (or an admin's repack) marks each pack in the transaction
+  that checks it is live nowhere, and a push that would record a marked
+  pack is refused with "push again". A mark older than the grace period is
+  ignored, in case its deleter went away; in direct mode there is no fence.
 - **Orphaned packs.** A push uploads its pack before the refs are decided.
   When nothing is recorded, the gateway records the pack as an orphan, and
   maintenance deletes it once it is past the grace period and live in no

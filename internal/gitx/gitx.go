@@ -52,6 +52,49 @@ func (g *Git) GitDir() (string, error) {
 	return g.Output("rev-parse", "--absolute-git-dir")
 }
 
+// gitPath resolves a path git keeps (rev-parse --git-path or
+// --git-common-dir) to an absolute one. In a linked worktree, GIT_DIR is
+// the worktree's own directory, while objects (and the common dir) are
+// shared, so object paths must come from git rather than from GIT_DIR.
+func (g *Git) gitPath(args ...string) (string, error) {
+	p, err := g.Output(append([]string{"rev-parse"}, args...)...)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(p) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		p = filepath.Join(wd, p)
+	}
+	return filepath.Clean(p), nil
+}
+
+// PackDir is the directory git keeps packs in (objects/pack of the shared
+// object store, or GIT_OBJECT_DIRECTORY's).
+func (g *Git) PackDir() (string, error) { return g.gitPath("--git-path", "objects/pack") }
+
+// CommonDir is the git directory a repository's worktrees share.
+func (g *Git) CommonDir() (string, error) { return g.gitPath("--git-common-dir") }
+
+// HasAll reports whether every object exists locally, with one git run.
+func (g *Git) HasAll(oids []string) bool {
+	if len(oids) == 0 {
+		return true
+	}
+	var in, out bytes.Buffer
+	for _, o := range oids {
+		fmt.Fprintln(&in, o)
+	}
+	c := g.cmd("cat-file", "--batch-check")
+	c.Stdin, c.Stdout, c.Stderr = &in, &out, nil
+	if c.Run() != nil {
+		return false
+	}
+	return !strings.Contains(out.String(), " missing")
+}
+
 // Has reports whether the object exists locally.
 func (g *Git) Has(oid string) bool {
 	c := g.cmd("cat-file", "-e", oid)
@@ -128,15 +171,15 @@ func PackCount(path string) (uint32, error) {
 // behind in the object store; index-pack --stdin would leave its
 // tmp_pack_* files there.
 func (g *Git) IndexPack(path string) error {
-	gd, err := g.GitDir()
+	packDir, err := g.PackDir()
 	if err != nil {
 		return err
 	}
-	packDir := filepath.Join(gd, "objects", "pack")
 	if err := os.MkdirAll(packDir, 0o755); err != nil {
 		return err
 	}
-	scratch, err := os.MkdirTemp(gd, "0g-index-")
+	// Beside the object store, so the moves below are renames.
+	scratch, err := os.MkdirTemp(filepath.Dir(filepath.Dir(packDir)), "0g-index-")
 	if err != nil {
 		return err
 	}
@@ -167,9 +210,29 @@ func (g *Git) IndexPack(path string) error {
 		if _, err := os.Stat(src); ext == ".rev" && os.IsNotExist(err) {
 			continue
 		}
-		if err := os.Rename(src, filepath.Join(packDir, name+ext)); err != nil {
+		if err := moveInto(src, filepath.Join(packDir, name+ext)); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// moveInto renames from to to, or, across file systems, copies it to a
+// temporary name beside to and renames that, so to appears whole or not
+// at all.
+func moveInto(from, to string) error {
+	if os.Rename(from, to) == nil {
+		return nil
+	}
+	tmp := filepath.Join(filepath.Dir(to), ".0g-"+filepath.Base(to))
+	os.Remove(tmp) // left by a crash
+	if err := copyFile(from, tmp); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, to); err != nil {
+		os.Remove(tmp)
+		return err
 	}
 	return nil
 }
@@ -238,11 +301,11 @@ func (g *Git) Repack(keepUnreachable bool) error {
 
 // Packs lists the pack files in the object store.
 func (g *Git) Packs() ([]string, error) {
-	dir, err := g.GitDir()
+	dir, err := g.PackDir()
 	if err != nil {
 		return nil, err
 	}
-	return filepath.Glob(filepath.Join(dir, "objects", "pack", "*.pack"))
+	return filepath.Glob(filepath.Join(dir, "*.pack"))
 }
 
 // Connected fails unless every object tip reaches, short of what the bases

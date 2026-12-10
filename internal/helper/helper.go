@@ -182,20 +182,40 @@ func (h *Helper) fetch(ctx context.Context, batch []string) error {
 		h.logf("%v; listing again", err)
 		h.state = nil
 	}
-	for _, b := range wanted {
-		oid, ref, _ := strings.Cut(b, " ")
-		if !h.Git.Has(oid) {
-			return fmt.Errorf("%s (%s) is in no pack of %s", oid, ref, h.Repo.Name())
+	missing := func() (string, string) {
+		for _, b := range wanted {
+			if oid, ref, _ := strings.Cut(b, " "); !h.Git.Has(oid) {
+				return oid, ref
+			}
 		}
+		return "", ""
+	}
+	if oid, _ := missing(); oid != "" {
+		// The seen file claimed packs this clone does not hold (a pruned
+		// repack's coverage, recorded by an older version): download every
+		// live pack again rather than trust it.
+		h.logf("%s is still missing; downloading every pack again", oid)
+		st, err := h.Repo.Load(ctx)
+		if err != nil {
+			return err
+		}
+		h.state = st
+		if err := packsync.Resync(ctx, h.Git, dir, filepath.Join(dir, "packs"), st.Packs, h.Repo.GetPack, h.logf); err != nil {
+			return err
+		}
+	}
+	if oid, ref := missing(); oid != "" {
+		return fmt.Errorf("%s (%s) is in no pack of %s", oid, ref, h.Repo.Name())
 	}
 	return nil
 }
 
 var safeRemote = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
-// stateDir is $GIT_DIR/0g/<remote>, the clone's record of fetched packs.
+// stateDir is <common git dir>/0g/<remote>, the clone's record of fetched
+// packs: shared by its worktrees, as its objects are.
 func (h *Helper) stateDir() (string, error) {
-	gd, err := h.Git.GitDir()
+	gd, err := h.Git.CommonDir()
 	if err != nil {
 		return "", err
 	}

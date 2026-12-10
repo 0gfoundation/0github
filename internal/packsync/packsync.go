@@ -57,6 +57,30 @@ func Sync(ctx context.Context, g *gitx.Git, dir, seenFile string, packs []repo.P
 	return nil
 }
 
+// Resync downloads every pack of packs, whatever the seen file says, and
+// marks each as seen by itself only. It is the way out when objects are
+// missing after Sync: the seen file trusted a pruned pack's coverage
+// (written before packs were marked Pruned, or by an older client).
+func Resync(ctx context.Context, g *gitx.Git, dir, seenFile string, packs []repo.PackEntry, get Getter, logf func(string, ...any)) error {
+	for _, p := range packs {
+		if logf != nil {
+			logf("downloading pack %.12s again (%d objects, %d bytes)", p.ID, p.Objects, p.Size)
+		}
+		if err := fetchOne(ctx, g, dir, p.ID, get); err != nil {
+			return err
+		}
+	}
+	// Start the seen file over: what it said is what failed.
+	if err := os.Remove(seenFile); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	ids := make([]string, len(packs))
+	for i, p := range packs {
+		ids[i] = p.ID
+	}
+	return Mark(seenFile, nil, ids...)
+}
+
 // Covered reports whether a repacked pack holds nothing beyond the seen
 // packs.
 func Covered(p repo.PackEntry, seen map[string]bool) bool {

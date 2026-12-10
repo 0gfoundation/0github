@@ -132,6 +132,61 @@ func TestCloneFetchPushRoundTrip(t *testing.T) {
 	h.git(d, "fsck", "--strict", "--no-progress")
 }
 
+// A fetch from a linked worktree puts the packs where the whole clone sees
+// them (#28).
+func TestFetchInLinkedWorktree(t *testing.T) {
+	h := newHarness(t)
+	a := filepath.Join(h.root, "a")
+	h.git(h.root, "init", "-q", "-b", "main", a)
+	h.commit(a, "f", "1\n")
+	h.git(a, "remote", "add", "origin", "0g://alice/wt")
+	h.git(a, "push", "-q", "-u", "origin", "main")
+
+	b := filepath.Join(h.root, "b")
+	h.git(h.root, "clone", "-q", "0g://alice/wt", b)
+	wt := filepath.Join(h.root, "wt")
+	h.git(b, "worktree", "add", "-q", "-b", "linked", wt)
+
+	h.commit(a, "f", "2\n")
+	h.git(a, "push", "-q")
+	h.git(wt, "fetch", "-q", "--no-tags", "origin")
+	want := h.git(a, "rev-parse", "HEAD")
+	if h.git(wt, "rev-parse", "origin/main") != want || h.git(b, "rev-parse", "origin/main") != want {
+		t.Fatal("the worktree's fetch did not reach the new commit")
+	}
+	h.git(b, "fsck", "--strict", "--no-progress")
+	h.git(b, "fetch", "-q") // nothing to download again
+}
+
+// A clone whose seen file claims packs it does not hold (an older version
+// trusted a pruned repack's coverage) still fetches: it downloads every
+// pack again (#16).
+func TestFetchRecoversFromStaleSeen(t *testing.T) {
+	h := newHarness(t)
+	a := filepath.Join(h.root, "a")
+	h.git(h.root, "init", "-q", "-b", "main", a)
+	h.commit(a, "f", "1\n")
+	h.git(a, "remote", "add", "origin", "0g://alice/stale")
+	h.git(a, "push", "-q", "-u", "origin", "main")
+	b := filepath.Join(h.root, "b")
+	h.git(h.root, "clone", "-q", "0g://alice/stale", b)
+
+	h.commit(a, "f", "2\n")
+	h.git(a, "push", "-q")
+	// b's seen file claims every pack in the store, the new one included.
+	blobs, _ := os.ReadDir(filepath.Join(h.root, "store", "blobs"))
+	seen, _ := os.OpenFile(filepath.Join(b, ".git", "0g", "origin", "packs"), os.O_APPEND|os.O_WRONLY, 0o644)
+	for _, e := range blobs {
+		fmt.Fprintln(seen, e.Name())
+	}
+	seen.Close()
+
+	h.git(b, "fetch", "-q")
+	if h.git(b, "rev-parse", "origin/main") != h.git(a, "rev-parse", "HEAD") {
+		t.Fatal("fetch did not reach the new commit")
+	}
+}
+
 func TestPushPolicy(t *testing.T) {
 	h := newHarness(t)
 	a := filepath.Join(h.root, "a")

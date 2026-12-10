@@ -193,6 +193,15 @@ func (s *Server) doPush(r *http.Request) (result *PushResponse, _ error) {
 		if r < repo.RoleWriter {
 			return "permission denied"
 		}
+		if pack != nil {
+			// The same content may be a pack maintenance is deleting
+			// (claim): recording it would leave a live pack deleted.
+			if d, err := s.deleting(ctx, tx, pack.ID); err != nil {
+				return "cannot check the pack"
+			} else if d {
+				return "its pack is being cleaned up: push again in a minute"
+			}
+		}
 		if acl.IsProtected(u.Name) && r < repo.RoleAdmin {
 			if u.New == "" {
 				return "protected ref: only admins may delete it"

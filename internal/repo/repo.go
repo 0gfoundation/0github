@@ -600,6 +600,18 @@ func Names(ctx context.Context, kv store.KV) ([]string, error) {
 	return names, nil
 }
 
+// LivePacks is the live packs of every repository among kvs (a scan of
+// "r/").
+func LivePacks(kvs []store.KeyValue) map[string]bool {
+	live := map[string]bool{}
+	for _, e := range kvs {
+		if _, seg, rest := split(string(e.Key)); seg == "pack" {
+			live[rest] = true
+		}
+	}
+	return live
+}
+
 // PackInUse reports whether any repository in the stream lists id as a live
 // pack. A blob id can be shared: the store dedups identical content.
 func PackInUse(ctx context.Context, kv store.KV, id string) (bool, error) {

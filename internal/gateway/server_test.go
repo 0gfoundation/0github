@@ -219,6 +219,61 @@ func TestPushNeedsRepoAndMembership(t *testing.T) {
 }
 
 // The gateway records only a pack the pushing key uploaded itself.
+// Maintenance marks a pack for deletion in the transaction that checks it
+// is live nowhere, and a push that would record a marked pack is refused:
+// a pack cannot become live between the check and the delete (#15).
+func TestDeletionClaimFencesPushes(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.alice.Create(ctx, "public")
+	c1 := r.commit("f", "1\n")
+	p := r.pack([]string{c1}, nil)
+	id, err := r.s.As(r.aliceS).Put(ctx, p.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tg, _ := r.gw.resolve(ctx, "alice", "app")
+	if got, err := r.gw.claim(ctx, tg, []string{id}); err != nil || len(got) != 1 {
+		t.Fatalf("claim: %v %v", got, err)
+	}
+	wantRefused(t, r.push(r.alice, p, repo.RefUpdate{Name: "refs/heads/main", New: c1}), "being cleaned up")
+
+	// Once released (its deletion failed, say), the push lands, and the
+	// pack, live now, is not claimed again.
+	if err := r.gw.release(ctx, tg, []string{id}); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.push(r.alice, p, repo.RefUpdate{Name: "refs/heads/main", New: c1}); got != "" {
+		t.Fatal(got)
+	}
+	if got, err := r.gw.claim(ctx, tg, []string{id}); err != nil || len(got) != 0 {
+		t.Fatalf("a live pack was claimed: %v %v", got, err)
+	}
+}
+
+// A mirror whose seen file claims packs it does not hold (as an older
+// version could record for a pruned repack) downloads every pack again
+// rather than miss a ref's commit (#16).
+func TestMirrorRecoversFromStaleSeen(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.alice.Create(ctx, "public")
+	c1 := r.commit("f", "1\n")
+	if got := r.push(r.alice, r.pack([]string{c1}, nil), repo.RefUpdate{Name: "refs/heads/main", New: c1}); got != "" {
+		t.Fatal(got)
+	}
+	tg, _ := r.gw.resolve(ctx, "alice", "app")
+	packs, _ := filepath.Glob(filepath.Join(r.gw.mirrorDir(tg), "objects", "pack", "*"))
+	for _, p := range packs {
+		os.Remove(p)
+	}
+	st, _ := tg.rp.Load(ctx)
+	g, _, err := r.gw.mirror(ctx, tg, st)
+	if err != nil || !g.Has(c1) {
+		t.Fatalf("mirror after a stale seen file: %v", err)
+	}
+}
+
 func TestPackMustBeThePushers(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
@@ -597,6 +652,10 @@ func TestMaintenanceKey(t *testing.T) {
 	if err == nil {
 		t.Fatal("the rotation did not fail")
 	}
+	// Its outcome may be unknown: both keys' files are kept.
+	if files, _ := filepath.Glob(filepath.Join(r.gw.maintDir(), "alice-*.key")); len(files) != 2 {
+		t.Fatalf("key files after a failed rotation: %v", files)
+	}
 	if a, _, err := r.gw.agent(ctx, mustOrg(t, r, "alice")); err != nil || a == nil {
 		t.Fatalf("after a failed rotation: %v %v", a, err)
 	}
@@ -604,8 +663,8 @@ func TestMaintenanceKey(t *testing.T) {
 	if mt, err = r.wallet(r.aliceK).SetupMaintenance(ctx, "alice", "p-maint", "mk-test"); err != nil || mt.Address == old.Address {
 		t.Fatalf("rotation: %+v %v", mt, err)
 	}
-	if _, err := os.Stat(r.gw.maintKeyPath("alice", old.Address)); !os.IsNotExist(err) {
-		t.Fatalf("the replaced key's file: %v", err)
+	if files, _ := filepath.Glob(filepath.Join(r.gw.maintDir(), "alice-*.key")); len(files) != 1 || files[0] != r.gw.maintKeyPath("alice", mt.Address) {
+		t.Fatalf("key files after a rotation (the replaced key's and the failed rotation's are gone): %v", files)
 	}
 	if a, _, err := r.gw.agent(ctx, mustOrg(t, r, "alice")); err != nil || a == nil {
 		t.Fatalf("after a rotation: %v %v", a, err)

@@ -71,7 +71,9 @@ type LoginState struct {
 	Nonce     string `json:"nonce,omitempty"`
 }
 
-// LoginFinish is the key's signature over the registration message.
+// LoginFinish is the key's signature over the registration message. A 4xx
+// answer to it means the key is not registered (or was revoked again), so
+// the client may delete it; any other failure leaves that unknown.
 type LoginFinish struct {
 	Signature string `json:"signature"`
 }
@@ -256,10 +258,17 @@ func (s *Server) loginFinish(w http.ResponseWriter, r *http.Request) {
 	}
 	err = s.linkPushKey(ctx, l, k, name)
 	if err != nil {
+		s.logf("login: link %s for %s in %s: %v", l.address, l.user, l.ns, err)
+		// A 4xx answer tells 0git the key is not registered, so it deletes
+		// it: give one only once the registration is undone.
 		if rerr := s.Accounts.RevokeKey(context.WithoutCancel(ctx), l.session, k.ID); rerr != nil {
 			s.logf("login: revoke %s after a failed link: %v", l.address, rerr)
+			s.reply(w, nil, fail(http.StatusBadGateway, "the key was registered at 0G, but linking it here and revoking it both failed: %v", err))
+			return
 		}
-		s.logf("login: link %s for %s in %s: %v", l.address, l.user, l.ns, err)
+		if statusOf(err) >= 500 {
+			err = fail(http.StatusConflict, "the key could not be linked (it was revoked again): %v", err)
+		}
 		s.reply(w, nil, err)
 		return
 	}

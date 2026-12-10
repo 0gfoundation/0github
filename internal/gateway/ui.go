@@ -71,6 +71,7 @@ func init() {
 		"hue":       hue,
 		"expiresIn": expiresIn,
 		"roleName":  roleName,
+		"list":      func(v ...string) []string { return v },
 		"initial":   initial,
 		"runway":    runway,
 		"base":      path.Base,
@@ -556,7 +557,7 @@ func (s *Server) uiOrgMembers(w http.ResponseWriter, r *http.Request, name strin
 	if addr == "" {
 		err = fmt.Errorf("%q is no one here: give a username or a wallet address", r.PostFormValue("address"))
 	} else {
-		err = s.removeFirst(r, name, addr, role)
+		err = s.atZGFirst(r, name, addr, role)
 	}
 	if err == nil {
 		err = s.setOrgMember(r.Context(), caller{Signer: user, User: user}, name, addr, role)
@@ -566,7 +567,7 @@ func (s *Server) uiOrgMembers(w http.ResponseWriter, r *http.Request, name strin
 	} else {
 		s.logf("org %s: %s → %s by %s (web)", name, addr, role, user)
 		who := s.displayName(r.Context(), addr)
-		msg := who + " is now " + role + "."
+		msg := who + " is now " + roleName(role) + "."
 		if role == "none" {
 			msg = who + " is no longer a member. New pushes to private repositories are sealed from them."
 		}

@@ -175,13 +175,11 @@ func TestNamespaces(t *testing.T) {
 		t.Fatal("dave sees carol's private repository")
 	}
 
-	// Members by username: carol adds dave to acme.
-	if _, _, h := carol.form("/acme/-/members", url.Values{"csrf": {carol.csrf("/acme")}, "address": {"dave"}, "role": {"member"}}); h.Get("Location") != "/acme" {
-		t.Fatal("add member")
-	}
-	if fl := flashOf(t, carol, "/acme"); !strings.Contains(fl, "dave is now member") {
+	// Members by invitation: carol invites dave to acme, by username.
+	if fl := invite(t, carol, "acme", "dave", "member"); !strings.Contains(fl, "Invited dave") {
 		t.Fatalf("flash: %s", fl)
 	}
+	dave.form("/-/invitations", url.Values{"csrf": {dave.csrf("/")}, "inv": {inviteID(t, dave, "/-/invitations")}, "action": {"accept"}})
 	if _, body := dave.get("/-/new"); !strings.Contains(body, `<option value="acme">`) {
 		t.Fatal("dave cannot create in acme")
 	}

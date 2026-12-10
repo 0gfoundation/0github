@@ -64,6 +64,7 @@ type user struct {
 }
 
 type acct struct {
+	services map[string]string // service principal id → name
 	account.Account
 	members map[string]string // user id → role
 	micros  int64
@@ -395,8 +396,25 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			a.linked = true
 			answer(w, 200, map[string]any{"balances": []account.Balance{{Product: "storage", SpendableMicros: a.micros,
 				LiveMicros: a.micros, ReadAt: time.Now().Unix(), Linked: true}}})
-		case (segs[3] == "invitations" || segs[3] == "members") && a.Kind == "personal":
+		case (segs[3] == "invitations" || segs[3] == "members" || segs[3] == "services") && a.Kind == "personal":
 			refuse(w, 409, "personal_account")
+		case r.Method == "POST" && len(segs) == 4 && segs[3] == "services":
+			if role != "owner" && role != "admin" {
+				refuse(w, 403, "forbidden")
+				return
+			}
+			if a.services == nil {
+				a.services = map[string]string{}
+			}
+			sid := "svc-" + id()
+			a.services[sid] = str("name")
+			answer(w, 201, account.Service{ID: sid, Name: str("name")})
+		case r.Method == "GET" && len(segs) == 4 && segs[3] == "services":
+			list := []account.Service{}
+			for sid, n := range a.services {
+				list = append(list, account.Service{ID: sid, Name: n})
+			}
+			answer(w, 200, map[string]any{"services": list})
 		case r.Method == "POST" && len(segs) == 4 && segs[3] == "invitations":
 			kind, invitee, irole := str("invitee_kind"), str("invitee"), str("role")
 			if role != "owner" && role != "admin" || role == "admin" && (irole == "owner" || irole == "admin") {
@@ -512,7 +530,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			addr, n, principal := str("address"), str("nonce"), str("principal_id")
 			signer, err := repo.RecoverText(account.KeyMessage(a.ID, principal, n), str("signature"))
 			switch {
-			case role == "billing" || principal != Principal(a.ID, uid):
+			case role == "billing" || principal != Principal(a.ID, uid) && !((role == "owner" || role == "admin") && a.services[principal] != ""):
 				refuse(w, 403, "forbidden")
 				return
 			case !f.nonces[n]:
@@ -601,4 +619,14 @@ func (f *Fake) AcceptAll(userID string) {
 			f.accounts[inv.AccountID].members[userID] = inv.Role
 		}
 	}
+}
+
+// Role is a user's role in an account, "" for none.
+func (f *Fake) Role(accountID, userID string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if a := f.accounts[accountID]; a != nil {
+		return a.members[userID]
+	}
+	return ""
 }

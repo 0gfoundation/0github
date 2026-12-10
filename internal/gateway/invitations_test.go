@@ -200,3 +200,53 @@ func TestJoinedElsewhere(t *testing.T) {
 		t.Fatalf("gus: %q", role)
 	}
 }
+
+// Owners change members' roles: at the 0G account and here.
+func TestMemberRoles(t *testing.T) {
+	z := newZGRig(t)
+	ctx := context.Background()
+	carol := newBrowser(t, z.srv.URL)
+	zgSignIn(t, carol, z.f, "carol@example.com")
+	cid := z.f.User("carol@example.com")
+	_, body := carol.get("/-/orgs/new")
+	carol.form("/-/orgs/new", url.Values{"csrf": {carol.csrf("/")}, "name": {"acme"}, "idem": {idemRE.FindStringSubmatch(body)[1]}})
+	acme, _ := z.gw.registry().Lookup(ctx, "acme")
+	dave := newBrowser(t, z.srv.URL)
+	zgSignIn(t, dave, z.f, "dave@example.com")
+	did := z.f.User("dave@example.com")
+	invite(t, carol, "acme", "dave@example.com", "member")
+	dave.form("/-/invitations", url.Values{"csrf": {dave.csrf("/")}, "inv": {inviteID(t, dave, "/-/invitations")}, "action": {"accept"}})
+
+	set := func(b *browser, user, role string) string {
+		t.Helper()
+		b.form("/acme/-/members", url.Values{"csrf": {b.csrf("/acme")}, "address": {user}, "role": {role}})
+		return flashOf(t, b, "/acme")
+	}
+	if _, body := carol.get("/acme"); !strings.Contains(body, `data-autosubmit aria-label="Role of`) {
+		t.Fatalf("no role picker:\n%s", body)
+	}
+	if fl := set(carol, did, "admin"); !strings.Contains(fl, "is now an admin") {
+		t.Fatalf("promote: %s", fl)
+	}
+	if r, _ := z.gw.orgRole(ctx, acme, did); r != org.Admin || z.f.Role(acme.Account, did) != "admin" {
+		t.Fatalf("dave: %q here, %q at 0G", r, z.f.Role(acme.Account, did))
+	}
+	// An admin may not make owners.
+	if fl := set(dave, cid, "member"); !strings.Contains(fl, "role does not allow") && !strings.Contains(fl, "only an owner") {
+		t.Fatalf("admin demotes owner: %s", fl)
+	}
+	set(carol, did, "owner")
+	if r, _ := z.gw.orgRole(ctx, acme, did); r != org.Owner || z.f.Role(acme.Account, did) != "owner" {
+		t.Fatalf("dave owner: %q, %q", r, z.f.Role(acme.Account, did))
+	}
+	set(dave, cid, "member")
+	if r, _ := z.gw.orgRole(ctx, acme, cid); r != org.Member || z.f.Role(acme.Account, cid) != "member" {
+		t.Fatalf("carol demoted: %q, %q", r, z.f.Role(acme.Account, cid))
+	}
+	// Someone who is not a member is invited, not added.
+	erin := newBrowser(t, z.srv.URL)
+	zgSignIn(t, erin, z.f, "erin@example.com")
+	if fl := set(dave, z.f.User("erin@example.com"), "member"); !strings.Contains(fl, "invite them instead") {
+		t.Fatalf("add without invitation: %s", fl)
+	}
+}

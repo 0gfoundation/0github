@@ -38,7 +38,8 @@ PRINCIPAL=<the principal 0github-gateway operator printed>
 The site has a 0G org account of its own, not anyone's personal account:
 it owns the registry and pays for registry writes (pushes are paid by each
 namespace's account). One email sign-in makes it and registers both keys
-in it, under your principal there; you become its owner:
+in it, under a service principal named `gateway` (made if missing), so the
+site keeps working whoever its owners are; you become its owner:
 
 ```bash
 sudo -u 0github /opt/0github/0github-gateway operator -email you@example.org \
@@ -47,8 +48,13 @@ sudo -u 0github /opt/0github/0github-gateway operator -email you@example.org \
   -kv-key /etc/0github/kv.key -gateway-key /etc/0github/gateway.key -code <code>
 ```
 
-It prints the account and the principal: pass the principal to the gateway
-as `-principal`. `-org` names the account (default `0github-operator`); a
+It prints the account and the service principal: pass the principal to the
+gateway as `-principal`.
+
+Decide the principal before the site has users: every namespace's storage
+grants write access to that principal when it is set up, and only the
+namespace's owner can grant it to another. Moving a running site to a new
+principal means each namespace owner granting the new one first. `-org` names the account (default `0github-operator`); a
 second run finds it again and leaves registered keys as they are. Top the
 account up from the web UI's Account & billing, signed in with the same
 email, before the first start: the gateway makes the registry stream then.

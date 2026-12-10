@@ -486,13 +486,16 @@ The site's operator has a 0G **org account of its own** (say
 registry stream and pays for its writes, so the site's costs are apart from
 anyone's own money, and billing managers can be added without access to
 anyone's personal account. Its two keys, the zg_kv instance's and the
-gateway's, are registered in it under the owner's principal there, which is
-the principal the gateway passes as `-principal` (the writer it is granted
-on each namespace's stream). `0github-gateway operator` makes the account
-and registers both keys with one email sign-in; top it up from the web
-UI's Account & billing, where it is listed with the person's other
-accounts. A service principal (`gateway`) would be better than the owner's
-own: see question 6.
+gateway's, are registered in it under a service principal of the account
+(`gateway`, `POST /v1/accounts/{id}/services`), which is the principal the
+gateway passes as `-principal` (the writer it is granted on each
+namespace's stream). A service principal, unlike the owner's own, does not
+go away when people do. `0github-gateway operator` makes the account and
+the service principal and registers both keys with one email sign-in; top
+it up from the web UI's Billing, where it is listed with the person's other
+accounts. The principal is fixed early: each namespace's stream grants it
+writing when it is set up, and only that namespace's owner (its stream's
+admin) can grant another.
 
 ### 12.8 Questions for the account team
 

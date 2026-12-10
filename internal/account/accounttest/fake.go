@@ -36,6 +36,8 @@ type Fake struct {
 	// WalletHost, if set, is the only host a wallet's sign-in message may
 	// name.
 	WalletHost string
+	// RevokeFails makes revoking a key fail, as an outage would.
+	RevokeFails bool
 	// OnKey, if set, hears of each key registered, as the storage layer
 	// would learn of it.
 	OnKey func(address, accountID, principal string)
@@ -325,6 +327,10 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		f.nonces[n] = true
 		answer(w, 200, map[string]string{"nonce": n})
 	case r.Method == "DELETE" && len(segs) == 3 && segs[1] == "keys":
+		if f.RevokeFails {
+			refuse(w, 503, "unavailable")
+			return
+		}
 		k := f.keys[segs[2]]
 		if k == nil || f.accounts[k.AccountID].members[uid] == "" {
 			refuse(w, 404, "no_such_key")

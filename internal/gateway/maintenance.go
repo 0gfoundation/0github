@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -154,10 +155,6 @@ func (s *Server) doSetupMaintenance(ctx context.Context, c caller, orgName strin
 	}
 	// The new key's file is written beside the recorded key's, and only
 	// once the new key is recorded is the old one removed.
-	old, err := org.GetMaint(ctx, s.Streams, *rec)
-	if err != nil {
-		return nil, err
-	}
 	path := s.maintKeyPath(rec.Name, me.Address)
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, []byte(hex.EncodeToString(crypto.FromECDSA(k))), 0o600); err != nil {
@@ -169,14 +166,25 @@ func (s *Server) doSetupMaintenance(ctx context.Context, c caller, orgName strin
 	}
 	mt := org.Maint{Address: me.Address, Principal: me.Principal, Since: s.now().Unix()}
 	if err := s.Streams.Update(ctx, func(tx store.MultiTx) error { return org.PutMaint(tx, *rec, mt) }); err != nil {
-		os.Remove(path)
-		return nil, err
+		// The commit may still have landed (an outcome 0G could not
+		// confirm): keep both keys' files. agent loads the recorded one,
+		// and the next rotation that succeeds removes the other.
+		return nil, fmt.Errorf("recording the new maintenance key (both keys are kept until a rotation succeeds): %w", err)
 	}
-	if old != nil && old.Address != me.Address {
-		os.Remove(s.maintKeyPath(rec.Name, old.Address))
-	}
-	os.Remove(s.legacyMaintKeyPath(rec.Name))
+	s.dropMaintKeys(rec.Name, me.Address)
 	return &mt, nil
+}
+
+// dropMaintKeys removes the organization's maintenance key files but the
+// recorded key's (left by replaced keys and by rotations that failed).
+func (s *Server) dropMaintKeys(orgName, keep string) {
+	files, _ := filepath.Glob(filepath.Join(s.maintDir(), orgName+"-0x*.key"))
+	for _, f := range files {
+		if f != s.maintKeyPath(orgName, keep) {
+			os.Remove(f)
+		}
+	}
+	os.Remove(s.legacyMaintKeyPath(orgName))
 }
 
 // --- repacking ---
@@ -451,6 +459,9 @@ func (s *Server) doCommitPrepared(ctx context.Context, c caller, orgName, name, 
 	os.RemoveAll(s.preparedPath(t, id))
 	repack.Report(s.Log, t.name, len(p.Merged), &entry)
 	due, err := s.due(ctx, t)
+	if err == nil {
+		due, err = s.claim(ctx, t, due) // the admin deletes these next
+	}
 	return &RepackResponse{Merged: len(p.Merged), Pack: &entry, Due: due}, err
 }
 
@@ -524,9 +535,77 @@ func (s *Server) forget(ctx context.Context, t *target, ids []string) error {
 			if err := tx.Delete(t.org.Stream, []byte("orphan/"+id)); err != nil {
 				return err
 			}
+			if err := tx.Delete(t.org.Stream, []byte(deletingPrefix+id)); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
+}
+
+// deletingPrefix marks a pack being deleted: deleting/<id> → unix time.
+const deletingPrefix = "deleting/"
+
+// claim marks the due packs ids for deletion, in one transaction that
+// checks that none is live in any repository of the organization; it
+// returns those it marked. A push that would record a marked pack is
+// refused (checked in its own transaction), so a pack cannot become live
+// between this check and its deletion: either the push commits first and
+// the pack is live here, or the mark is there when the push commits. The
+// mark is dropped when the pack is forgotten, or released if its deletion
+// fails; a push ignores one older than the grace period (a deleter that
+// went away).
+func (s *Server) claim(ctx context.Context, t *target, ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var out []string
+	err := s.Streams.Update(ctx, func(tx store.MultiTx) error {
+		out = out[:0]
+		kvs, err := tx.Scan(ctx, t.org.Stream, []byte("r/"))
+		if err != nil {
+			return err
+		}
+		live := repo.LivePacks(kvs)
+		now := []byte(strconv.FormatInt(s.now().Unix(), 10))
+		for _, id := range ids {
+			if live[id] {
+				continue
+			}
+			if err := tx.Put(t.org.Stream, []byte(deletingPrefix+id), now); err != nil {
+				return err
+			}
+			out = append(out, id)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// release drops the deletion marks of packs that were not deleted.
+func (s *Server) release(ctx context.Context, t *target, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return s.Streams.Update(ctx, func(tx store.MultiTx) error {
+		for _, id := range ids {
+			if err := tx.Delete(t.org.Stream, []byte(deletingPrefix+id)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// deleting reports, in a push's transaction on the organization's stream,
+// whether pack id is marked for deletion (and the mark is recent).
+func (s *Server) deleting(ctx context.Context, tx store.Tx, id string) (bool, error) {
+	v, found, err := tx.Get(ctx, []byte(deletingPrefix+id))
+	if err != nil || !found {
+		return false, err
+	}
+	at, _ := strconv.ParseInt(string(v), 10, 64)
+	return s.now().Sub(time.Unix(at, 0)) < s.grace(), nil
 }
 
 func (s *Server) dueHandler(w http.ResponseWriter, r *http.Request) {
@@ -538,6 +617,10 @@ func (s *Server) dueHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		due, err = s.due(r.Context(), t)
+	}
+	if err == nil {
+		// The admin deletes these next: mark them (claim).
+		due, err = s.claim(r.Context(), t, due)
 	}
 	s.reply(w, RepackResponse{Due: due}, err)
 }
@@ -583,10 +666,13 @@ func (s *Server) doForget(ctx context.Context, t *target, ids []string) error {
 func (s *Server) sweep(ctx context.Context, t *target, agent Agent) (repack.SweepResult, error) {
 	var res repack.SweepResult
 	due, err := s.due(ctx, t)
+	if err == nil {
+		due, err = s.claim(ctx, t, due)
+	}
 	if err != nil {
 		return res, err
 	}
-	var done []string
+	var done, failed []string
 	for _, id := range due {
 		err := agent.Delete(ctx, id)
 		switch {
@@ -594,11 +680,15 @@ func (s *Server) sweep(ctx context.Context, t *target, agent Agent) (repack.Swee
 			res.NotOurs++
 		case err != nil:
 			s.logf("sweep %s: delete %.12s: %v", t.name, id, err)
+			failed = append(failed, id)
 			continue
 		default:
 			res.Deleted++
 		}
 		done = append(done, id)
+	}
+	if err := s.release(ctx, t, failed); err != nil {
+		return res, err
 	}
 	return res, s.forget(ctx, t, done)
 }

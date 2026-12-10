@@ -170,3 +170,35 @@ func TestLoginOutcomeUnknown(t *testing.T) {
 		}
 	}
 }
+
+// A key registered at 0G that the gateway could neither link nor revoke is
+// not reported as refused (a 4xx), or 0git would delete it; once revoked,
+// it is.
+func TestLoginLinkFails(t *testing.T) {
+	for _, revokeFails := range []bool{true, false} {
+		z := newZGRig(t)
+		carol := newBrowser(t, z.srv.URL)
+		zgSignIn(t, carol, z.f, "carol@example.com")
+		choose(t, carol, "carol")
+		key, _ := crypto.GenerateKey()
+		codes := make(chan string, 1)
+		errs := make(chan error, 1)
+		go func() {
+			_, err := Login(context.Background(), z.srv.URL, key, "laptop", "", func(st LoginStarted) { codes <- st.Code })
+			errs <- err
+		}()
+		code := <-codes
+		z.f.RevokeFails = revokeFails
+		z.gw.Streams = failingUpdates{z.s} // linking fails
+		carol.form("/-/login", url.Values{"csrf": {carol.csrf("/")}, "code": {code}, "ns": {"carol"}, "action": {"approve"}})
+		err := <-errs
+		z.gw.Streams = z.s
+		var u *LoginUnknown
+		if err == nil || errors.As(err, &u) != revokeFails {
+			t.Fatalf("revoke fails %v: %v", revokeFails, err)
+		}
+		if revoked := z.f.Keys()[strings.ToLower(addrOf(key))]; revoked == revokeFails {
+			t.Fatalf("revoke fails %v: revoked at 0G %v", revokeFails, revoked)
+		}
+	}
+}

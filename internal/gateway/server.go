@@ -706,6 +706,15 @@ func (s *Server) seenFile(t *target) string {
 	return filepath.Join(s.mirrorDir(t), "0g-seen")
 }
 
+// complete reports whether the mirror holds every ref's object.
+func complete(g *gitx.Git, st *repo.State) bool {
+	oids := make([]string, 0, len(st.Refs))
+	for _, e := range st.Refs {
+		oids = append(oids, e.OID)
+	}
+	return g.HasAll(oids)
+}
+
 // mirror brings the repository's mirror up to date with st (listing again
 // if a pack was retired meanwhile) and returns it with the state it holds.
 func (s *Server) mirror(ctx context.Context, t *target, st *repo.State) (*gitx.Git, *repo.State, error) {
@@ -718,6 +727,12 @@ func (s *Server) mirror(ctx context.Context, t *target, st *repo.State) (*gitx.G
 	}
 	for attempt := 1; ; attempt++ {
 		err := packsync.Sync(ctx, g, s.tmpDir(), s.seenFile(t), st.Packs, s.packGetter(t, st), nil)
+		if err == nil && !complete(g, st) {
+			// The seen file trusted a pruned repack's coverage (recorded
+			// before packs were marked Pruned): download every pack again.
+			s.logf("mirror %s: a ref's commit is missing; downloading every pack again", t.name)
+			err = packsync.Resync(ctx, g, s.tmpDir(), s.seenFile(t), st.Packs, s.packGetter(t, st), nil)
+		}
 		if err == nil {
 			return g, st, nil
 		}

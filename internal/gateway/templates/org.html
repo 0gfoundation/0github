@@ -1,8 +1,19 @@
 {{define "content"}}
 {{$p := .}}{{$o := .Data}}
 <h2 class="page">{{$o.Org.Name}} {{if eq $o.Org.Kind "personal"}}<span class="badge">personal</span>{{end}} {{if $o.Role}}<span class="badge">you: {{$o.Role}}</span>{{end}}</h2>
+{{if $o.Org.Pending}}
+<p class="muted small">0G account <span class="mono">{{$o.Org.Account}}</span> will own and pay for these repositories.</p>
+<div class="box">
+  <div class="boxhead"><span class="grow"><b>Storage not set up yet</b></span><span class="badge warn">reserved</span></div>
+  <div class="formrow">
+    <span class="grow muted small">{{if eq $o.Role "owner"}}0github creates this namespace's KV stream on 0G, owned by its 0G account, with a one-time key it revokes right after. A new account may need a top-up first.{{else}}Its owner sets up its storage on 0G.{{end}}</span>
+    {{if and (eq $o.Role "owner") $p.ZG}}<form class="inline" method="post" action="/{{$o.Org.Name}}/-/setup"><input type="hidden" name="csrf" value="{{$p.CSRF}}"><button class="btn primary">Set up storage</button></form>{{end}}
+  </div>
+</div>
+{{else}}
 <p class="muted small">0G account <span class="mono">{{$o.Org.Account}}</span> owns and pays for every pack and KV record of these repositories · stream <span class="mono">{{$o.Org.Stream}}</span>
   · {{with $o.Maintenance}}maintenance key <span class="mono" title="{{.Address}}">{{shortAddr .Address}}</span>: the gateway repacks and cleans up{{else}}no maintenance key: admins repack with <code>git-0g repack</code>{{end}}</p>
+{{end}}
 
 {{with $o.Billing}}
 <div class="box">
@@ -24,7 +35,7 @@
 {{end}}
 
 <div class="box">
-  <div class="boxhead"><span class="grow"><b>Repositories</b></span>{{if $o.Role}}<a class="btn" href="/-/new">New repository</a>{{end}}</div>
+  <div class="boxhead"><span class="grow"><b>Repositories</b></span>{{if $o.Role}}<a class="btn" href="/-/new?ns={{$o.Org.Name}}">New repository</a>{{end}}</div>
   <table class="list">
     {{range $o.Repos}}
     <tr><td><a href="/{{$o.Org.Name}}/{{.Name}}"><b>{{.Name}}</b></a> {{if eq .Visibility "private"}}<span class="badge warn">private</span>{{end}}</td>
@@ -40,22 +51,22 @@
   <div class="boxhead"><span class="grow"><b>Members</b></span><span class="muted small">Members read every private repository and write every repository.</span></div>
   <table class="list">
     {{range $o.Members}}
-    <tr><td><span class="mono" title="{{.Wallet}}">{{.Wallet}}</span>
-        <div class="muted small">{{len .Keys}} storage key{{if ne (len .Keys) 1}}s{{end}} linked</div></td>
+    <tr><td><span title="{{.User}}">{{$p.Who .User}}</span>{{if eq .User $p.User}} <span class="muted small">(you)</span>{{end}}
+        <div class="muted small">{{len .Keys}} push key{{if ne (len .Keys) 1}}s{{end}} linked</div></td>
       <td class="right"><span class="badge">{{.Role}}</span>
-        {{if or (eq $o.Role "owner") (and (eq $o.Role "admin") (eq .Role "member"))}}{{if ne .Wallet $p.User}}
-        <form class="inline" method="post" action="/{{$o.Org.Name}}/-/members"><input type="hidden" name="csrf" value="{{$p.CSRF}}"><input type="hidden" name="address" value="{{.Wallet}}"><input type="hidden" name="role" value="none"><button class="btn danger">Remove</button></form>
+        {{if and (not $o.Org.Pending) (or (eq $o.Role "owner") (and (eq $o.Role "admin") (eq .Role "member")))}}{{if ne .User $p.User}}
+        <form class="inline" method="post" action="/{{$o.Org.Name}}/-/members"><input type="hidden" name="csrf" value="{{$p.CSRF}}"><input type="hidden" name="address" value="{{.User}}"><input type="hidden" name="role" value="none"><button class="btn danger">Remove</button></form>
         {{end}}{{end}}</td></tr>
     {{end}}
   </table>
-  {{if or (eq $o.Role "owner") (eq $o.Role "admin")}}
+  {{if and (not $o.Org.Pending) (eq $o.Org.Kind "org") (or (eq $o.Role "owner") (eq $o.Role "admin"))}}
   <form class="formrow" method="post" action="/{{$o.Org.Name}}/-/members">
     <input type="hidden" name="csrf" value="{{$p.CSRF}}">
-    <input type="text" name="address" placeholder="0x… wallet address" required autocomplete="off" spellcheck="false" aria-label="Address">
+    <input type="text" name="address" placeholder="{{if $p.Email}}username{{else}}0x… wallet address{{end}}" required autocomplete="off" spellcheck="false" aria-label="Who">
     <select name="role" aria-label="Role"><option value="member">member</option>{{if eq $o.Role "owner"}}<option value="admin">admin</option><option value="owner">owner</option>{{end}}</select>
     <button class="btn primary">Add</button>
   </form>
-  <p class="muted small" style="padding:0 16px 12px">Also add them to the organization's 0G account (member role, with deleting files turned off), so they can register a storage key and link it: <code>git-0g org link {{$o.Org.Name}}</code>. Removing a member starts a new content key: what is pushed afterwards is sealed from them.</p>
+  <p class="muted small" style="padding:0 16px 12px">{{if $p.Email}}Add people by their 0github username. To push, they also need to be members of the organization's 0G account, so they can register a push key in it.{{else}}Also add them to the organization's 0G account (member role, with deleting files turned off), so they can register a storage key and link it: <code>git-0g org link {{$o.Org.Name}}</code>.{{end}} Removing a member starts a new content key: what is pushed afterwards is sealed from them.</p>
   {{end}}
 </div>
 {{end}}

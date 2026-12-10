@@ -101,12 +101,12 @@ func (s *Server) doPush(r *http.Request) (result *PushResponse, _ error) {
 	if st.ACL == nil {
 		return nil, fail(http.StatusNotFound, "%s has no permissions here", t.name)
 	}
-	role, err := s.orgRole(ctx, t.org, c.Wallet)
+	role, err := s.orgRole(ctx, t.org, c.User)
 	if err != nil {
 		return nil, err
 	}
-	if effective(st.ACL, role, c.Wallet) < repo.RoleWriter {
-		return nil, fail(http.StatusForbidden, "permission denied: %s may not write %s", c.Wallet, t.name)
+	if effective(st.ACL, role, c.User) < repo.RoleWriter {
+		return nil, fail(http.StatusForbidden, "permission denied: %s may not write %s", c.User, t.name)
 	}
 
 	var pack *repo.PackEntry
@@ -182,11 +182,11 @@ func (s *Server) doPush(r *http.Request) (result *PushResponse, _ error) {
 		if acl == nil {
 			return "no such repository"
 		}
-		orgRole, err := memberRoleIn(ctx, tx, c.Wallet)
+		orgRole, err := memberRoleIn(ctx, tx, c.User)
 		if err != nil {
 			return "cannot read your membership"
 		}
-		r := effective(acl, orgRole, c.Wallet)
+		r := effective(acl, orgRole, c.User)
 		if r < repo.RoleWriter {
 			return "permission denied"
 		}
@@ -217,7 +217,7 @@ func (s *Server) doPush(r *http.Request) (result *PushResponse, _ error) {
 		resp.Pack = pack
 		packsync.Mark(s.seenFile(t), nil, pack.ID)
 	}
-	s.logf("push %s by %s (key %s): %d ref(s), pack %v", t.name, c.Wallet, c.Signer, len(updates), pack != nil)
+	s.logf("push %s by %s (key %s): %d ref(s), pack %v", t.name, c.User, c.Signer, len(updates), pack != nil)
 	return resp, nil
 }
 
@@ -243,7 +243,7 @@ func (s *Server) checkPack(ctx context.Context, t *target, c caller, id, stored,
 	if err != nil {
 		return nil, "", err
 	}
-	pack := &repo.PackEntry{ID: got, Size: fi.Size(), SHA256: storedSHA, Pusher: c.Wallet}
+	pack := &repo.PackEntry{ID: got, Size: fi.Size(), SHA256: storedSHA, Pusher: c.User}
 
 	head := make([]byte, 5)
 	f, err := os.Open(stored)

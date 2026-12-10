@@ -3,7 +3,7 @@
 <h2 class="page">Sign in</h2>
 {{if .Email}}
 <div class="box">
-  <div class="boxhead"><span class="grow"><b>With your 0G account</b></span><span class="muted small">a new email makes a new 0G account</span></div>
+  <div class="boxhead"><span class="grow"><b>With your 0G account</b></span><span class="muted small">a new email makes a new 0G account; no wallet needed</span></div>
   {{if $d.Email}}
   <form class="formrow" method="post" action="/-/auth/email/verify">
     <input type="hidden" name="email" value="{{$d.Email}}">
@@ -28,6 +28,6 @@
     <button class="btn{{if not .Email}} primary{{end}}" id="signin">Sign in with wallet</button>
     <span class="signin-err" id="signin-err" role="status"></span>
   </div>
-  <p class="muted small" style="padding:0 16px 12px">Organizations' members are wallets today. Signing in with a 0G account that has a wallet linked signs you in as that wallet too.</p>
+  <p class="muted small" style="padding:0 16px 12px">{{if .Email}}Your wallet signs in to its 0G account, the same one it reaches anywhere in 0G. If you already hold money in 0G Pay on a wallet, sign in with that wallet first, so your 0G account is linked to it. No wallet? Email is all you need.{{else}}Your wallet address is who you are on this gateway.{{end}}</p>
 </div>
 {{end}}

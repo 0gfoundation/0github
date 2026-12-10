@@ -1,7 +1,8 @@
 {{define "content"}}
 {{$p := .}}{{$d := .Data}}
-<h2 class="page">Your 0G accounts</h2>
-<p class="muted small">Signed in to 0G as <b>{{$d.Email}}</b>{{if $d.Wallet}} · in 0github as <span class="mono" title="{{$d.Wallet}}">{{shortAddr $d.Wallet}}</span>{{else}} · no wallet linked to this 0G user, so you are not a member of any organization yet{{end}}.</p>
+<div class="toolbar"><h2 class="page" style="margin:0;flex:1">Your 0G accounts</h2><a class="btn primary" href="/-/orgs/new">New organization</a></div>
+<p class="muted small">Signed in to 0G{{if $d.Email}} as <b>{{$d.Email}}</b>{{end}}{{range $d.Wallets}} · wallet <span class="mono" title="{{.}}">{{shortAddr .}}</span>{{end}}{{if $d.Username}} · username <a href="/{{$d.Username}}"><b>{{$d.Username}}</b></a>{{end}}.
+{{if not $d.Email}}Add an email to your 0G account so notices reach you and you can get back in if you lose the wallet.{{end}}</p>
 
 {{with $d.Topup}}
 <div class="box"><div class="formrow">
@@ -17,7 +18,9 @@
     <span class="badge">you: {{.Role}}</span></div>
   <table class="list">
     <tr><td class="muted small">0G account</td><td class="mono small">{{.ID}}</td></tr>
-    <tr><td class="muted small">0github</td><td>{{if .Org}}<a href="/{{.Org}}"><b>{{.Org}}</b></a>: this account pays for its repositories{{else}}<span class="muted">backs no organization yet: <code>git-0g org create{{if eq .Kind "personal"}} -personal{{end}} &lt;name&gt;</code> with a storage key of it</span>{{end}}</td></tr>
+    <tr><td class="muted small">0github</td><td>{{if .Org}}<a href="/{{.Org}}"><b>{{.Org}}</b></a>: this account pays for its repositories{{if .Pending}} <span class="badge warn">storage not set up</span>{{end}}
+      {{else if eq .Kind "personal"}}<a href="/-/welcome">Choose a username</a> <span class="muted small">to keep repositories of your own, paid by this account</span>
+      {{else}}<span class="muted">not used by 0github</span>{{end}}</td></tr>
     {{if .SeesMoney}}
     <tr><td class="muted small">Balance</td><td>
       {{with .Balance}}

@@ -6,14 +6,15 @@
 //
 //	org/<name>                    a Record: the org's account and stream
 //	acct/<account id>             the org name an account backs (one each)
-//	user/<wallet>/org/<name>      a Membership: "my organizations"
+//	user/<user>/org/<name>        a Membership: "my organizations"
+//	personal/<user>               the user's personal namespace (username)
 //	key/<storage key address>     a KeyOwner: whose key it is, for which org
 //
 // Each organization's own stream, owned (and paid for) by its account, holds
 // the rest:
 //
 //	meta                          a Meta
-//	member/<wallet>               a Member
+//	member/<user>                 a Member
 //	crypt/current                 the current epoch (decimal)
 //	crypt/<epoch>/<key address>   the epoch's content key, wrapped to that key
 //	name/<repo name>              a public repository's id
@@ -90,9 +91,13 @@ const (
 type Record struct {
 	Name    string         `json:"name"`
 	Account string         `json:"account"`
-	Stream  store.StreamID `json:"stream"`
+	Stream  store.StreamID `json:"stream"` // zero while the name is only reserved
 	Kind    Kind           `json:"kind"`
 	Created int64          `json:"created"`
+	// Owner is who created it: while the name is only reserved, its one
+	// member; then the members are in the stream. A personal namespace's
+	// owner is its user.
+	Owner string `json:"owner,omitempty"`
 }
 
 // Meta is an organization's own description, in its stream.
@@ -111,14 +116,15 @@ type Key struct {
 	Linked    int64  `json:"linked"`
 }
 
-// MemberRec is a member of an organization. Wallet is their 0github
-// identity: the address they sign in with.
+// MemberRec is a member of an organization. User is their 0github
+// identity (repo.UserID): their 0G user id, or, without a 0G account
+// service, their wallet address.
 type MemberRec struct {
-	Wallet string `json:"wallet"`
-	Role   Role   `json:"role"`
-	Keys   []Key  `json:"keys,omitempty"`
-	Added  int64  `json:"added"`
-	By     string `json:"by,omitempty"`
+	User  string `json:"user"`
+	Role  Role   `json:"role"`
+	Keys  []Key  `json:"keys,omitempty"`
+	Added int64  `json:"added"`
+	By    string `json:"by,omitempty"`
 }
 
 // Membership is the registry's index of a user's organizations.
@@ -128,8 +134,8 @@ type Membership struct {
 
 // KeyOwner is the registry's index of storage keys.
 type KeyOwner struct {
-	Wallet string `json:"wallet"`
-	Org    string `json:"org"`
+	User string `json:"user"`
+	Org  string `json:"org"`
 }
 
 // RepoRec is a repository of an organization. A private one's Name is
@@ -152,6 +158,7 @@ var (
 	ErrNoMember  = errors.New("not a member")
 	ErrForbidden = repo.ErrForbidden
 	ErrKeyTaken  = errors.New("storage key linked to someone else")
+	ErrPending   = errors.New("storage not set up yet")
 	ErrNoRepo    = repo.ErrNoRepo
 )
 
@@ -234,8 +241,8 @@ func (g Registry) KeyOwner(ctx context.Context, addr string) (*KeyOwner, error) 
 }
 
 // UserOrgs lists a user's organizations and roles.
-func (g Registry) UserOrgs(ctx context.Context, wallet string) (map[string]Role, error) {
-	prefix := "user/" + repo.Addr(wallet) + "/org/"
+func (g Registry) UserOrgs(ctx context.Context, user string) (map[string]Role, error) {
+	prefix := "user/" + repo.UserID(user) + "/org/"
 	kvs, err := g.Streams.Scan(ctx, g.ID, []byte(prefix))
 	if err != nil {
 		return nil, err
@@ -268,22 +275,28 @@ func (g Registry) Orgs(ctx context.Context) ([]Record, error) {
 	return out, nil
 }
 
-// Create registers a new organization, its stream and its first member, an
-// owner, in one transaction across the registry and the org's stream. Two
-// creations of one name, or of two names on one account: one wins.
+// Create registers a new organization and its first member, an owner, in
+// one transaction across the registry and the org's stream. A record with
+// no stream reserves the name: it names its owner, and SetUp gives it its
+// stream later. Two creations of one name, of two names on one account,
+// or of two personal namespaces of one user: one wins.
 func (g Registry) Create(ctx context.Context, rec Record, owner MemberRec) error {
 	if !ValidName(rec.Name) {
 		return fmt.Errorf("org: bad name %q", rec.Name)
 	}
-	owner.Wallet, owner.Role = repo.Addr(owner.Wallet), Owner
-	if owner.Wallet == "" {
-		return errors.New("org: the owner needs a wallet address")
+	owner.User, owner.Role = repo.UserID(owner.User), Owner
+	if owner.User == "" {
+		return errors.New("org: the owner needs a user id")
 	}
+	if rec.Kind == "" {
+		rec.Kind = KindOrg
+	}
+	rec.Owner = owner.User
 	return g.Streams.Update(ctx, func(tx store.MultiTx) error {
 		var cur Record
 		if found, err := getJSON(ctx, tx, g.ID, "org/"+rec.Name, &cur); err != nil || found {
 			if err == nil {
-				err = fmt.Errorf("%w: organization %s exists", ErrTaken, rec.Name)
+				err = fmt.Errorf("%w: %s is taken", ErrTaken, rec.Name)
 			}
 			return err
 		}
@@ -294,28 +307,78 @@ func (g Registry) Create(ctx context.Context, rec Record, owner MemberRec) error
 			}
 			return err
 		}
-		if _, found, err := tx.Get(ctx, rec.Stream, []byte("meta")); err != nil || found {
-			if err == nil {
-				err = fmt.Errorf("%w: stream %s already holds an organization", ErrTaken, rec.Stream)
+		if rec.Kind == KindPersonal {
+			if found, err := getJSON(ctx, tx, g.ID, "personal/"+owner.User, &name); err != nil || found {
+				if err == nil {
+					err = fmt.Errorf("%w: you already have a username, %s", ErrTaken, name)
+				}
+				return err
 			}
-			return err
-		}
-		puts := []struct {
-			s store.StreamID
-			k string
-			v any
-		}{
-			{g.ID, "org/" + rec.Name, rec},
-			{g.ID, "acct/" + rec.Account, rec.Name},
-			{rec.Stream, "meta", Meta{Name: rec.Name, Account: rec.Account, Kind: rec.Kind, Created: rec.Created}},
-		}
-		for _, p := range puts {
-			if err := tx.Put(p.s, []byte(p.k), jsonOf(p.v)); err != nil {
+			if err := tx.Put(g.ID, []byte("personal/"+owner.User), jsonOf(rec.Name)); err != nil {
 				return err
 			}
 		}
-		return g.putMember(ctx, tx, rec, owner)
+		if err := tx.Put(g.ID, []byte("org/"+rec.Name), jsonOf(rec)); err != nil {
+			return err
+		}
+		if err := tx.Put(g.ID, []byte("acct/"+rec.Account), jsonOf(rec.Name)); err != nil {
+			return err
+		}
+		if rec.Stream.IsZero() {
+			return tx.Put(g.ID, []byte("user/"+owner.User+"/org/"+rec.Name), jsonOf(Membership{Role: Owner}))
+		}
+		return g.initStream(ctx, tx, rec, owner)
 	})
+}
+
+// initStream writes a new organization's stream: its meta and its owner.
+func (g Registry) initStream(ctx context.Context, tx store.MultiTx, rec Record, owner MemberRec) error {
+	if _, found, err := tx.Get(ctx, rec.Stream, []byte("meta")); err != nil || found {
+		if err == nil {
+			err = fmt.Errorf("%w: stream %s already holds an organization", ErrTaken, rec.Stream)
+		}
+		return err
+	}
+	if err := tx.Put(rec.Stream, []byte("meta"), jsonOf(Meta{Name: rec.Name, Account: rec.Account, Kind: rec.Kind, Created: rec.Created})); err != nil {
+		return err
+	}
+	return g.putMember(ctx, tx, rec, owner)
+}
+
+// Pending says the record reserves its name: its stream is not set up yet.
+func (r Record) Pending() bool { return r.Stream.IsZero() }
+
+// SetUp gives a reserved organization its stream, made by its account, and
+// writes its owner there; the record it answers is the organization's now.
+func (g Registry) SetUp(ctx context.Context, name string, stream store.StreamID, now int64) (*Record, error) {
+	var out Record
+	err := g.Streams.Update(ctx, func(tx store.MultiTx) error {
+		var rec Record
+		if found, err := getJSON(ctx, tx, g.ID, "org/"+name, &rec); err != nil || !found {
+			if err == nil {
+				err = fmt.Errorf("%w: %s", ErrNoOrg, name)
+			}
+			return err
+		}
+		if !rec.Pending() {
+			return fmt.Errorf("%w: %s is set up already", ErrTaken, name)
+		}
+		owner := MemberRec{User: rec.Owner, Role: Owner, Added: now, By: rec.Owner}
+		rec.Stream = stream
+		if err := tx.Put(g.ID, []byte("org/"+name), jsonOf(rec)); err != nil {
+			return err
+		}
+		out = rec
+		return g.initStream(ctx, tx, rec, owner)
+	})
+	return &out, err
+}
+
+// Personal is a user's personal namespace, "" if they have none yet.
+func (g Registry) Personal(ctx context.Context, user string) (string, error) {
+	var name string
+	_, err := Read(ctx, g.Streams, g.ID, "personal/"+repo.UserID(user), &name)
+	return name, err
 }
 
 // putMember writes a member and the registry's indexes of them and their
@@ -327,23 +390,23 @@ func (g Registry) putMember(ctx context.Context, tx store.MultiTx, rec Record, m
 		if err != nil {
 			return err
 		}
-		if found && (ko.Wallet != m.Wallet || ko.Org != rec.Name) {
+		if found && (ko.User != m.User || ko.Org != rec.Name) {
 			return fmt.Errorf("%w: %s", ErrKeyTaken, k.Address)
 		}
-		if err := tx.Put(g.ID, []byte("key/"+k.Address), jsonOf(KeyOwner{Wallet: m.Wallet, Org: rec.Name})); err != nil {
+		if err := tx.Put(g.ID, []byte("key/"+k.Address), jsonOf(KeyOwner{User: m.User, Org: rec.Name})); err != nil {
 			return err
 		}
 	}
-	if err := tx.Put(g.ID, []byte("user/"+m.Wallet+"/org/"+rec.Name), jsonOf(Membership{Role: m.Role})); err != nil {
+	if err := tx.Put(g.ID, []byte("user/"+m.User+"/org/"+rec.Name), jsonOf(Membership{Role: m.Role})); err != nil {
 		return err
 	}
-	return tx.Put(rec.Stream, []byte("member/"+m.Wallet), jsonOf(m))
+	return tx.Put(rec.Stream, []byte("member/"+m.User), jsonOf(m))
 }
 
 // GetMember reads a member in tx; nil if not one.
-func GetMember(ctx context.Context, tx store.MultiTx, rec Record, wallet string) (*MemberRec, error) {
+func GetMember(ctx context.Context, tx store.MultiTx, rec Record, user string) (*MemberRec, error) {
 	var m MemberRec
-	found, err := getJSON(ctx, tx, rec.Stream, "member/"+repo.Addr(wallet), &m)
+	found, err := getJSON(ctx, tx, rec.Stream, "member/"+repo.UserID(user), &m)
 	if err != nil || !found {
 		return nil, err
 	}
@@ -352,6 +415,9 @@ func GetMember(ctx context.Context, tx store.MultiTx, rec Record, wallet string)
 
 // Members lists an organization's members.
 func Members(ctx context.Context, m store.Streams, rec Record) ([]MemberRec, error) {
+	if rec.Pending() {
+		return nil, nil
+	}
 	kvs, err := m.Scan(ctx, rec.Stream, []byte("member/"))
 	if err != nil {
 		return nil, err
@@ -361,6 +427,9 @@ func Members(ctx context.Context, m store.Streams, rec Record) ([]MemberRec, err
 
 // MembersIn lists an organization's members in tx.
 func MembersIn(ctx context.Context, tx store.MultiTx, rec Record) ([]MemberRec, error) {
+	if rec.Pending() {
+		return nil, nil
+	}
 	kvs, err := tx.Scan(ctx, rec.Stream, []byte("member/"))
 	if err != nil {
 		return nil, err
@@ -380,16 +449,19 @@ func members(kvs []store.KeyValue) ([]MemberRec, error) {
 	return out, nil
 }
 
-// SetMember adds wallet with role, changes their role, or (role "")
+// SetMember adds user with role, changes their role, or (role "")
 // removes them, on by's authority, checked in the same transaction: owners
 // manage everyone, admins manage members; an organization keeps an owner.
 // onChange runs in the transaction with the members as they will be, so a
 // caller can rewrap content keys atomically (nil for nothing).
 func (g Registry) SetMember(ctx context.Context, rec Record, by, wallet string, role Role, now int64,
 	onChange func(tx store.MultiTx, removed *MemberRec) error) error {
-	by, wallet = repo.Addr(by), repo.Addr(wallet)
+	if rec.Pending() {
+		return fmt.Errorf("%w for %s", ErrPending, rec.Name)
+	}
+	by, wallet = repo.UserID(by), repo.UserID(wallet)
 	if wallet == "" {
-		return errors.New("org: bad wallet address")
+		return errors.New("org: bad user")
 	}
 	return g.Streams.Update(ctx, func(tx store.MultiTx) error {
 		actor, err := GetMember(ctx, tx, rec, by)
@@ -443,7 +515,7 @@ func (g Registry) SetMember(ctx context.Context, rec Record, by, wallet string, 
 			}
 			return nil
 		}
-		m := MemberRec{Wallet: wallet, Role: role, Added: now, By: by}
+		m := MemberRec{User: wallet, Role: role, Added: now, By: by}
 		if cur != nil {
 			m.Keys, m.Added, m.By = cur.Keys, cur.Added, cur.By
 		}
@@ -460,7 +532,10 @@ func (g Registry) SetMember(ctx context.Context, rec Record, by, wallet string, 
 // LinkKey records a member's storage key of the organization's account.
 // onLink runs in the same transaction (to wrap content keys to it).
 func (g Registry) LinkKey(ctx context.Context, rec Record, wallet string, k Key, onLink func(tx store.MultiTx) error) error {
-	wallet, k.Address = repo.Addr(wallet), repo.Addr(k.Address)
+	if rec.Pending() {
+		return fmt.Errorf("%w for %s", ErrPending, rec.Name)
+	}
+	wallet, k.Address = repo.UserID(wallet), repo.Addr(k.Address)
 	return g.Streams.Update(ctx, func(tx store.MultiTx) error {
 		m, err := GetMember(ctx, tx, rec, wallet)
 		if err != nil {
@@ -495,6 +570,9 @@ func RepoName(name string, private bool, hmac func(string) string) string {
 // FindRepo finds a repository by name: in clear, else through hmacs, the
 // name HMACs to try (one per known epoch, newest first).
 func FindRepo(ctx context.Context, m store.Streams, rec Record, name string, hmacs []func(string) string) (*RepoRec, error) {
+	if rec.Pending() {
+		return nil, fmt.Errorf("%w: %s/%s", ErrNoRepo, rec.Name, name)
+	}
 	var id string
 	found, err := Read(ctx, m, rec.Stream, "name/"+name, &id)
 	for _, h := range hmacs {
@@ -521,6 +599,9 @@ func FindRepo(ctx context.Context, m store.Streams, rec Record, name string, hma
 
 // Repos lists an organization's repository records.
 func Repos(ctx context.Context, m store.Streams, rec Record) ([]RepoRec, error) {
+	if rec.Pending() {
+		return nil, nil
+	}
 	kvs, err := m.Scan(ctx, rec.Stream, []byte("repo/"))
 	if err != nil {
 		return nil, err
@@ -541,6 +622,9 @@ func Repos(ctx context.Context, m store.Streams, rec Record) ([]RepoRec, error) 
 // repository's own first keys (its ACL) in the same transaction.
 func CreateRepo(ctx context.Context, m store.Streams, rec Record, rr RepoRec, nameKey string, hmacs []func(string) string,
 	init func(tx store.MultiTx) error) error {
+	if rec.Pending() {
+		return fmt.Errorf("%w for %s", ErrPending, rec.Name)
+	}
 	return m.Update(ctx, func(tx store.MultiTx) error {
 		keys := []string{"name/" + rr.Name}
 		for _, h := range hmacs {
@@ -581,6 +665,9 @@ type Maint struct {
 
 // GetMaint reads an organization's maintenance key; nil if it has none.
 func GetMaint(ctx context.Context, m store.Streams, rec Record) (*Maint, error) {
+	if rec.Pending() {
+		return nil, nil
+	}
 	var mt Maint
 	found, err := Read(ctx, m, rec.Stream, "maint", &mt)
 	if err != nil || !found {
@@ -602,6 +689,9 @@ func Orphan(tx store.MultiTx, rec Record, id string, at int64) error {
 
 // Orphans lists the recorded orphans and when each was recorded.
 func Orphans(ctx context.Context, m store.Streams, rec Record) (map[string]int64, error) {
+	if rec.Pending() {
+		return nil, nil
+	}
 	kvs, err := m.Scan(ctx, rec.Stream, []byte("orphan/"))
 	if err != nil {
 		return nil, err
@@ -646,6 +736,9 @@ func PutWrap(tx store.MultiTx, rec Record, w Wrap) error {
 
 // Wraps lists every wrapped content key of the organization.
 func Wraps(ctx context.Context, m store.Streams, rec Record) ([]Wrap, error) {
+	if rec.Pending() {
+		return nil, nil
+	}
 	kvs, err := m.Scan(ctx, rec.Stream, []byte("crypt/"))
 	if err != nil {
 		return nil, err

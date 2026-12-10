@@ -23,16 +23,20 @@ import (
 //  1. The page asks the wallet for its address and POSTs it to
 //     /-/auth/challenge, which answers the exact message to sign. The
 //     message names this gateway's domain and URI (wallets warn when a page
-//     asks for another domain's sign-in) and carries a nonce that binds the
-//     address, the domain and the time of issue under the gateway's key:
-//     no server state is kept until it is used.
+//     asks for another domain's sign-in) and carries a nonce.
 //  2. The wallet signs it with personal_sign; the page POSTs the address,
-//     nonce and signature to /-/auth/login. The gateway rebuilds the
-//     message from them, checks the nonce (its MAC, its age, not used
-//     before) and that the signature recovers to the address, then sets a
-//     session cookie: HttpOnly, SameSite=Strict, Secure over https.
-//  3. Forms carry a CSRF token derived from the session, and every UI
-//     POST must come from the gateway's own origin.
+//     nonce, message and signature to /-/auth/login.
+//  3. With a 0G account service, the nonce is the service's and the
+//     gateway hands the message and signature to it: the service checks
+//     them and answers a 0G session, the person's 0G user (zg.go). Without
+//     one, the nonce binds the address, the domain and the time of issue
+//     under the gateway's key (no server state is kept until it is used);
+//     the gateway checks the nonce (its MAC, its age, not used before) and
+//     that the signature recovers to the address, and the wallet is the
+//     person.
+//  4. The session is an HttpOnly cookie, Secure over https. Forms carry a
+//     CSRF token derived from it, and every UI POST must come from the
+//     gateway's own origin.
 //
 // Sessions and nonces are MACed with SessionKey; gateways sharing one key
 // share sessions. A nonce's single use is remembered per gateway instance.
@@ -178,6 +182,7 @@ type challengeResponse struct {
 type loginRequest struct {
 	Address   string `json:"address"`
 	Nonce     string `json:"nonce"`
+	Message   string `json:"message"`
 	Signature string `json:"signature"`
 }
 
@@ -205,7 +210,18 @@ func (s *Server) authChallenge(w http.ResponseWriter, r *http.Request) {
 	}
 	scheme, host := s.origin(r)
 	now := s.now()
-	nonce := s.newNonce(addr, host, now)
+	var nonce string
+	if s.Accounts != nil {
+		n, err := s.Accounts.WalletNonce(r.Context())
+		if err != nil {
+			s.logf("0G wallet nonce: %v", err)
+			s.reply(w, nil, fail(http.StatusBadGateway, "%s", zgRefused(err)))
+			return
+		}
+		nonce = n
+	} else {
+		nonce = s.newNonce(addr, host, now)
+	}
 	s.reply(w, challengeResponse{Message: SIWEMessage(scheme, host, addr, s.chainID(), nonce, time.Unix(now.Unix(), 0)), Nonce: nonce}, nil)
 }
 
@@ -215,6 +231,10 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	addr := repo.Addr(req.Address)
+	if s.Accounts != nil {
+		s.zgWalletLogin(w, r, addr, req)
+		return
+	}
 	scheme, host := s.origin(r)
 	now := s.now()
 	issued, err := s.checkNonce(req.Nonce, addr, host, now)
@@ -240,10 +260,9 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	s.reply(w, map[string]string{"address": addr}, nil)
 }
 
-// authLogout ends both sessions: the wallet's and the 0G account's (the
-// account service's session itself ends at its expiry).
+// authLogout ends the session (a 0G session itself ends at its expiry).
 func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := s.formAny(w, r); !ok {
+	if _, ok := s.formUser(w, r); !ok {
 		return
 	}
 	clearCookie(w, r, s, sessionCookie)
@@ -263,9 +282,17 @@ func (s *Server) setSession(w http.ResponseWriter, r *http.Request, addr string,
 	})
 }
 
-// sessionUser is the signed-in address, "" if none (or a bad or expired
-// cookie), and the cookie's value.
+// sessionUser is the signed-in person, "" if none (or a bad or expired
+// cookie), and the cookie's value: with a 0G account service, their 0G
+// user id; without one, their wallet address.
 func (s *Server) sessionUser(r *http.Request) (string, string) {
+	if s.Accounts != nil {
+		z, c := s.zgSessionOf(r)
+		if z == nil {
+			return "", ""
+		}
+		return z.UserID, c
+	}
 	c, err := r.Cookie(sessionCookie)
 	if err != nil {
 		return "", ""

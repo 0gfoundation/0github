@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"crypto/hmac"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -24,16 +23,17 @@ import (
 
 // Sign-in with a 0G account, and the account's money (design §12).
 //
-// The person signs in to 0G's account service through the gateway: the
-// gateway has the service mail a code, and signs in with the code the
-// person types. The 0G session it gets is sealed (AES-GCM under a key
-// derived from SessionKey) into an HttpOnly cookie, never shown to the
-// page, and used only for the person's own requests: their user, their
-// accounts, an account's balance, a card top-up through 0G Pay.
+// The person signs in to 0G's account service through the gateway: by
+// email (the gateway has the service mail a code, and signs in with the
+// code the person types), or by wallet (session.go). The 0G session it
+// gets is sealed (AES-GCM under a key derived from SessionKey) into an
+// HttpOnly cookie, never shown to the page, and used only for the person's
+// own requests: their user, their accounts, a new org account, setting up
+// a namespace's storage, an account's balance, a card top-up through 0G
+// Pay.
 //
-// A 0G user with a wallet login is also signed in to 0github as that
-// wallet, which is what 0github's memberships name; one without is signed
-// in for their accounts alone, until identities move to 0G users.
+// The 0G user is the 0github user (design §12.4): members and roles name
+// the 0G user id, whichever way they signed in.
 
 const (
 	zgCookie    = "0gh_0g"
@@ -85,7 +85,7 @@ func (s *Server) zgSessionOf(r *http.Request) (*zgSession, string) {
 		return nil, ""
 	}
 	var z zgSession
-	if json.Unmarshal(plain, &z) != nil || z.Session == "" || s.now().Unix() >= z.Expires {
+	if json.Unmarshal(plain, &z) != nil || z.Session == "" || s.now().Unix() >= z.Expires || repo.UserID(z.UserID) != z.UserID {
 		return nil, ""
 	}
 	return &z, c.Value
@@ -96,26 +96,18 @@ func clearCookie(w http.ResponseWriter, r *http.Request, s *Server, name string)
 	http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: scheme == "https"})
 }
 
-// formAny authenticates a UI form POST by either session: the wallet's, or
-// the 0G account's. On failure it has answered.
-func (s *Server) formAny(w http.ResponseWriter, r *http.Request) (wallet string, z *zgSession, ok bool) {
-	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-	wallet, cookie := s.sessionUser(r)
-	z, zcookie := s.zgSessionOf(r)
-	if cookie == "" {
-		cookie = zcookie
+// formZG authenticates a UI form POST of a 0G-signed-in person. On failure
+// it has answered.
+func (s *Server) formZG(w http.ResponseWriter, r *http.Request) (*zgSession, bool) {
+	if _, ok := s.formUser(w, r); !ok {
+		return nil, false
 	}
-	switch {
-	case !s.sameOrigin(r):
-		http.Error(w, "cross-origin form refused", http.StatusForbidden)
-	case wallet == "" && z == nil:
-		http.Error(w, "sign in first", http.StatusUnauthorized)
-	case !hmac.Equal([]byte(r.PostFormValue("csrf")), []byte(s.csrfToken(cookie))):
-		http.Error(w, "stale or forged form: reload the page and try again", http.StatusForbidden)
-	default:
-		return wallet, z, true
+	z, _ := s.zgSessionOf(r)
+	if z == nil {
+		http.Error(w, "sign in with your 0G account first", http.StatusUnauthorized)
+		return nil, false
 	}
-	return "", nil, false
+	return z, true
 }
 
 // zgRefused is what the person reads for an account service refusal.
@@ -126,7 +118,11 @@ func zgRefused(err error) string {
 	case "invalid_session", "invalid_credential":
 		return "Your 0G sign-in expired: sign in again."
 	case "login_disabled":
-		return "Email sign-in is turned off at this 0G deployment."
+		return "That way of signing in is turned off at this 0G deployment."
+	case "signin_refused":
+		return "0G's account service refused the wallet's sign-in (it may not take sign-ins for this site yet): sign in by email instead."
+	case "orgs_disabled":
+		return "Organizations are turned off at this 0G deployment."
 	case "rate_limited":
 		return "Too many tries: wait a minute and try again."
 	}
@@ -197,10 +193,6 @@ func (s *Server) zgEmailVerify(w http.ResponseWriter, r *http.Request) {
 	email := strings.TrimSpace(r.PostFormValue("email"))
 	ret := safeReturn(r.PostFormValue("return"))
 	in, err := s.Accounts.EmailVerify(ctx, email, strings.TrimSpace(r.PostFormValue("code")))
-	var me *account.Me
-	if err == nil {
-		me, err = s.Accounts.Me(ctx, in.Session)
-	}
 	if err == nil {
 		err = s.setZG(w, r, zgSession{Session: in.Session, Expires: in.ExpiresAt, UserID: in.UserID, Email: email})
 	}
@@ -210,27 +202,54 @@ func (s *Server) zgEmailVerify(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/-/signin?email="+url.QueryEscape(email)+"&return="+url.QueryEscape(ret), http.StatusSeeOther)
 		return
 	}
-	// The 0G user's wallet, if they linked one, is who they are in 0github.
-	wallet := ""
-	for _, sub := range me.LoginsOf("wallet") {
-		if a := repo.Addr(sub); a != "" {
-			wallet = a
-			break
+	s.logf("0G sign-in: user %s by email (new %v)", in.UserID, in.Created)
+	http.Redirect(w, r, s.afterSignIn(ctx, w, in, ret), http.StatusSeeOther)
+}
+
+// zgWalletLogin hands a wallet's Sign-In with Ethereum to the account
+// service, and answers where the page goes next.
+func (s *Server) zgWalletLogin(w http.ResponseWriter, r *http.Request, addr string, req loginRequest) {
+	ctx := r.Context()
+	_, host := s.origin(r)
+	lines := strings.SplitN(req.Message, "\n", 3)
+	if addr == "" || len(lines) < 2 || lines[0] != host+" wants you to sign in with your Ethereum account:" || repo.Addr(lines[1]) != addr {
+		s.reply(w, nil, fail(http.StatusBadRequest, "not a sign-in to this site for %s", or(addr, "an address")))
+		return
+	}
+	in, err := s.Accounts.WalletVerify(ctx, req.Message, req.Signature)
+	var me *account.Me
+	if err == nil {
+		me, err = s.Accounts.Me(ctx, in.Session)
+	}
+	if err == nil {
+		email := ""
+		if e := me.LoginsOf("email"); len(e) > 0 {
+			email = e[0]
 		}
+		err = s.setZG(w, r, zgSession{Session: in.Session, Expires: in.ExpiresAt, UserID: in.UserID, Email: email})
 	}
-	if wallet != "" {
-		s.setSession(w, r, wallet, s.now())
-	} else {
-		clearCookie(w, r, s, sessionCookie)
+	if err != nil {
+		s.logf("0G wallet sign-in %s: %v", addr, err)
+		s.reply(w, nil, fail(http.StatusUnauthorized, "%s", zgRefused(err)))
+		return
 	}
-	s.logf("0G sign-in: user %s (wallet %s, new %v)", in.UserID, or(wallet, "none"), in.Created)
+	s.logf("0G sign-in: user %s by wallet %s (new %v)", in.UserID, addr, in.Created)
+	s.reply(w, map[string]string{"next": s.afterSignIn(ctx, w, in, "")}, nil)
+}
+
+// afterSignIn is where a person goes once signed in: to choose a username
+// if they have none, else back where they were.
+func (s *Server) afterSignIn(ctx context.Context, w http.ResponseWriter, in *account.SignIn, ret string) string {
 	if in.Created {
-		flash(w, "ok", "Welcome: your 0G account was created. Fund it below to store repositories.")
+		flash(w, "ok", "Welcome: your 0G account was created.")
+	}
+	if name, err := s.registry().Personal(ctx, in.UserID); err == nil && name == "" {
+		return "/-/welcome?return=" + url.QueryEscape(ret)
 	}
 	if ret == "" {
-		ret = "/-/account"
+		ret = "/"
 	}
-	http.Redirect(w, r, ret, http.StatusSeeOther)
+	return ret
 }
 
 // limiter allows each client n events per window; the zero limiter, 5 per
@@ -294,7 +313,8 @@ func or(a, b string) string {
 // acctView is one of the person's 0G accounts on the account page.
 type acctView struct {
 	account.Account
-	Org      string           // the 0github organization it backs, "" if none
+	Org      string           // the 0github namespace it backs, "" if none
+	Pending  bool             // the namespace's storage is not set up yet
 	Balance  *account.Balance // owners and billing managers only
 	BalErr   string
 	TopupKey string // an idempotency key for this rendering's top-up form
@@ -303,7 +323,8 @@ type acctView struct {
 type accountData struct {
 	Me       *account.Me
 	Email    string
-	Wallet   string // the 0github identity, "" if the 0G user has no wallet
+	Wallets  []string // the 0G user's wallet logins
+	Username string   // their personal namespace, "" if none yet
 	Accounts []acctView
 	Topup    *topupView // the last top-up this browser opened
 }
@@ -339,12 +360,23 @@ func (s *Server) uiAccount(w http.ResponseWriter, r *http.Request) {
 		s.uiError(w, err)
 		return
 	}
-	wallet, _ := s.sessionUser(r)
-	d := accountData{Me: me, Email: z.Email, Wallet: wallet}
+	d := accountData{Me: me, Email: z.Email}
+	for _, w := range me.LoginsOf("wallet") {
+		if a := repo.Addr(w); a != "" {
+			d.Wallets = append(d.Wallets, a)
+		}
+	}
+	if d.Username, err = s.registry().Personal(ctx, z.UserID); err != nil {
+		s.uiError(w, err)
+		return
+	}
 	for _, a := range accts {
 		v := acctView{Account: a, TopupKey: account.NewIdempotencyKey()}
 		if name, err := s.registry().ByAccount(ctx, a.ID); err == nil {
 			v.Org = name
+			if rec, err := s.registry().Lookup(ctx, name); err == nil {
+				v.Pending = rec.Pending()
+			}
 		}
 		if a.SeesMoney() {
 			v.Balance, v.BalErr = s.storageBalance(ctx, z.Session, a.ID)
@@ -409,17 +441,13 @@ type topupGo struct {
 // follows it), since a form's redirect to another site is refused by the
 // pages' form-action policy.
 func (s *Server) zgTopup(w http.ResponseWriter, r *http.Request) {
-	_, z, ok := s.formAny(w, r)
+	z, ok := s.formZG(w, r)
 	if !ok {
 		return
 	}
 	ret := safeReturn(r.PostFormValue("return"))
 	if ret == "" {
 		ret = "/-/account"
-	}
-	if z == nil {
-		http.Redirect(w, r, "/-/signin?return="+url.QueryEscape(ret), http.StatusSeeOther)
-		return
 	}
 	acct := r.PostFormValue("account")
 	micros, err := parseUSD(r.PostFormValue("amount"))

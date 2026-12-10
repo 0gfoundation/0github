@@ -51,7 +51,7 @@ func (s *Server) createOrg(w http.ResponseWriter, r *http.Request) {
 	c, err := s.authJSON(r, &req)
 	if err == nil {
 		err = s.doCreateOrg(r.Context(), c, req)
-		s.logf("create org %s by %s: %v", req.Name, c.Wallet, err)
+		s.logf("create org %s by %s: %v", req.Name, c.User, err)
 	}
 	s.reply(w, map[string]string{"org": "created"}, err)
 }
@@ -91,7 +91,7 @@ func (s *Server) doCreateOrg(ctx context.Context, c caller, req CreateOrgRequest
 	now := s.now().Unix()
 	return s.registry().Create(ctx,
 		org.Record{Name: req.Name, Account: ki.Account, Stream: req.Stream, Kind: req.Kind, Created: now},
-		org.MemberRec{Wallet: c.Wallet, Keys: []org.Key{key}, Added: now, By: c.Wallet})
+		org.MemberRec{User: c.User, Keys: []org.Key{key}, Added: now, By: c.User})
 }
 
 func (s *Server) getOrg(w http.ResponseWriter, r *http.Request) {
@@ -110,11 +110,17 @@ func (s *Server) orgView(ctx context.Context, c caller, name string) (*OrgRespon
 	if err != nil {
 		return nil, err
 	}
-	role, err := s.orgRole(ctx, rec, c.Wallet)
+	role, err := s.orgRole(ctx, rec, c.User)
 	if err != nil {
 		return nil, err
 	}
 	resp := &OrgResponse{Org: *rec, Role: role, Repos: []RepoSummary{}}
+	if rec.Pending() {
+		if role != "" {
+			resp.Members = []org.MemberRec{{User: rec.Owner, Role: org.Owner, Added: rec.Created}}
+		}
+		return resp, nil
+	}
 	if resp.Maintenance, err = org.GetMaint(ctx, s.Streams, *rec); err != nil {
 		return nil, err
 	}
@@ -154,7 +160,7 @@ func (s *Server) orgMembers(w http.ResponseWriter, r *http.Request) {
 	c, err := s.authJSON(r, &req)
 	if err == nil {
 		err = s.setOrgMember(r.Context(), c, r.PathValue("org"), req.Address, req.Role)
-		s.logf("org %s: %s → %s by %s: %v", r.PathValue("org"), req.Address, req.Role, c.Wallet, err)
+		s.logf("org %s: %s → %s by %s: %v", r.PathValue("org"), req.Address, req.Role, c.User, err)
 	}
 	s.reply(w, map[string]string{"members": "updated"}, err)
 }
@@ -180,7 +186,7 @@ func (s *Server) setOrgMember(ctx context.Context, c caller, orgName, addr, role
 	if err != nil {
 		return err
 	}
-	return s.registry().SetMember(ctx, *rec, c.Wallet, addr, role, s.now().Unix(),
+	return s.registry().SetMember(ctx, *rec, c.User, addr, role, s.now().Unix(),
 		func(tx store.MultiTx, removed *org.MemberRec) error {
 			epochs := ring.Epochs()
 			if removed == nil || len(epochs) == 0 {
@@ -203,7 +209,7 @@ func (s *Server) linkKey(w http.ResponseWriter, r *http.Request) {
 	c, err := s.authJSON(r, &l)
 	if err == nil {
 		err = s.doLinkKey(r.Context(), c, r.PathValue("org"), l)
-		s.logf("org %s: link %s to %s: %v", r.PathValue("org"), l.Key, c.Wallet, err)
+		s.logf("org %s: link %s to %s: %v", r.PathValue("org"), l.Key, c.User, err)
 	}
 	s.reply(w, map[string]string{"key": "linked"}, err)
 }
@@ -233,7 +239,7 @@ func (s *Server) doLinkKey(ctx context.Context, c caller, orgName string, l Link
 	if err != nil {
 		return err
 	}
-	return s.registry().LinkKey(ctx, *rec, c.Wallet, key, func(tx store.MultiTx) error {
+	return s.registry().LinkKey(ctx, *rec, c.User, key, func(tx store.MultiTx) error {
 		for _, e := range ring.Epochs() {
 			ck, _ := ring.Content(e)
 			wrapped, err := seal.Wrap(pub, ck)
@@ -265,7 +271,7 @@ func (s *Server) wrapToAll(ctx context.Context, tx store.MultiTx, rec *org.Recor
 	}
 	targets := map[string]*ecdsa.PublicKey{s.address(): &s.Key.PublicKey}
 	for _, m := range members {
-		if except != nil && m.Wallet == except.Wallet {
+		if except != nil && m.User == except.User {
 			continue
 		}
 		for _, k := range m.Keys {

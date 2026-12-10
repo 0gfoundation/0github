@@ -87,7 +87,7 @@ func (b *browser) signIn(key *ecdsa.PrivateKey) (int, string) {
 	var c challengeResponse
 	json.Unmarshal([]byte(body), &c)
 	sig, _ := repo.SignText(key, c.Message)
-	return b.postJSON("/-/auth/login", loginRequest{Address: addr, Nonce: c.Nonce, Signature: sig}, nil)
+	return b.postJSON("/-/auth/login", loginRequest{Address: addr, Nonce: c.Nonce, Message: c.Message, Signature: sig}, nil)
 }
 
 type webRig struct {

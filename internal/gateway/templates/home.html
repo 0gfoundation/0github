@@ -20,6 +20,6 @@
   {{end}}
 </div>
 {{else}}
-<div class="box"><div class="empty muted">No organizations yet. Create one with <code>git-0g org create &lt;name&gt;</code>: its 0G account pays for its repositories.</div></div>
+<div class="box"><div class="empty muted">No organizations yet. {{if .Email}}<a href="/-/orgs/new">Create one</a>{{else}}Create one with <code>git-0g org create &lt;name&gt;</code>{{end}}: its 0G account pays for its repositories.</div></div>
 {{end}}
 {{end}}

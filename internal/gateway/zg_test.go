@@ -13,8 +13,8 @@ import (
 )
 
 // zgSignIn signs a browser in with a 0G account by email, as the sign-in
-// page's two forms do.
-func zgSignIn(t *testing.T, b *browser, f *accounttest.Fake, email string) {
+// page's two forms do, and answers where it was sent next.
+func zgSignIn(t *testing.T, b *browser, f *accounttest.Fake, email string) string {
 	t.Helper()
 	code, _, h := b.form("/-/auth/email/start", url.Values{"email": {email}})
 	if code != http.StatusSeeOther || !strings.HasPrefix(h.Get("Location"), "/-/signin?email=") {
@@ -24,9 +24,10 @@ func zgSignIn(t *testing.T, b *browser, f *accounttest.Fake, email string) {
 		t.Fatalf("no code form:\n%s", body)
 	}
 	code, _, h = b.form("/-/auth/email/verify", url.Values{"email": {email}, "code": {f.Code(email)}})
-	if code != http.StatusSeeOther || h.Get("Location") != "/-/account" {
+	if code != http.StatusSeeOther || h.Get("Location") == "" || strings.HasPrefix(h.Get("Location"), "/-/signin") {
 		t.Fatalf("verify: %d %s", code, h.Get("Location"))
 	}
+	return h.Get("Location")
 }
 
 func signOut(t *testing.T, b *browser, csrfFrom string) {
@@ -62,14 +63,17 @@ func TestZGSignInBalanceAndTopup(t *testing.T) {
 		t.Fatalf("account page without a 0G session: %d", code)
 	}
 
-	// A new email makes a 0G user with a personal account; with no wallet
-	// linked, they are in no 0github organization.
-	zgSignIn(t, b, f, "alice@example.com")
-	if _, body := b.get("/"); !strings.Contains(body, `href="/-/account"`) || !strings.Contains(body, "Account &amp; billing") {
-		t.Fatalf("no way to the account page from the header:\n%s", body)
+	// A new email makes a 0G user with a personal account, who is asked
+	// for a username first.
+	if next := zgSignIn(t, b, f, "alice@example.com"); next != "/-/welcome?return=" {
+		t.Fatalf("a new user is sent to %s", next)
+	}
+	if _, body := b.get("/"); !strings.Contains(body, `href="/-/account"`) || !strings.Contains(body, "Account &amp; billing") ||
+		!strings.Contains(body, `href="/-/welcome"`) {
+		t.Fatalf("no way to the account page, or to a username, from the header:\n%s", body)
 	}
 	_, body := b.get("/-/account")
-	for _, want := range []string{"alice@example.com", "no wallet linked", "personal", "$0.00", "Top up by card", "backs no organization yet"} {
+	for _, want := range []string{"alice@example.com", "personal", "$0.00", "Top up by card", "Choose a username", "New organization"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("account page lacks %q:\n%s", want, body)
 		}
@@ -84,17 +88,12 @@ func TestZGSignInBalanceAndTopup(t *testing.T) {
 		t.Fatal("still signed in to 0G after signing out")
 	}
 
-	// Alice's 0G user links her wallet and owns the org's account: signing
-	// in with 0G signs her in to 0github as that wallet, and the org shows
-	// its balance.
+	// Alice's 0G user owns the org's account: the org shows its balance to
+	// her, whoever its 0github members are.
 	uid := f.User("alice@example.com")
-	f.LinkWallet(uid, addrOf(r.aliceK))
 	f.AddOrg(orgAccount, "alice", map[string]string{uid: "owner"})
 	f.SetMicros(orgAccount, 12_340_000)
 	zgSignIn(t, b, f, "alice@example.com")
-	if _, body := b.get("/"); !strings.Contains(body, shortAddr(addrOf(r.aliceK))) || !strings.Contains(body, "New repository") {
-		t.Fatalf("not signed in as alice's wallet:\n%s", body)
-	}
 	_, body = b.get("/-/account")
 	if !strings.Contains(body, `href="/alice"`) || !strings.Contains(body, "$12.34") {
 		t.Fatalf("account page lacks the org or its balance:\n%s", body)

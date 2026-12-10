@@ -45,5 +45,5 @@ for arch in amd64 arm64; do
   pack "$n"
 done
 
-(cd dist && sha256sum *.tar.gz > SHA256SUMS)
+(cd dist && sha256sum -- *.tar.gz > SHA256SUMS)
 ls -l dist

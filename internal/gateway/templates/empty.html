@@ -4,10 +4,11 @@
   <h2>Push your first commit</h2>
   <p class="muted">This repository is empty. From your project's folder:</p>
 <pre class="steps"><span class="p"># once per computer</span>
+curl -fsSL {{.Data}}/install.sh | sh
 0git login -gateway {{.Data}}
 <span class="p"># then</span>
 0git remote add origin 0g://{{.Repo.Name}}
 0git push -u origin main</pre>
-  <p class="muted small">Needs <code>0git</code> and <code>git-remote-0g</code> installed. Plain <code>git</code> works too.</p>
+  <p class="muted small">The first line installs <code>0git</code> (macOS and Linux). Plain <code>git</code> works too.</p>
 </div></div>
 {{end}}

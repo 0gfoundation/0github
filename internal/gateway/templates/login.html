@@ -1,0 +1,35 @@
+{{define "content"}}
+{{$p := .}}{{$d := .Data}}
+<h2 class="page">Log in git-0g</h2>
+<div class="box" style="max-width:640px">
+{{if $d.Found}}
+  <form method="post" action="/-/login" style="padding:16px">
+    <input type="hidden" name="csrf" value="{{$p.CSRF}}">
+    <input type="hidden" name="code" value="{{$d.Code}}">
+    <p>A computer{{if $d.Host}} named <b>{{$d.Host}}</b>{{end}} asks for a push key.</p>
+    <p>Check that your terminal shows the code <b class="mono">{{$d.Code}}</b>. If you did not just run <span class="mono">git-0g login</span>, deny it.</p>
+    <p class="muted small">Its key: <span class="mono">{{$d.Address}}</span>. The key stays on that computer.</p>
+    {{if $d.Namespaces}}
+    <div class="field">
+      <label for="ns">Push to</label>
+      <select id="ns" name="ns">{{range $d.Namespaces}}<option value="{{.Name}}"{{if eq .Name $d.Selected}} selected{{end}}>{{.Name}}{{if eq .Kind "personal"}} (you){{end}}</option>{{end}}</select>
+      <span class="muted small">The key goes in this namespace's 0G account. Every push with it is paid by that account.</span>
+    </div>
+    <button class="btn primary" name="action" value="approve">Approve</button>
+    {{else}}
+    <p class="muted">You have no namespace to push to yet: <a href="/-/welcome">choose a username</a> first.</p>
+    {{end}}
+    <button class="btn" name="action" value="deny">Deny</button>
+  </form>
+{{else}}
+  <form method="get" action="/-/login" style="padding:16px">
+    {{if $d.Missing}}<p>No login is waiting for <b class="mono">{{$d.Code}}</b>. It may have expired after 10 minutes: run <span class="mono">git-0g login</span> again.</p>{{end}}
+    <div class="field">
+      <label for="code">The code <span class="mono">git-0g login</span> shows</label>
+      <input type="text" id="code" name="code" required autofocus autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX" class="mono">
+    </div>
+    <button class="btn primary">Continue</button>
+  </form>
+{{end}}
+</div>
+{{end}}

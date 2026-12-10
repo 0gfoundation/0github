@@ -114,6 +114,11 @@ type Key struct {
 	PubKey    string `json:"pubkey"` // uncompressed, hex: content keys are wrapped to it
 	Principal string `json:"principal"`
 	Linked    int64  `json:"linked"`
+	// ID is the key's id at 0G's account service, where it is revoked,
+	// and Name what it is called there ("" for keys linked by
+	// `git-0g org link`).
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
 }
 
 // MemberRec is a member of an organization. User is their 0github
@@ -554,6 +559,56 @@ func (g Registry) LinkKey(ctx context.Context, rec Record, wallet string, k Key,
 		}
 		return nil
 	})
+}
+
+// UnlinkKey removes a member's storage key: from the member, from the
+// registry's index, and its content key wraps. It returns the key; onUnlink
+// runs in the same transaction (nil for nothing).
+func (g Registry) UnlinkKey(ctx context.Context, rec Record, user, addr string, onUnlink func(tx store.MultiTx, k Key) error) (*Key, error) {
+	if rec.Pending() {
+		return nil, fmt.Errorf("%w for %s", ErrPending, rec.Name)
+	}
+	user, addr = repo.UserID(user), repo.Addr(addr)
+	var gone *Key
+	err := g.Streams.Update(ctx, func(tx store.MultiTx) error {
+		gone = nil
+		m, err := GetMember(ctx, tx, rec, user)
+		if err != nil {
+			return err
+		}
+		if m != nil {
+			if i := slices.IndexFunc(m.Keys, func(k Key) bool { return k.Address == addr }); i >= 0 {
+				k := m.Keys[i]
+				gone = &k
+				m.Keys = slices.Delete(m.Keys, i, i+1)
+			}
+		}
+		if gone == nil {
+			return fmt.Errorf("%w: no key %s of yours in %s", ErrNoMember, addr, rec.Name)
+		}
+		if err := tx.Delete(g.ID, []byte("key/"+addr)); err != nil {
+			return err
+		}
+		if err := g.putMember(ctx, tx, rec, *m); err != nil {
+			return err
+		}
+		wraps, err := tx.Scan(ctx, rec.Stream, []byte("crypt/"))
+		if err != nil {
+			return err
+		}
+		for _, kv := range wraps {
+			if strings.HasSuffix(string(kv.Key), "/"+addr) {
+				if err := tx.Delete(rec.Stream, kv.Key); err != nil {
+					return err
+				}
+			}
+		}
+		if onUnlink != nil {
+			return onUnlink(tx, *gone)
+		}
+		return nil
+	})
+	return gone, err
 }
 
 // --- repositories ---

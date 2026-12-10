@@ -77,9 +77,11 @@ type Server struct {
 	// and seeing and funding its balance (zg.go); nil turns that off.
 	Accounts *account.Client
 
-	locks     sync.Map // repository → *sync.Mutex
-	sess      sessions
-	mailLimit limiter // sign-in codes asked for, per client
+	locks      sync.Map // repository → *sync.Mutex
+	sess       sessions
+	mailLimit  limiter   // sign-in codes asked for, per client
+	logins     loginBook // git-0g logins waiting (login.go)
+	loginLimit limiter   // logins started, per client
 }
 
 const maxJSON = 1 << 20
@@ -112,6 +114,9 @@ func (s *Server) registry() org.Registry { return org.Registry{Streams: s.Stream
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/info", s.getInfo)
+	mux.HandleFunc("POST /v1/login", s.loginStart)
+	mux.HandleFunc("GET /v1/login/{id}", s.loginPoll)
+	mux.HandleFunc("POST /v1/login/{id}", s.loginFinish)
 	mux.HandleFunc("POST /v1/orgs", s.createOrg)
 	mux.HandleFunc("GET /v1/orgs/{org}", s.getOrg)
 	mux.HandleFunc("POST /v1/orgs/{org}/members", s.orgMembers)

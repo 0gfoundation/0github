@@ -135,7 +135,14 @@ repository, and whoever uploads pays. The gateway puts repositories under
 GIT_0G_KEY_FILE=gateway.key 0github-gateway -listen 127.0.0.1:8080 \
   -cache /var/lib/0github -principal <zg_kv principal id>     # put TLS in front
 
-# everyone
+# everyone, with a 0G account service (sign in on the web first): once per
+# computer and namespace, approve the code it shows on the web page; it saves
+# a push key and sets zerog.<namespace>.keyFile. Revoke keys on the web
+# page's Keys.
+git-0g login -gateway https://git.example.com [namespace]
+git push 0g://ada/notes main
+
+# without one, by wallet and keys registered at 0G yourself:
 git config --global zerog.gateway https://git.example.com
 git config --global zerog.walletKeyFile ~/wallet.key        # your 0github identity
 git config --global zerog.acme.keyFile  ~/acme.key          # your storage key of acme's 0G account

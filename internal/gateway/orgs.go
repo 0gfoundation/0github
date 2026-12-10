@@ -231,6 +231,12 @@ func (s *Server) doLinkKey(ctx context.Context, c caller, orgName string, l Link
 	if ki.Account != rec.Account {
 		return fail(http.StatusForbidden, "key %s is account %s's, not %s's (%s's)", ki.Address, ki.Account, rec.Account, rec.Name)
 	}
+	return s.linkWithWraps(ctx, rec, c.User, key)
+}
+
+// linkWithWraps links user's storage key in the organization and wraps
+// every content key of the organization to it, in one transaction.
+func (s *Server) linkWithWraps(ctx context.Context, rec *org.Record, user string, key org.Key) error {
 	ring, err := s.keyring(ctx, rec)
 	if err != nil {
 		return err
@@ -239,7 +245,7 @@ func (s *Server) doLinkKey(ctx context.Context, c caller, orgName string, l Link
 	if err != nil {
 		return err
 	}
-	return s.registry().LinkKey(ctx, *rec, c.User, key, func(tx store.MultiTx) error {
+	return s.registry().LinkKey(ctx, *rec, user, key, func(tx store.MultiTx) error {
 		for _, e := range ring.Epochs() {
 			ck, _ := ring.Content(e)
 			wrapped, err := seal.Wrap(pub, ck)

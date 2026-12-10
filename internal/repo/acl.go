@@ -51,6 +51,9 @@ type ACL struct {
 	// Protected refs: exact names, or prefixes ending in "*". Below admin, a
 	// protected ref may only fast-forward: no rewrite, no delete.
 	Protected []string `json:"protected,omitempty"`
+	// NoIssues turns the repository's issues off: no new issues or
+	// comments, and the tab is hidden. Existing ones are kept.
+	NoIssues bool `json:"noIssues,omitempty"`
 }
 
 // Addr normalizes an address to its checksummed form; "" if malformed.

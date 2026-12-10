@@ -25,9 +25,10 @@
   owner, admins, writers and protected branches.
 - **A web UI.** The gateway also serves a read-only repository browser: the
   file tree and README, files, history, diffs, and branches and tags with
-  who signed each. People sign in with their 0G account (an emailed code)
-  or a browser wallet to create repositories and manage who may push, and
-  owners see their accounts' balance and top up by card through 0G Pay.
+  who signed each, and **issues** with comments. People sign in with their
+  0G account (an emailed code) or a browser wallet to create repositories,
+  open issues and manage who may push, and owners see their accounts'
+  balance and top up by card through 0G Pay.
 
 ```
 direct:   git ──▶ git-remote-0g ──┬─ relayer (HTTPS) ──▶ 0G storage nodes      packs
@@ -272,6 +273,7 @@ The gateway serves a repository browser on the same address as its API:
 | History, optionally of a path | `/alice/app/-/commits/<ref>[/<path>]` |
 | A commit and its diff | `/alice/app/-/commit/<sha>` |
 | Branches and tags, each with its signer and whether the signature verifies | `/alice/app/-/refs` |
+| Issues: open and closed, searchable; one issue and its comments; a new one | `/alice/app/-/issues[/<n>\|/new]` |
 | Sign in: with a 0G account, by emailed code or by wallet | `/-/signin` |
 | Choose your username: your personal namespace | `/-/welcome` |
 | A new organization, with a 0G org account of its own | `/-/orgs/new` |
@@ -293,6 +295,17 @@ How it works:
   script on the gateway's origin. Pages send a strict CSP.
 - **Always current.** Each page syncs the repository's mirror from the live
   packs first, the way a fetch does.
+- **Issues** are kept in the repository owner's KV stream beside its refs
+  (`i/<repo>/…`), written only by the gateway, so every rule below is
+  checked in the transaction that writes. A private repository's issues are
+  sealed with its key, like its refs. On a public repository anyone signed
+  in opens issues and comments; on a private one, its organization's
+  members. The author or anyone who can push closes and reopens; the author
+  or an admin edits an issue; admins lock one and remove comments. Titles
+  are up to 256 characters and texts up to 64 KB, and people without a role
+  in the repository post at most 20 times an hour to it, which bounds what
+  strangers add to the owner's storage bill. Admins can turn issues off in
+  Settings. `#12` links to issue 12.
 
 ### Sign in with a 0G account, your namespace, organizations, funding
 

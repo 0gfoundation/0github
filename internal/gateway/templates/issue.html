@@ -1,0 +1,92 @@
+{{define "content"}}
+{{$p := .}}{{$r := .Repo}}{{$d := .Data}}{{$is := $d.Issue}}
+<div class="issuehead">
+  {{if eq $d.Editing "issue"}}
+  <form method="post" action="{{$d.Base}}{{$is.N}}/edit" class="box pad" style="margin-bottom:22px">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="field"><label for="title">Title</label><input class="title" type="text" id="title" name="title" value="{{$is.Title}}" required maxlength="256"></div>
+    <div class="field"><label for="body">Description</label><textarea id="body" name="body" maxlength="65536">{{$is.Body}}</textarea></div>
+    <div class="actions"><a class="btn ghost" href="{{$d.Base}}{{$is.N}}">Cancel</a><button class="btn primary">Save</button></div>
+  </form>
+  {{else}}
+  <div class="pagehead" style="margin-bottom:0">
+    <div><h1>{{$is.Title}} <span class="n">#{{$is.N}}</span></h1></div>
+    {{if $d.CanEdit}}<a class="btn" href="?edit=issue">{{template "i-pencil"}}Edit</a>{{end}}
+    {{if .User}}<a class="btn primary" href="/{{$r.Name}}/-/issues/new">New issue</a>{{end}}
+  </div>
+  {{end}}
+  <div class="meta">
+    {{if $is.IsOpen}}<span class="state open">{{template "i-issue"}}Open</span>{{else}}<span class="state closed">{{template "i-issue-closed"}}Closed</span>{{end}}
+    {{if $is.Locked}}<span class="badge">{{template "i-lock"}}locked</span>{{end}}
+    <span class="muted"><b style="color:var(--fg)">{{$p.Who $is.Author}}</b> opened this {{ago (unix $is.Created)}} · {{$is.Comments}} comment{{if ne $is.Comments 1}}s{{end}}</span>
+  </div>
+</div>
+
+<div class="timeline">
+  <div class="comment{{if eq $is.Author (or $p.User "-")}} mine{{end}}" id="e0">
+    <span class="avatar md" style="--h:{{hue ($p.Who $is.Author)}}">{{initial ($p.Who $is.Author)}}</span>
+    <div class="box">
+      <div class="boxhead"><span class="grow small"><b>{{$p.Who $is.Author}}</b> <span class="muted">opened {{ago (unix $is.Created)}}{{if $is.Edited}} · edited{{end}}</span></span><span class="badge">author</span></div>
+      {{if $is.Body}}<div class="markdown">{{$d.Body}}</div>{{else}}<div class="pad muted small"><i>No description.</i></div>{{end}}
+    </div>
+  </div>
+
+  {{range $d.Events}}
+  {{if eq .Kind "comment"}}
+  <div class="comment{{if eq .Author (or $p.User "-")}} mine{{end}}" id="e{{.Seq}}">
+    <span class="avatar md" style="--h:{{hue ($p.Who .Author)}}">{{initial ($p.Who .Author)}}</span>
+    <div class="box">
+      <div class="boxhead"><span class="grow small"><b>{{$p.Who .Author}}</b> <span class="muted"><a class="muted" href="#e{{.Seq}}">commented {{ago (unix .Created)}}</a>{{if .Edited}} · edited{{end}}</span></span>
+        {{if eq .Author $is.Author}}<span class="badge">author</span>{{end}}
+        {{if and (not .Removed) (or .CanEdit .CanRemove)}}
+        {{if .CanEdit}}<a class="btn ghost small" href="?edit={{.Seq}}#e{{.Seq}}" title="Edit">{{template "i-pencil"}}</a>{{end}}
+        {{if .CanRemove}}<form class="inline" method="post" action="{{$d.Base}}{{$is.N}}/c/{{.Seq}}/remove" onsubmit="return confirm('Remove this comment?')"><input type="hidden" name="csrf" value="{{$p.CSRF}}"><button class="btn ghost small danger" title="Remove">Remove</button></form>{{end}}
+        {{end}}
+      </div>
+      {{if .Removed}}<div class="pad muted small"><i>This comment was removed{{if ne .RemovedBy .Author}} by {{$p.Who .RemovedBy}}{{end}}.</i></div>
+      {{else if and .CanEdit (eq $d.Editing (printf "%d" .Seq))}}
+      <form class="edit" method="post" action="{{$d.Base}}{{$is.N}}/c/{{.Seq}}/edit">
+        <input type="hidden" name="csrf" value="{{$p.CSRF}}">
+        <textarea name="body" maxlength="65536" required>{{.Body}}</textarea>
+        <div class="actions" style="margin-top:10px"><a class="btn ghost" href="{{$d.Base}}{{$is.N}}#e{{.Seq}}">Cancel</a><button class="btn primary">Save</button></div>
+      </form>
+      {{else}}<div class="markdown">{{.HTML}}</div>{{end}}
+    </div>
+  </div>
+  {{else}}
+  <div class="event" id="e{{.Seq}}">
+    {{if eq .Kind "closed"}}<span class="dot closed">{{template "i-issue-closed"}}</span><span><b>{{$p.Who .Author}}</b> closed this {{ago (unix .Created)}}</span>
+    {{else if eq .Kind "reopened"}}<span class="dot open">{{template "i-issue"}}</span><span><b>{{$p.Who .Author}}</b> reopened this {{ago (unix .Created)}}</span>
+    {{else if eq .Kind "locked"}}<span class="dot">{{template "i-lock2"}}</span><span><b>{{$p.Who .Author}}</b> locked this {{ago (unix .Created)}}</span>
+    {{else if eq .Kind "unlocked"}}<span class="dot">{{template "i-lock2"}}</span><span><b>{{$p.Who .Author}}</b> unlocked this {{ago (unix .Created)}}</span>
+    {{else if eq .Kind "retitled"}}<span class="dot">{{template "i-pencil"}}</span><span><b>{{$p.Who .Author}}</b> changed the title from <s>{{.Body}}</s> {{ago (unix .Created)}}</span>{{end}}
+  </div>
+  {{end}}
+  {{end}}
+
+  {{if $d.CanComment}}
+  <div class="comment" id="reply">
+    <span class="avatar md" style="--h:{{hue .Name}}">{{initial .Name}}</span>
+    <form class="box" method="post" action="{{$d.Base}}{{$is.N}}/comment">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <div class="boxhead"><h3 class="grow">Add a comment</h3></div>
+      <div style="padding:12px"><textarea name="body" maxlength="65536" placeholder="Leave a comment. Markdown works."></textarea>
+      <div class="actions" style="margin-top:10px">
+        {{if $d.CanClose}}{{if $is.IsOpen}}<button class="btn" name="close" value="1">{{template "i-issue-closed"}}Close issue</button>{{else}}<button class="btn" name="reopen" value="1">{{template "i-issue"}}Reopen issue</button>{{end}}{{end}}
+        <button class="btn primary">Comment</button>
+      </div></div>
+    </form>
+  </div>
+  {{else if $d.Locked}}
+  <div class="flash err">{{template "i-lock2"}}{{$d.Locked}}</div>
+  {{else if not .User}}
+  <div class="box"><div class="pad center"><a class="btn primary" href="/-/signin">Sign in to comment</a></div></div>
+  {{end}}
+
+  {{if $d.CanLock}}
+  <div class="actions">
+    <form class="inline" method="post" action="{{$d.Base}}{{$is.N}}/{{if $is.Locked}}unlock{{else}}lock{{end}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="btn ghost small">{{template "i-lock2"}}{{if $is.Locked}}Unlock conversation{{else}}Lock conversation{{end}}</button></form>
+  </div>
+  {{end}}
+</div>
+{{end}}

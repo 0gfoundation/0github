@@ -256,6 +256,43 @@ a.sha:hover { color: var(--accent); text-decoration: none; }
 .mark { display: flex; justify-content: center; }
 .mark svg { width: 52px; height: 52px; filter: drop-shadow(0 6px 16px rgba(106,76,245,.35)); }
 
+/* issues */
+nav.tabs .count { background: var(--bg-muted); color: var(--fg); border-radius: 999px; padding: 0 7px; font-size: 11.5px; line-height: 18px; font-weight: 600; }
+textarea { font: inherit; font-size: 14px; color: var(--fg); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 8px; padding: 9px 11px; width: 100%; min-height: 160px; resize: vertical; line-height: 1.55; }
+textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+input.title { width: 100%; font-size: 16px !important; }
+.statetabs { display: flex; gap: 14px; align-items: center; }
+.statetabs a { color: var(--fg-muted); display: inline-flex; gap: 6px; align-items: center; font-weight: 550; }
+.statetabs a.on { color: var(--fg); }
+.search { display: flex; gap: 8px; flex: 1; min-width: 200px; }
+.search input { flex: 1; }
+.issuerow { display: flex; gap: 12px; align-items: flex-start; }
+.issuerow .t { font-weight: 650; color: var(--fg); font-size: 15px; }
+.st-open { color: var(--ok); }
+.st-closed { color: var(--accent); }
+.state { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 4px 12px; font-weight: 600; font-size: 13px; color: #fff; }
+.state.open { background: var(--ok); }
+.state.closed { background: var(--accent); }
+.issuehead h1 { font-size: 26px; letter-spacing: -0.5px; margin: 0 0 10px; font-weight: 650; overflow-wrap: anywhere; }
+.issuehead h1 .n { color: var(--fg-muted); font-weight: 400; }
+.issuehead .meta { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding-bottom: 18px; margin-bottom: 22px; border-bottom: 1px solid var(--border); }
+.timeline { display: flex; flex-direction: column; gap: 18px; }
+.comment { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 12px; }
+.comment .box { margin: 0 !important; }
+.comment .boxhead { min-height: 40px; padding: 8px 14px; background: var(--bg-subtle); }
+.comment .markdown { padding: 8px 18px 14px; font-size: 14.5px; }
+.comment.mine .boxhead { background: var(--accent-soft); }
+.comment form.edit { padding: 12px; }
+.event { display: flex; gap: 10px; align-items: center; color: var(--fg-muted); font-size: 13px; padding-left: 52px; }
+.event .dot { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--bg-muted); color: var(--fg-muted); flex: none; }
+.event .dot.open { background: var(--ok); color: #fff; }
+.event .dot.closed { background: var(--accent); color: #fff; }
+.event b { color: var(--fg); }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+details.more > summary { list-style: none; cursor: pointer; }
+details.more > summary::-webkit-details-marker { display: none; }
+@media (max-width: 640px) { .comment { grid-template-columns: minmax(0, 1fr); } .comment > .avatar { display: none; } .event { padding-left: 0; } }
+
 footer { border-top: 1px solid var(--border); color: var(--fg-muted); font-size: 12.5px; padding: 22px 0; background: var(--surface); }
 footer .wrap { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
 footer .logo { font-size: 14px; }
@@ -309,6 +346,7 @@ footer .grow { flex: 1; }
     <a href="/{{.Name}}{{if .Ref}}/-/tree/{{.Ref}}{{end}}" class="{{if eq $.Tab "code"}}on{{end}}">{{template "i-code"}}Code</a>
     {{if not .Empty}}<a href="/{{.Name}}/-/commits/{{if .Ref}}{{.Ref}}{{else}}{{.Head}}{{end}}" class="{{if eq $.Tab "commits"}}on{{end}}">{{template "i-commit"}}Commits</a>
     <a href="/{{.Name}}/-/refs" class="{{if eq $.Tab "refs"}}on{{end}}">{{template "i-branch"}}Branches &amp; tags</a>{{end}}
+    {{if .IssuesOn}}<a href="/{{.Name}}/-/issues" class="{{if eq $.Tab "issues"}}on{{end}}">{{template "i-issue"}}Issues{{if .OpenIssues}} <span class="count">{{.OpenIssues}}</span>{{end}}</a>{{end}}
     {{if .ACL}}<a href="/{{.Name}}/-/settings" class="{{if eq $.Tab "settings"}}on{{end}}">{{if $p.IsAdmin}}{{template "i-gear"}}Settings{{else}}{{template "i-users"}}People{{end}}</a>{{end}}
   </nav>
 </div></div>
@@ -411,3 +449,8 @@ document.addEventListener("change", function (e) {
 {{define "i-check"}}<svg class="i" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></svg>{{end}}
 {{define "i-mail"}}<svg class="i" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg>{{end}}
 {{define "i-wallet"}}<svg class="i" viewBox="0 0 24 24"><path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/><path d="M21 9h-5a3 3 0 0 0 0 6h5z"/></svg>{{end}}
+{{define "i-issue"}}<svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/></svg>{{end}}
+{{define "i-issue-closed"}}<svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.8"/></svg>{{end}}
+{{define "i-lock2"}}<svg class="i" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>{{end}}
+{{define "i-pencil"}}<svg class="i" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>{{end}}
+{{define "i-comment"}}<svg class="i" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg>{{end}}

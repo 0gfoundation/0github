@@ -51,4 +51,17 @@
   {{end}}
 </div>
 
+<div class="box">
+  <div class="boxhead"><h3 class="grow">Issues</h3>
+    {{if $acl.NoIssues}}<span class="badge">off</span>{{else}}<span class="badge ok">on</span>{{end}}</div>
+  <p class="pad muted small" style="margin:0">{{if $acl.NoIssues}}Issues are off: no one can open or comment on them, and existing ones are hidden.{{else}}Anyone who can see this repository and is signed in can open issues and comment. People without a role here can post up to 20 times an hour.{{end}}</p>
+  {{if .IsAdmin}}
+  <form class="formrow" method="post" action="/{{$r.Name}}/-/settings/issues">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    {{if $acl.NoIssues}}<input type="hidden" name="on" value="1"><button class="btn primary">Turn issues on</button>
+    {{else}}<input type="hidden" name="on" value="0"><button class="btn danger">Turn issues off</button>{{end}}
+  </form>
+  {{end}}
+</div>
+
 {{end}}

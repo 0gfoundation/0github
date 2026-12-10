@@ -1,0 +1,41 @@
+{{define "content"}}
+{{$p := .}}{{$r := .Repo}}{{$d := .Data}}
+<div class="toolbar">
+  <form class="search" method="get" action="/{{$r.Name}}/-/issues" role="search">
+    {{if eq $d.State "closed"}}<input type="hidden" name="state" value="closed">{{end}}
+    <input type="text" name="q" value="{{$d.Q}}" placeholder="Search issues by title or #number" aria-label="Search issues">
+  </form>
+  {{if .User}}<a class="btn primary" href="/{{$r.Name}}/-/issues/new">{{template "i-plus"}}New issue</a>
+  {{else}}<a class="btn" href="/-/signin">Sign in to open an issue</a>{{end}}
+</div>
+<div class="box">
+  <div class="boxhead statetabs">
+    <a href="/{{$r.Name}}/-/issues{{if $d.Q}}?q={{$d.Q}}{{end}}" class="{{if eq $d.State "open"}}on{{end}}">{{template "i-issue"}}{{$d.Open}} Open</a>
+    <a href="/{{$r.Name}}/-/issues?state=closed{{if $d.Q}}&amp;q={{$d.Q}}{{end}}" class="{{if eq $d.State "closed"}}on{{end}}">{{template "i-check"}}{{$d.Closed}} Closed</a>
+  </div>
+  {{if $d.Issues}}
+  <table class="list">
+    {{range $d.Issues}}
+    <tr><td>
+      <div class="issuerow">
+        <span class="{{if .IsOpen}}st-open{{else}}st-closed{{end}}" title="{{.State}}">{{if .IsOpen}}{{template "i-issue"}}{{else}}{{template "i-issue-closed"}}{{end}}</span>
+        <div style="flex:1;min-width:0">
+          <a class="t" href="/{{$r.Name}}/-/issues/{{.N}}">{{.Title}}</a>
+          {{if .Locked}}<span class="badge">{{template "i-lock"}}locked</span>{{end}}
+          <div class="small muted">#{{.N}} {{if .IsOpen}}opened {{ago (unix .Created)}} by {{$p.Who .Author}}{{else}}by {{$p.Who .Author}} was closed {{ago (unix .Closed)}}{{end}}</div>
+        </div>
+        {{if .Comments}}<a class="muted small" href="/{{$r.Name}}/-/issues/{{.N}}" title="{{.Comments}} comment{{if ne .Comments 1}}s{{end}}">{{template "i-comment"}} {{.Comments}}</a>{{end}}
+      </div>
+    </td></tr>
+    {{end}}
+  </table>
+  {{else}}
+  <div class="empty">
+    <div class="ico">{{template "i-issue"}}</div>
+    {{if $d.Q}}<h2>No {{$d.State}} issues match “{{$d.Q}}”</h2>
+    {{else if eq $d.State "open"}}<h2>No open issues</h2><p class="muted">Issues track bugs, ideas and tasks for {{$r.Short}}.</p>
+    {{else}}<h2>No closed issues</h2>{{end}}
+  </div>
+  {{end}}
+</div>
+{{end}}

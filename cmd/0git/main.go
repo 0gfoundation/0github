@@ -132,7 +132,18 @@ func run(args []string) error {
 		if *all || fs.NArg() == 0 {
 			return fmt.Errorf("through a gateway, name the repositories (0g://org/name); the gateway's maintenance pass covers the rest")
 		}
-		return gatewayRepack(ctx, url, fs.Args(), *prune)
+		// The gateway decides when a repack is worth it and how long
+		// replaced packs are kept: refuse what it would ignore.
+		var ignored []string
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "grace" || f.Name == "min-packs" {
+				ignored = append(ignored, "-"+f.Name)
+			}
+		})
+		if len(ignored) > 0 {
+			return fmt.Errorf("through a gateway, %s cannot be set: the gateway applies its own", strings.Join(ignored, " and "))
+		}
+		return gatewayRepack(ctx, url, fs.Args(), *prune, !*noSweep)
 	}
 	b, err := config.Open(&gitx.Git{Stderr: os.Stderr})
 	if err != nil {
@@ -222,7 +233,7 @@ func gatewayURL(g *gitx.Git) (string, error) {
 }
 
 // gatewayRepack repacks repositories through the gateway.
-func gatewayRepack(ctx context.Context, url string, urls []string, prune bool) error {
+func gatewayRepack(ctx context.Context, url string, urls []string, prune, sweep bool) error {
 	g := &gitx.Git{Stderr: os.Stderr}
 	failed := 0
 	for _, u := range urls {
@@ -243,7 +254,7 @@ func gatewayRepack(ctx context.Context, url string, urls []string, prune bool) e
 				if err != nil {
 					return err
 				}
-				r, err := c.AdminRepack(ctx, prune, os.Stderr)
+				r, err := c.AdminRepack(ctx, prune, sweep, os.Stderr)
 				switch {
 				case err != nil:
 					return err

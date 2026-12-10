@@ -260,9 +260,11 @@ func (h *Helper) push(ctx context.Context, batch []string, w io.Writer) error {
 		}
 		if stored != nil {
 			h.logf("stored pack %.12s", stored.ID)
-			// This clone holds the pack's objects already.
-			if err := packsync.Mark(filepath.Join(dir, "packs"), nil, stored.ID); err != nil {
-				return err
+			// This clone holds the pack's objects already. Failing to
+			// note it costs a download later, and must not hide that the
+			// push was committed.
+			if err := packsync.Mark(filepath.Join(dir, "packs"), nil, stored.ID); err != nil && h.Log != nil {
+				fmt.Fprintf(h.Log, "0g: warning: the push is done, but noting its pack locally failed (a later fetch downloads it again): %v\n", err)
 			}
 		}
 	}

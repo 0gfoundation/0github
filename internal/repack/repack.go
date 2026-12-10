@@ -130,6 +130,8 @@ type Built struct {
 	Size    int64
 	// Covers is the pushed packs the merged one stands for.
 	Covers []string
+	// Pruned is set when it holds less than they do (repo.PackEntry.Pruned).
+	Pruned bool
 }
 
 // Close removes the scratch repository, the pack with it.
@@ -137,7 +139,7 @@ func (b *Built) Close() error { return os.RemoveAll(b.dir) }
 
 // Entry is the merged pack's entry once stored as id.
 func (b *Built) Entry(id string) *repo.PackEntry {
-	return &repo.PackEntry{ID: id, Size: b.Size, Objects: b.Objects, Covers: b.Covers}
+	return &repo.PackEntry{ID: id, Size: b.Size, Objects: b.Objects, Covers: b.Covers, Pruned: b.Pruned}
 }
 
 // Build merges st's live packs, fetched with get (which opens sealed
@@ -167,8 +169,13 @@ func Build(ctx context.Context, name string, st *repo.State, get func(context.Co
 		refs[n] = e.OID
 	}
 	if len(refs) > 0 {
+		for n, oid := range refs {
+			if !g.Has(oid) {
+				return fail(fmt.Errorf("repack %s: %s names %s, which is in no pack", name, n, oid))
+			}
+		}
 		if err := g.SetRefs(refs); err != nil {
-			return fail(fmt.Errorf("repack %s: a ref names an object in no pack: %w", name, err))
+			return fail(fmt.Errorf("repack %s: could not write the refs in its scratch repository: %w", name, err))
 		}
 	}
 	if err := g.CheckConnected(); err != nil {
@@ -197,7 +204,9 @@ func Build(ctx context.Context, name string, st *repo.State, get func(context.Co
 	}
 	b.Path, b.Size = packs[0], fi.Size()
 	seen := map[string]bool{}
+	b.Pruned = o.Prune
 	for _, m := range st.Packs {
+		b.Pruned = b.Pruned || m.Pruned
 		for _, l := range m.Leaves() {
 			if !seen[l] {
 				seen[l] = true

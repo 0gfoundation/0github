@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -240,15 +241,50 @@ func TestPackMustBeThePushers(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "bytes are blob") {
 		t.Fatalf("other bytes: %v", err)
 	}
-	// A refused push's upload is deleted again: the organization does not
-	// pay for it.
+	// The same bytes are a live pack of another repository: a refused push
+	// of them to this one must not delete them. The client deletes
+	// nothing; the gateway records an orphan, which maintenance deletes
+	// only once it is live nowhere.
 	r.git("checkout", "-q", "--orphan", "x")
 	c3 := r.commit("h", "y\n")
 	p3 := r.pack([]string{c3}, nil)
-	wantRefused(t, r.push(r.bob, p3, repo.RefUpdate{Name: "refs/heads/main", Old: "0000", New: c3}), "fetch first")
-	if up, _ := r.s.Uploaders(ctx, mustID(t, r.s, p3.Path)); len(up) != 0 {
-		t.Fatalf("a refused push's pack is still stored: %v", up)
+	second, _ := NewClient(r.srv.URL, r.aliceS, "alice/other", r.s.As(r.aliceS))
+	if err := second.Create(ctx, "public"); err != nil {
+		t.Fatal(err)
 	}
+	if got := r.push(second, p3, repo.RefUpdate{Name: "refs/heads/main", New: c3}); got != "" {
+		t.Fatal(got)
+	}
+	wantRefused(t, r.push(r.bob, p3, repo.RefUpdate{Name: "refs/heads/main", Old: "0000", New: c3}), "fetch first")
+	id3 := mustID(t, r.s, p3.Path)
+	if up, _ := r.s.Uploaders(ctx, id3); len(up) == 0 {
+		t.Fatal("a refused push deleted a pack another repository uses")
+	}
+	rec, _ := r.gw.registry().Lookup(ctx, "alice")
+	if o, _ := org.Orphans(ctx, r.s, *rec); o[id3] == 0 {
+		t.Fatalf("the refused push's pack is not an orphan: %v", o)
+	}
+	r.gw.Grace = -time.Hour // everything is past the grace period
+	tg, _ := r.gw.resolve(ctx, "alice", "app")
+	if due, err := r.gw.due(ctx, tg); err != nil || slices.Contains(due, id3) {
+		t.Fatalf("a live pack is due for deletion: %v %v", due, err)
+	}
+}
+
+// failingUpdates is a KV whose transactions fail to commit.
+type failingUpdates struct{ store.Streams }
+
+func (failingUpdates) Update(context.Context, func(store.MultiTx) error) error {
+	return errors.New("commit failed")
+}
+
+func mustOrg(t *testing.T, r *rig, name string) *org.Record {
+	t.Helper()
+	rec, err := r.gw.registry().Lookup(context.Background(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec
 }
 
 func mustID(t *testing.T, s *local.Store, path string) string {
@@ -550,8 +586,29 @@ func TestMaintenanceKey(t *testing.T) {
 	if o, _ := r.wallet(r.aliceK).Org(ctx, "alice"); o.Maintenance == nil || o.Maintenance.Address != mt.Address {
 		t.Fatalf("org view: %+v", o.Maintenance)
 	}
-	if fi, err := os.Stat(r.gw.maintKeyPath("alice")); err != nil || fi.Mode().Perm() != 0o600 {
+	if fi, err := os.Stat(r.gw.maintKeyPath("alice", mt.Address)); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("maintenance key file: %v %v", fi, err)
+	}
+	// A rotation that fails leaves the recorded key working; one that
+	// succeeds replaces it.
+	r.gw.Streams = failingUpdates{r.s}
+	_, err = r.wallet(r.aliceK).SetupMaintenance(ctx, "alice", "p-maint", "mk-test")
+	r.gw.Streams = r.s
+	if err == nil {
+		t.Fatal("the rotation did not fail")
+	}
+	if a, _, err := r.gw.agent(ctx, mustOrg(t, r, "alice")); err != nil || a == nil {
+		t.Fatalf("after a failed rotation: %v %v", a, err)
+	}
+	old := mt
+	if mt, err = r.wallet(r.aliceK).SetupMaintenance(ctx, "alice", "p-maint", "mk-test"); err != nil || mt.Address == old.Address {
+		t.Fatalf("rotation: %+v %v", mt, err)
+	}
+	if _, err := os.Stat(r.gw.maintKeyPath("alice", old.Address)); !os.IsNotExist(err) {
+		t.Fatalf("the replaced key's file: %v", err)
+	}
+	if a, _, err := r.gw.agent(ctx, mustOrg(t, r, "alice")); err != nil || a == nil {
+		t.Fatalf("after a rotation: %v %v", a, err)
 	}
 
 	// A maintenance pass merges the three packs into one the
@@ -618,10 +675,10 @@ func TestAdminRepack(t *testing.T) {
 	r.pushes(r.alice, 3)
 	before, _ := r.alice.Load(ctx)
 
-	if _, err := r.bob.AdminRepack(ctx, false, io.Discard); err == nil || !strings.Contains(err.Error(), "403") {
+	if _, err := r.bob.AdminRepack(ctx, false, true, io.Discard); err == nil || !strings.Contains(err.Error(), "403") {
 		t.Fatalf("a member repacked: %v", err)
 	}
-	res, err := r.alice.AdminRepack(ctx, false, io.Discard)
+	res, err := r.alice.AdminRepack(ctx, false, true, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}

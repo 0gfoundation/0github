@@ -90,6 +90,29 @@ func (s *Server) doPush(r *http.Request) (result *PushResponse, _ error) {
 	if (stored == "") != (req.Pack == "") {
 		return nil, fail(http.StatusBadRequest, "the request's pack id and its body disagree")
 	}
+	if stored != "" {
+		// From here the caller is a member, and the pack a file of the
+		// organization's account if they uploaded it: unless the push
+		// records it, it is recorded as an orphan, for maintenance to
+		// delete once it is past the grace period and live nowhere. The
+		// client deletes nothing, since another push may have stored the
+		// same content under the same id.
+		defer func() {
+			if result != nil && result.Pack != nil {
+				return
+			}
+			id, err := s.Blobs.ID(ctx, stored)
+			if err != nil || id != strings.TrimPrefix(req.Pack, "0x") {
+				return // not the bytes it names: nothing of ours to clean
+			}
+			err = s.Streams.Update(context.WithoutCancel(ctx), func(tx store.MultiTx) error {
+				return org.Orphan(tx, *t.org, id, s.now().Unix())
+			})
+			if err != nil {
+				s.logf("push %s: recording orphan %.12s: %v", t.name, id, err)
+			}
+		}()
+	}
 
 	unlock := s.lock(t.org.Name + "/" + t.rr.ID)
 	defer unlock()
@@ -118,26 +141,6 @@ func (s *Server) doPush(r *http.Request) (result *PushResponse, _ error) {
 		if packPath != stored {
 			defer os.Remove(packPath)
 		}
-		// From here the pack is a file of the organization's account: if
-		// the push does not record it, it is recorded as an orphan, for
-		// maintenance to delete (the client tries first).
-		orphan := pack.ID
-		defer func() {
-			if orphan == "" {
-				return
-			}
-			err := s.Streams.Update(context.WithoutCancel(ctx), func(tx store.MultiTx) error {
-				return org.Orphan(tx, *t.org, orphan, s.now().Unix())
-			})
-			if err != nil {
-				s.logf("push %s: recording orphan %.12s: %v", t.name, orphan, err)
-			}
-		}()
-		defer func() {
-			if result != nil && result.Pack != nil {
-				orphan = ""
-			}
-		}()
 	}
 
 	g, st, err := s.mirror(ctx, t, st)

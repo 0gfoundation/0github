@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -55,7 +56,7 @@ func loginCmd(args []string, stdout io.Writer) error {
 	}
 	addr := crypto.PubkeyToAddress(key.PublicKey).Hex()
 	// Saved before it is registered, so a registered key is never lost; a
-	// refused one is removed.
+	// refused one is removed, and one whose registration is unknown kept.
 	pending := filepath.Join(*dir, "new-"+addr[2:10]+".key")
 	if err := register.WriteKeyFile(pending, key); err != nil {
 		return err
@@ -66,6 +67,15 @@ func loginCmd(args []string, stdout io.Writer) error {
 	done, err := gateway.Login(ctx, url, key, host, fs.Arg(0), func(st gateway.LoginStarted) {
 		fmt.Fprintf(stdout, "Open %s\nsigned in to 0github, check the code %s and approve it. Waiting...\n", st.URL, st.Code)
 	})
+	var unknown *gateway.LoginUnknown
+	if errors.As(err, &unknown) {
+		ns := unknown.Namespace
+		if ns == "" {
+			ns = "<namespace>"
+		}
+		return fmt.Errorf("%w.\nThe key is kept at %s. If %s/-/keys lists %s, use it with\n  git config --global zerog.%s.keyFile %s\nelse delete the file and run 0git login again",
+			err, pending, url, addr, ns, pending)
+	}
 	if err != nil {
 		os.Remove(pending)
 		return err

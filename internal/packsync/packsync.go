@@ -3,8 +3,8 @@
 // clone, and the gateway to keep its mirrors current.
 //
 // A seen file records the pushed packs whose objects the local store holds:
-// a pack downloaded (with every pack it covers, if repacked) or pushed from
-// there. A repacked pack whose covered packs are all seen is not downloaded.
+// a pack downloaded (with every pack it covers, if repacked without
+// pruning) or pushed from there. A repacked pack whose covered packs are all seen is not downloaded.
 package packsync
 
 import (
@@ -43,7 +43,14 @@ func Sync(ctx context.Context, g *gitx.Git, dir, seenFile string, packs []repo.P
 		if err := fetchOne(ctx, g, dir, p.ID, get); err != nil {
 			return err
 		}
-		if err := Mark(seenFile, seen, append([]string{p.ID}, p.Covers...)...); err != nil {
+		// Having a merged pack stands for having the packs it covers,
+		// unless pruning dropped some of their objects: then only for
+		// itself, so that a covered pack live again is fetched.
+		done := []string{p.ID}
+		if !p.Pruned {
+			done = append(done, p.Covers...)
+		}
+		if err := Mark(seenFile, seen, done...); err != nil {
 			return err
 		}
 	}

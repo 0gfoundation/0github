@@ -113,18 +113,27 @@ func TestConcurrentPushesOneWinner(t *testing.T) {
 	}
 }
 
+// Deleting the default branch moves HEAD to a branch left, though the push
+// touched no other; deleting the last branch clears it.
 func TestDeleteMovesHead(t *testing.T) {
 	ctx := context.Background()
 	r := newRepo(t)
-	r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/main", New: a}, {Name: "refs/heads/dev", New: b}})
+	r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/main", New: a}, {Name: "refs/heads/dev", New: b}, {Name: "refs/tags/v1", New: c}})
 	res, _ := r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/main", Old: a}})
 	if res[0].Err != "" {
 		t.Fatalf("delete: %v", res)
 	}
-	r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/dev", Old: b, New: c}})
 	st, _ := r.Load(ctx)
 	if _, ok := st.Refs["refs/heads/main"]; ok || st.Head != "refs/heads/dev" {
-		t.Fatalf("state: %+v", st)
+		t.Fatalf("after deleting main: %+v", st)
+	}
+	r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/dev", Old: b}})
+	if st, _ = r.Load(ctx); st.Head != "" {
+		t.Fatalf("after deleting the last branch, HEAD is %q", st.Head)
+	}
+	r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/next", New: a}})
+	if st, _ = r.Load(ctx); st.Head != "refs/heads/next" {
+		t.Fatalf("after a new branch, HEAD is %q", st.Head)
 	}
 }
 

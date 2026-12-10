@@ -141,7 +141,19 @@ func (t txOn) Get(ctx context.Context, key []byte) ([]byte, bool, error) {
 	return t.t.Get(ctx, t.s, key)
 }
 func (t txOn) Put(key, value []byte) error { return t.t.Put(t.s, key, value) }
-func (t txOn) Delete(key []byte) error     { return t.t.Delete(t.s, key) }
+
+// Scan reads the keys with prefix in the transaction (TxScanner).
+func (t txOn) Scan(ctx context.Context, prefix []byte) ([]KeyValue, error) {
+	return t.t.Scan(ctx, t.s, prefix)
+}
+
+// TxScanner is a Tx that can also scan, at its snapshot and with its own
+// writes.
+type TxScanner interface {
+	Scan(ctx context.Context, prefix []byte) ([]KeyValue, error)
+}
+
+func (t txOn) Delete(key []byte) error { return t.t.Delete(t.s, key) }
 
 // StreamInfo is a stream's ownership and membership.
 type StreamInfo struct {

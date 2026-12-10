@@ -43,7 +43,12 @@ Download the archive for your computer from
 [Releases](https://github.com/0gfoundation/0github/releases) (macOS on
 Apple silicon or Intel, Linux on x86-64 or arm64), and put `0git` and
 `git-remote-0g` on your PATH. `0git` is the command you run; git runs
-`git-remote-0g` itself for `0g://` URLs (git finds it by that name). On macOS, the binaries are unsigned:
+`git-remote-0g` itself for `0g://` URLs (git finds it by that name).
+
+`0git` is also git: its own commands are `login`, `org`, `repo`,
+`repack` and `version`, and everything else goes to git unchanged
+(`0git commit`, `0git push`, `0git log`). `0git clone <namespace>/<repo>`
+clones `0g://<namespace>/<repo>`. Plain `git` works just as well. On macOS, the binaries are unsigned:
 `xattr -d com.apple.quarantine` them first. Then `0git login -gateway
 https://<site>` once per computer.
 

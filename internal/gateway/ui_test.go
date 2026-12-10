@@ -68,7 +68,7 @@ func TestUIPages(t *testing.T) {
 	r.page("/", `href="/alice/app"`, "</svg>main</span>")
 	r.page("/alice", `href="/alice/app"`)
 
-	home := r.page("/alice/app", "<h1>Hello 0G</h1>", "<strong>bold</strong>", "README.md", ">src<", "logo.bin", "git clone 0g://alice/app")
+	home := r.page("/alice/app", "<h1>Hello 0G</h1>", "<strong>bold</strong>", "README.md", ">src<", "logo.bin", "0git clone alice/app", "git clone 0g://alice/app")
 	for _, bad := range []string{"<script>alert", "javascript:alert"} {
 		if strings.Contains(home, bad) {
 			t.Fatalf("README rendered %q", bad)

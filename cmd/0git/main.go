@@ -1,9 +1,11 @@
-// Command 0git runs server-side maintenance on repositories stored by
-// git-remote-0g. Settings are git-remote-0g's (see package config); the key
-// is the maintainer's, which pays for repacked packs and may delete only the
-// packs it uploaded.
+// Command 0git is 0github's command line: git, plus what git has no
+// command for. Its own commands are below; anything else goes to git
+// unchanged (0git commit, 0git push, ...), and `0git clone <ns>/<repo>`
+// clones 0g://<ns>/<repo>. Settings are git-remote-0g's (see package
+// config).
 //
 //	0git version
+//	0git help
 //	0git login [-gateway <url>] [-dir <dir>] [namespace]
 //	0git repack [-prune] [-min-packs N] [-grace D] [-no-sweep] (-all | 0g://repo ...)
 //	0git org create [-personal] <org>
@@ -42,6 +44,9 @@
 // re-seals and deletes replaced packs by itself. Turn file deletion off for
 // members' principals, and keep it on for this one.
 //
+// repack is server-side maintenance: the key is the maintainer's, which
+// pays for repacked packs and may delete only the packs it uploaded.
+//
 // repack, through a gateway (0g://org/name), asks the gateway to repack:
 // with the maintenance key if the organization gave one, else the gateway
 // prepares the merged pack and repack stores it, and deletes what is due,
@@ -60,6 +65,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strings"
 	"time"
@@ -83,21 +89,32 @@ func main() {
 }
 
 func run(args []string) error {
-	if len(args) > 0 && (args[0] == "version" || args[0] == "-version" || args[0] == "--version") {
+	cmd := ""
+	if len(args) > 0 {
+		cmd = args[0]
+	}
+	switch cmd {
+	case "version", "-version", "--version":
 		fmt.Println("0git", version)
+		if out, err := exec.Command("git", "--version").Output(); err == nil {
+			fmt.Print(string(out))
+		}
 		return nil
-	}
-	if len(args) > 0 && args[0] == "login" {
+	case "", "help", "-h", "-help", "--help":
+		if len(args) <= 1 {
+			fmt.Print(usage)
+			return nil
+		}
+		return runGit(args) // git help <command>
+	case "login":
 		return loginCmd(args[1:], os.Stdout)
-	}
-	if len(args) > 0 && args[0] == "repo" {
+	case "repo":
 		return repoCmd(args[1:])
-	}
-	if len(args) > 0 && args[0] == "org" {
+	case "org":
 		return orgCmd(args[1:])
-	}
-	if len(args) == 0 || args[0] != "repack" {
-		return fmt.Errorf("usage: 0git repack [-prune] [-min-packs N] [-grace D] [-no-sweep] (-all | 0g://repo ...)")
+	case "repack":
+	default:
+		return runGit(args)
 	}
 	fs := flag.NewFlagSet("repack", flag.ContinueOnError)
 	prune := fs.Bool("prune", false, "drop objects no ref reaches")

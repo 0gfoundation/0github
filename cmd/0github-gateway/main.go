@@ -37,7 +37,14 @@ import (
 	"github.com/0gfoundation/0github/internal/store"
 )
 
+// version is set at release builds (-ldflags -X main.version=...).
+var version = "dev"
+
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "version" || os.Args[1] == "-version" || os.Args[1] == "--version") {
+		fmt.Println("0github-gateway", version)
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "operator" {
 		os.Exit(runOperator(os.Args[2:], os.Stdout, os.Stderr))
 	}

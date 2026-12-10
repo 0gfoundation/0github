@@ -3,6 +3,7 @@
 // is the maintainer's, which pays for repacked packs and may delete only the
 // packs it uploaded.
 //
+//	git-0g version
 //	git-0g login [-gateway <url>] [-dir <dir>] [namespace]
 //	git-0g repack [-prune] [-min-packs N] [-grace D] [-no-sweep] (-all | 0g://repo ...)
 //	git-0g org create [-personal] <org>
@@ -71,6 +72,9 @@ import (
 	"github.com/0gfoundation/0github/internal/repo"
 )
 
+// version is set at release builds (-ldflags -X main.version=...).
+var version = "dev"
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "git-0g:", err)
@@ -79,6 +83,10 @@ func main() {
 }
 
 func run(args []string) error {
+	if len(args) > 0 && (args[0] == "version" || args[0] == "-version" || args[0] == "--version") {
+		fmt.Println("git-0g", version)
+		return nil
+	}
 	if len(args) > 0 && args[0] == "login" {
 		return loginCmd(args[1:], os.Stdout)
 	}

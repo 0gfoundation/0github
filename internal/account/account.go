@@ -373,3 +373,84 @@ func (c *Client) call(ctx context.Context, session, method, path string, body an
 	}
 	return nil
 }
+
+// Invitation is an open invitation to join an org account.
+type Invitation struct {
+	ID          string `json:"id"`
+	AccountID   string `json:"account_id"`
+	AccountName string `json:"account_name"`
+	Role        string `json:"role"`
+	InviteeKind string `json:"invitee_kind"` // user, email or wallet
+	Invitee     string `json:"invitee"`
+	InviterID   string `json:"inviter_id"`
+	Status      string `json:"status"`
+	CreatedAt   int64  `json:"created_at"`
+	ExpiresAt   int64  `json:"expires_at"`
+}
+
+// Member is a member of an account.
+type Member struct {
+	UserID      string `json:"user_id"`
+	Role        string `json:"role"`
+	PrincipalID string `json:"principal_id"`
+	JoinedAt    int64  `json:"joined_at"`
+}
+
+// Invite invites someone to an org account: kind is user (a 0G user id),
+// email or wallet; role is owner, admin, billing or member.
+func (c *Client) Invite(ctx context.Context, session, accountID, kind, invitee, role, idem string) (*Invitation, error) {
+	var inv Invitation
+	body := map[string]string{"invitee_kind": kind, "invitee": invitee, "role": role}
+	return &inv, c.call(ctx, session, http.MethodPost, "/v1/accounts/"+url.PathEscape(accountID)+"/invitations", body, idem, &inv)
+}
+
+// Invitations lists an account's open invitations.
+func (c *Client) Invitations(ctx context.Context, session, accountID string) ([]Invitation, error) {
+	var out struct {
+		Invitations []Invitation `json:"invitations"`
+	}
+	return out.Invitations, c.call(ctx, session, http.MethodGet, "/v1/accounts/"+url.PathEscape(accountID)+"/invitations", nil, "", &out)
+}
+
+// Withdraw withdraws an open invitation.
+func (c *Client) Withdraw(ctx context.Context, session, accountID, invID string) error {
+	return c.call(ctx, session, http.MethodDelete, "/v1/accounts/"+url.PathEscape(accountID)+"/invitations/"+url.PathEscape(invID), nil, "", nil)
+}
+
+// MyInvitations lists the open invitations to the session's user: to its
+// id or to any of its logins.
+func (c *Client) MyInvitations(ctx context.Context, session string) ([]Invitation, error) {
+	var out struct {
+		Invitations []Invitation `json:"invitations"`
+	}
+	return out.Invitations, c.call(ctx, session, http.MethodGet, "/v1/me/invitations", nil, "", &out)
+}
+
+// Accept accepts an invitation: the user joins the account.
+func (c *Client) Accept(ctx context.Context, session, invID string) error {
+	return c.call(ctx, session, http.MethodPost, "/v1/me/invitations/"+url.PathEscape(invID)+"/accept", nil, "", nil)
+}
+
+// Decline declines an invitation.
+func (c *Client) Decline(ctx context.Context, session, invID string) error {
+	return c.call(ctx, session, http.MethodPost, "/v1/me/invitations/"+url.PathEscape(invID)+"/decline", nil, "", nil)
+}
+
+// Members lists an account's members, owners first.
+func (c *Client) Members(ctx context.Context, session, accountID string) ([]Member, error) {
+	var out struct {
+		Members []Member `json:"members"`
+	}
+	return out.Members, c.call(ctx, session, http.MethodGet, "/v1/accounts/"+url.PathEscape(accountID)+"/members", nil, "", &out)
+}
+
+// SetRole changes a member's role.
+func (c *Client) SetRole(ctx context.Context, session, accountID, userID, role string) error {
+	return c.call(ctx, session, http.MethodPatch, "/v1/accounts/"+url.PathEscape(accountID)+"/members/"+url.PathEscape(userID),
+		map[string]string{"role": role}, "", nil)
+}
+
+// RemoveMember removes a member from an account (their keys go with them).
+func (c *Client) RemoveMember(ctx context.Context, session, accountID, userID string) error {
+	return c.call(ctx, session, http.MethodDelete, "/v1/accounts/"+url.PathEscape(accountID)+"/members/"+url.PathEscape(userID), nil, "", nil)
+}

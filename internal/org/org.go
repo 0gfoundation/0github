@@ -561,6 +561,30 @@ func (g Registry) LinkKey(ctx context.Context, rec Record, wallet string, k Key,
 	})
 }
 
+// Join records user as a member with role, or changes their role, on the
+// authority of the organization's 0G account, which the caller checked:
+// the person joined it (an accepted invitation), so no member's consent is
+// asked here. Their linked keys are kept.
+func (g Registry) Join(ctx context.Context, rec Record, user string, role Role, now int64, by string) error {
+	if rec.Pending() {
+		return fmt.Errorf("%w for %s", ErrPending, rec.Name)
+	}
+	if user = repo.UserID(user); user == "" {
+		return errors.New("org: bad user")
+	}
+	return g.Streams.Update(ctx, func(tx store.MultiTx) error {
+		m := MemberRec{User: user, Role: role, Added: now, By: by}
+		cur, err := GetMember(ctx, tx, rec, user)
+		if err != nil {
+			return err
+		}
+		if cur != nil {
+			m.Keys, m.Added, m.By = cur.Keys, cur.Added, cur.By
+		}
+		return g.putMember(ctx, tx, rec, m)
+	})
+}
+
 // UnlinkKey removes a member's storage key: from the member, from the
 // registry's index, and its content key wraps. It returns the key; onUnlink
 // runs in the same transaction (nil for nothing).

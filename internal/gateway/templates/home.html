@@ -26,8 +26,15 @@
 </div>
 {{end}}
 
-{{$mine := 0}}{{range .Data}}{{if .Role}}{{$mine = 1}}{{end}}{{end}}
+{{$mine := 0}}{{range .Data.Orgs}}{{if .Role}}{{$mine = 1}}{{end}}{{end}}
 {{if .User}}
+{{range .Data.Invites}}
+<div class="callout">
+  <span class="avatar md" style="--h:{{hue (or .Namespace .AccountName)}}">{{initial (or .Namespace .AccountName)}}</span>
+  <div class="grow"><b>You're invited to join {{or .Namespace .AccountName}}</b><span class="muted">as {{roleName .Role}}</span></div>
+  <a class="btn primary" href="/-/invitations">View invitation</a>
+</div>
+{{end}}
 <div class="pagehead"><h1>Repositories</h1>
   <a class="btn primary" href="/-/new">{{template "i-plus"}}New repository</a></div>
 {{if not $mine}}
@@ -38,15 +45,15 @@
   {{if and .Email (not .Username)}}<a class="btn primary" href="/-/welcome">Choose a username</a>{{else}}<a class="btn primary" href="/-/new">New repository</a>{{end}}
 </div></div>
 {{end}}
-{{range .Data}}{{if .Role}}{{template "nsgroup" .}}{{end}}{{end}}
+{{range .Data.Orgs}}{{if .Role}}{{template "nsgroup" .}}{{end}}{{end}}
 {{end}}
 
-{{$others := 0}}{{range .Data}}{{if and (not .Role) .Repos}}{{$others = 1}}{{end}}{{end}}
+{{$others := 0}}{{range .Data.Orgs}}{{if and (not .Role) .Repos}}{{$others = 1}}{{end}}{{end}}
 {{if $others}}
 <div id="explore" class="group" style="margin-top:40px">
   <h2 class="section-title">Explore <span class="muted">public repositories on this site</span></h2>
   <div class="grid">
-  {{range .Data}}{{if not .Role}}{{range .Repos}}{{template "repocard" .}}{{end}}{{end}}{{end}}
+  {{range .Data.Orgs}}{{if not .Role}}{{range .Repos}}{{template "repocard" .}}{{end}}{{end}}{{end}}
   </div>
 </div>
 {{else if not .User}}

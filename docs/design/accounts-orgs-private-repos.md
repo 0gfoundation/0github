@@ -322,8 +322,8 @@ options, the org's choice:
    organizations with their own 0G org account; storage set up by the
    gateway when it can be paid for.
 10. **Built:** push keys by `0git login`, and the Keys page to revoke
-    them (§12.6). **Next:** members by 0G invitation (§12.5); Google and
-    GitHub sign-in.
+    them (§12.6); members by 0G invitation (§12.5). **Next:** Google and
+    GitHub sign-in; changing a member's role (at 0G and here).
 11. **Built (§12.7):** the operator's own 0G org account, set up by
     `0github-gateway operator`.
 
@@ -438,11 +438,20 @@ says why; creating the first repository tries again.
 | `personal/<user id>` | the user's username: their personal namespace |
 | `user/<user id>/org/<name>` | a Membership |
 
-**Members** (next): adding someone is a 0G invitation to the org account
-(by email or wallet); accepting it joins the account, and the gateway
-mirrors the member, with their role, into the org's stream. Removing one
-removes them from the account too (revoking their keys) and starts a new
-content key. Billing managers are not 0github members: they hold no keys.
+**Members**: adding someone is a 0G invitation to the org account, by
+email, username (their 0G user) or wallet, as member, admin, owner or
+billing manager (`POST /v1/accounts/{id}/invitations`). The organization
+page lists open invitations and withdraws them. The invitee accepts or
+declines on 0github's Invitations page (`/v1/me/invitations`), which also
+finds invitations made before they had an account, by their email; the
+home page points to them. Accepting joins the account, and the gateway,
+having read the person's role in it from 0G with their session, records
+them in the org's stream with that role (`org.Registry.Join`). Someone who
+joined the account elsewhere is recorded when they open the organization's
+page. Removing a member removes them from the account first (0G revokes
+their keys there), then here, which starts a new content key. Billing
+managers join the account only: they top it up, hold no keys, and are not
+0github members.
 
 ### 12.6 Push keys
 
@@ -505,3 +514,5 @@ own: see question 6.
 6. **Service principals from an API.** The operator's keys (§12.7) sit
    under its owner's principal, because no public route makes a service
    principal or a management key. Is there one (or is that console-only)?
+   *Answered by the API docs:* `POST /v1/accounts/{id}/services` makes a
+   service principal; the operator's keys can move to one.

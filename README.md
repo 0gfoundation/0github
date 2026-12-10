@@ -37,6 +37,20 @@ gateway:  git ──▶ git-remote-0g ──HTTPS, signed──▶ 0github-gatew
                                                     (mirror per repo) └─ zg_kv   ──▶ refs, ACLs
 ```
 
+## Install
+
+Download the archive for your computer from
+[Releases](https://github.com/0gfoundation/0github/releases) (macOS on
+Apple silicon or Intel, Linux on x86-64 or arm64), and put `git-0g` and
+`git-remote-0g` on your PATH. On macOS, the binaries are unsigned:
+`xattr -d com.apple.quarantine` them first. Then `git-0g login -gateway
+https://<site>` once per computer.
+
+To publish a release, push a tag: `git tag v0.1.0 && git push origin
+v0.1.0`. The release workflow tests, builds (`scripts/release.sh`) and
+attaches the archives and `SHA256SUMS`; a tag with a hyphen (`v0.1.0-rc1`)
+is a prerelease.
+
 ## Build and test
 
 ```bash

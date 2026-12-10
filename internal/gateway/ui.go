@@ -126,6 +126,10 @@ func (s *Server) uiPost(w http.ResponseWriter, r *http.Request) {
 		s.uiWelcomePost(w, r)
 	case r.URL.Path == "/-/orgs/new" && s.Accounts != nil:
 		s.uiNewOrg(w, r)
+	case r.URL.Path == "/-/login" && s.Accounts != nil:
+		s.uiLoginPost(w, r)
+	case r.URL.Path == "/-/keys/revoke" && s.Accounts != nil:
+		s.uiRevokeKey(w, r)
 	case len(segs) == 3 && segs[1] == "-" && segs[2] == "setup" && s.Accounts != nil:
 		s.uiSetUp(w, r, segs[0])
 	case len(segs) == 3 && segs[1] == "-" && segs[2] == "members":
@@ -159,6 +163,12 @@ func (s *Server) uiDispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	case r.URL.Path == "/-/orgs/new" && s.Accounts != nil:
 		s.uiNewOrgForm(w, r)
+		return
+	case r.URL.Path == "/-/login" && s.Accounts != nil:
+		s.uiLogin(w, r)
+		return
+	case r.URL.Path == "/-/keys" && s.Accounts != nil:
+		s.uiKeys(w, r)
 		return
 	case len(segs) == 1 && segs[0] != "-":
 		s.uiOrg(w, r, segs[0])

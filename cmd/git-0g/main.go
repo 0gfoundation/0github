@@ -3,6 +3,7 @@
 // is the maintainer's, which pays for repacked packs and may delete only the
 // packs it uploaded.
 //
+//	git-0g login [-gateway <url>] [-dir <dir>] [namespace]
 //	git-0g repack [-prune] [-min-packs N] [-grace D] [-no-sweep] (-all | 0g://repo ...)
 //	git-0g org create [-personal] <org>
 //	git-0g org show   <org>
@@ -15,6 +16,13 @@
 //	git-0g repo grant     0g://org/name <address> none|writer|admin
 //	git-0g repo protect   0g://org/name <ref or prefix*>
 //	git-0g repo unprotect 0g://org/name <ref or prefix*>
+//
+// login makes a push key on this computer and pairs it with your sign-in on
+// the gateway's web page, where you approve it for a namespace; the gateway
+// registers it in that namespace's 0G account and links it to you. It saves
+// the key and sets zerog.<namespace>.keyFile (and zerog.gateway, if unset)
+// in your global git config, so git push uses it. Revoke keys on the web
+// page's Keys.
 //
 // The org and repo commands go through the gateway (zerog.gateway). Two keys
 // are involved: your wallet key (zerog.walletKeyFile), your 0github
@@ -71,6 +79,9 @@ func main() {
 }
 
 func run(args []string) error {
+	if len(args) > 0 && args[0] == "login" {
+		return loginCmd(args[1:], os.Stdout)
+	}
 	if len(args) > 0 && args[0] == "repo" {
 		return repoCmd(args[1:])
 	}

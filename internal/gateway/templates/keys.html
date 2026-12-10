@@ -1,0 +1,29 @@
+{{define "content"}}
+{{$p := .}}
+<div class="toolbar"><h2 class="page" style="margin:0;flex:1">Push keys</h2></div>
+<p class="muted small">A push key lives on one computer and pushes to one namespace, paid by that namespace's 0G account. To add one, run <span class="mono">git-0g login</span> on the computer. Revoking a key stops it at 0G, so it can no longer upload or spend. It also unlinks it here, so it can no longer push or read private repositories.</p>
+<div class="box">
+{{if .Data}}
+  <table class="list">
+  {{range .Data}}
+    <tr>
+      <td><b>{{or .Name "linked key"}}</b><br><span class="mono small muted" title="{{.Address}}">{{.Address}}</span></td>
+      <td><a href="/{{.Namespace}}">{{.Namespace}}</a></td>
+      <td class="muted small">since {{date (unix .Linked)}}</td>
+      <td style="text-align:right">
+        <form method="post" action="/-/keys/revoke" onsubmit="return confirm('Revoke this key? The computer holding it can no longer push.')">
+          <input type="hidden" name="csrf" value="{{$p.CSRF}}">
+          <input type="hidden" name="ns" value="{{.Namespace}}">
+          <input type="hidden" name="address" value="{{.Address}}">
+          <button class="btn">Revoke</button>
+        </form>
+        {{if not .ID}}<span class="muted small">also revoke it in the 0G console</span>{{end}}
+      </td>
+    </tr>
+  {{end}}
+  </table>
+{{else}}
+  <p style="padding:16px" class="muted">No push keys yet. Run <span class="mono">git-0g login</span> on a computer you push from.</p>
+{{end}}
+</div>
+{{end}}

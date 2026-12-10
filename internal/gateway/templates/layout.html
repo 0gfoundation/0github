@@ -131,6 +131,7 @@ footer { border-top: 1px solid var(--border); color: var(--fg-muted); font-size:
       {{if and .Email (not .Username)}}<a class="btn primary" href="/-/welcome">Choose a username</a>{{end}}
       <a class="btn" href="/-/new">New repository</a>
       {{if .Username}}<a class="small" href="/{{.Username}}" title="Your repositories">{{.Name}}</a>{{else}}<span class="small muted" title="{{.User}}">{{.Name}}</span>{{end}}
+      {{if .ZG}}<a class="btn" href="/-/keys" title="The computers that can push as you">Keys</a>{{end}}
       {{if .Email}}<a class="btn" href="/-/account" title="Your 0G accounts and organizations: balance, top-up">Account &amp; billing</a>{{end}}
       <form method="post" action="/-/auth/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="btn">Sign out</button></form>
     {{else if .Email}}

@@ -321,8 +321,9 @@ options, the org's choice:
    through the account service; a username and personal namespace; new
    organizations with their own 0G org account; storage set up by the
    gateway when it can be paid for.
-10. **Next:** push keys by `git-0g login` (§12.6); members by 0G invitation
-    (§12.5); Google and GitHub sign-in.
+10. **Built:** push keys by `git-0g login`, and the Keys page to revoke
+    them (§12.6). **Next:** members by 0G invitation (§12.5); Google and
+    GitHub sign-in.
 11. **Built (§12.7):** the operator's own 0G org account, set up by
     `0github-gateway operator`.
 
@@ -443,7 +444,7 @@ mirrors the member, with their role, into the org's stream. Removing one
 removes them from the account too (revoking their keys) and starts a new
 content key. Billing managers are not 0github members: they hold no keys.
 
-### 12.6 Push keys (next)
+### 12.6 Push keys
 
 `git-0g login` makes a key on the person's machine and pairs it with their
 web sign-in, as device sign-ins do:
@@ -458,7 +459,16 @@ web sign-in, as device sign-ins do:
 
 The key never leaves the machine and 0github never holds it. (The
 alternative, a gateway-held key behind a token, would let 0github spend the
-account.)
+account.) Between approval and registration the gateway holds the person's
+0G session in memory for that one registration, ten minutes at most. The
+key is registered under the person's principal in the namespace's account,
+named `0github push key: <host>`; 0github records its id there.
+
+The **Keys** page lists a person's push keys. **Revoke** revokes the key at
+0G first (it can no longer upload or spend), then unlinks it here (it can no
+longer push, and its content key wraps are deleted). Keys linked by
+`git-0g org link` have no recorded id: they are unlinked, and the page says
+to revoke them in the 0G console too.
 
 ### 12.7 The operator's account
 

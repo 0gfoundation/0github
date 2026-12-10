@@ -29,7 +29,7 @@ import (
 
 // reserved are names the site's own paths use.
 var reserved = map[string]bool{"v1": true, "api": true, "new": true, "settings": true, "account": true,
-	"signin": true, "login": true, "logout": true, "admin": true, "orgs": true, "welcome": true, "static": true}
+	"signin": true, "login": true, "keys": true, "logout": true, "admin": true, "orgs": true, "welcome": true, "static": true}
 
 func checkName(name string) error {
 	if !org.ValidName(name) {

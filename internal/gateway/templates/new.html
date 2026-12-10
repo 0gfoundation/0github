@@ -1,16 +1,16 @@
 {{define "content"}}
 <h2 class="page">New repository</h2>
 {{if not .User}}
-<div class="box"><div class="empty muted">Sign in with your wallet to create a repository.</div></div>
-{{else if not .Data}}
-<div class="box"><div class="empty muted">You are not a member of any organization. Create one with <code>git-0g org create &lt;name&gt;</code>, or ask an organization's owner to add you.</div></div>
+<div class="box"><div class="empty muted">Sign in to create a repository.</div></div>
+{{else if not .Data.Namespaces}}
+<div class="box"><div class="empty muted">{{if .Email}}{{if not .Username}}<a href="/-/welcome">Choose a username</a> to keep repositories of your own, or {{end}}<a href="/-/orgs/new">create an organization</a>.{{else}}You are not a member of any organization. Create one with <code>git-0g org create &lt;name&gt;</code>, or ask an organization's owner to add you.{{end}}</div></div>
 {{else}}
 <div class="box" style="max-width:640px">
   <form method="post" action="/-/new" style="padding:16px">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <div class="field">
-      <label for="org">Organization</label>
-      <select id="org" name="org">{{range .Data}}<option>{{.}}</option>{{end}}</select>
+      <label for="org">Owner</label>
+      <select id="org" name="org">{{$sel := .Data.Selected}}{{range .Data.Namespaces}}<option value="{{.Name}}"{{if eq .Name $sel}} selected{{end}}>{{.Name}}{{if eq .Kind "personal"}} (you){{end}}{{if .Pending}}: storage is set up with this repository{{end}}</option>{{end}}</select>
       <span class="muted small">Its 0G account owns and pays for the repository's storage.</span>
     </div>
     <div class="field">

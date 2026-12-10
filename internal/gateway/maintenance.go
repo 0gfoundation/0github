@@ -86,7 +86,7 @@ func (s *Server) setupMaintenance(w http.ResponseWriter, r *http.Request) {
 	var mt *org.Maint
 	if err == nil {
 		mt, err = s.doSetupMaintenance(r.Context(), c, r.PathValue("org"), req)
-		s.logf("org %s: maintenance key by %s: %v", r.PathValue("org"), c.Wallet, err)
+		s.logf("org %s: maintenance key by %s: %v", r.PathValue("org"), c.User, err)
 	}
 	s.reply(w, mt, err)
 }
@@ -106,11 +106,14 @@ func (s *Server) doSetupMaintenance(ctx context.Context, c caller, orgName strin
 	if c.KeyOrg != "" {
 		return nil, fail(http.StatusForbidden, "sign with your wallet")
 	}
-	if role, err := s.orgRole(ctx, rec, c.Wallet); err != nil || role != org.Owner {
+	if role, err := s.orgRole(ctx, rec, c.User); err != nil || role != org.Owner {
 		if err == nil {
 			err = fmt.Errorf("%w: only an owner of %s sets its maintenance key", repo.ErrForbidden, rec.Name)
 		}
 		return nil, err
+	}
+	if rec.Pending() {
+		return nil, fail(http.StatusConflict, "%v for %s", org.ErrPending, rec.Name)
 	}
 	if req.Principal == "" || req.MgmtKey == "" {
 		return nil, fail(http.StatusBadRequest, "name the service principal and give its management key")
@@ -161,11 +164,11 @@ func (s *Server) repackAuth(ctx context.Context, c caller, orgName, name string)
 	if err != nil {
 		return nil, err
 	}
-	role, err := s.orgRole(ctx, t.org, c.Wallet)
+	role, err := s.orgRole(ctx, t.org, c.User)
 	if err != nil {
 		return nil, err
 	}
-	if effective(st.ACL, role, c.Wallet) < repo.RoleAdmin {
+	if effective(st.ACL, role, c.User) < repo.RoleAdmin {
 		return nil, fmt.Errorf("%w: only admins repack %s", repo.ErrForbidden, t.name)
 	}
 	return t, nil
@@ -179,7 +182,7 @@ func (s *Server) repackHandler(w http.ResponseWriter, r *http.Request) {
 		var t *target
 		if t, err = s.repackAuth(r.Context(), c, r.PathValue("org"), r.PathValue("name")); err == nil {
 			resp, err = s.repackRepo(r.Context(), t, req.Prune, 0)
-			s.logf("repack %s by %s: %v", t.name, c.Wallet, err)
+			s.logf("repack %s by %s: %v", t.name, c.User, err)
 		}
 	}
 	s.reply(w, resp, err)
@@ -376,7 +379,7 @@ func (s *Server) commitPrepared(w http.ResponseWriter, r *http.Request) {
 	var resp *RepackResponse
 	if err == nil {
 		resp, err = s.doCommitPrepared(r.Context(), c, r.PathValue("org"), r.PathValue("name"), r.PathValue("id"))
-		s.logf("repack %s/%s commit by %s: %v", r.PathValue("org"), r.PathValue("name"), c.Wallet, err)
+		s.logf("repack %s/%s commit by %s: %v", r.PathValue("org"), r.PathValue("name"), c.User, err)
 	}
 	s.reply(w, resp, err)
 }
@@ -406,7 +409,7 @@ func (s *Server) doCommitPrepared(ctx context.Context, c caller, orgName, name, 
 	unlock := s.lock(t.org.Name + "/" + t.rr.ID)
 	defer unlock()
 	entry := p.Entry
-	entry.Pusher = c.Wallet
+	entry.Pusher = c.User
 	base := &repo.State{Gen: p.Gen, Pushes: p.Pushes}
 	if err := t.rp.ReplacePacks(ctx, base, p.Merged, &entry, p.Prune); err != nil {
 		return nil, err

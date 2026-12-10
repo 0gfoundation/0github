@@ -118,7 +118,8 @@ repository, and whoever uploads pays. The gateway puts repositories under
   Before recording a push, the gateway checks with 0G that the pack is a
   file that key uploaded, and that the key is the organization's (checked
   once, when the key was linked).
-- **One person, many organizations.** A person is a wallet address. They
+- **One person, many organizations.** A person is a 0G user, signed in by
+  email or wallet (without an account service, a wallet address). They
   hold one storage key per organization they belong to, since a 0G key
   belongs to one account.
 - **Public and private repositories.** A private repository is readable by
@@ -233,8 +234,10 @@ The gateway serves a repository browser on the same address as its API:
 | History, optionally of a path | `/alice/app/-/commits/<ref>[/<path>]` |
 | A commit and its diff | `/alice/app/-/commit/<sha>` |
 | Branches and tags, each with its signer and whether the signature verifies | `/alice/app/-/refs` |
-| Sign in: with a 0G account (emailed code) or a wallet | `/-/signin` |
-| Your 0G accounts: the organization each pays for, balance, top-up | `/-/account` |
+| Sign in: with a 0G account, by emailed code or by wallet | `/-/signin` |
+| Choose your username: your personal namespace | `/-/welcome` |
+| A new organization, with a 0G org account of its own | `/-/orgs/new` |
+| Your 0G accounts: the namespace each pays for, balance, top-up | `/-/account` |
 
 A `<ref>` is a branch, a tag or a full commit id, and may contain slashes
 (`feature/x`). The longest matching branch or tag name wins.
@@ -253,20 +256,34 @@ How it works:
 - **Always current.** Each page syncs the repository's mirror from the live
   packs first, the way a fetch does.
 
-### Sign in with a 0G account, and fund it
+### Sign in with a 0G account, your namespace, organizations, funding
 
-The sign-in page takes an email: 0G's account service mails a code, and
-the gateway signs in with it (a new email makes a new 0G user with a
-personal account). Then:
+You are a **0G user** here, however you sign in: by email (0G's account
+service mails a code) or by wallet (Sign-In with Ethereum, checked by the
+account service). A new email or wallet makes a new 0G user with a
+personal account. No wallet is needed; someone who holds money in 0G Pay
+on a wallet signs in with that wallet first, so their account is linked to
+it. Then:
 
-- **`/-/account`** lists your 0G accounts, the 0github organization each
-  pays for, and, to owners and billing managers, the balance: live, debt,
-  daily cost of what it stores, runway.
+- **Choose a username** (once, at the first sign-in): it names your
+  personal namespace, `/<username>/<repo>`, which your personal 0G account
+  owns and pays for.
+- **New organization** creates a 0G org account with you as its owner, and
+  the organization's namespace. Its balance and people are its own.
+- **Storage is set up for you.** A namespace needs a KV stream on 0G, owned
+  by its account. The gateway makes it with a one-time storage key,
+  registered under your principal with your sign-in and revoked right
+  after. If 0G refuses (a new account with no money, say), the name stays
+  reserved, and the namespace's page, or its first repository, sets it up
+  later.
+- **`/-/account`** lists your 0G accounts, the namespace each pays for,
+  and, to owners and billing managers, the balance: live, debt, daily cost
+  of what it stores, runway.
 - **Top up by card** (on that page, and on an organization's page for its
   account) opens 0G Pay's checkout on Stripe; 0github never sees the card,
   and the balance shows the money within a minute.
-- **A 0G user with a wallet login** is signed in to 0github as that wallet
-  too, which is what organizations' memberships name today.
+- **Members and repository roles** take usernames. Pushing takes a push
+  key: a storage key of the namespace's account (`git-0g login`, next).
 
 The gateway calls the account service on your behalf (it answers no other
 site's browser). Your 0G session is sealed in an `HttpOnly` cookie with a
@@ -280,7 +297,10 @@ with the local backend; `off` turns it off). Design and open questions:
 
 "Sign in with wallet" uses Sign-In with Ethereum (EIP-4361) with any browser
 wallet (MetaMask or another EIP-1193 wallet). Signing is free and sends no
-transaction. Once signed in, a person can:
+transaction. With an account service, the nonce is the service's and the
+service checks the signature, and the wallet signs in to its 0G user;
+without one, the gateway checks it and the wallet address is the person.
+Once signed in, a person can:
 
 - create a repository, public or private, in an organization they belong
   to (**New repository**);
@@ -299,9 +319,11 @@ How it is secured:
   browser sees, so wallets can warn when another site asks for it. Set
   `-public-url https://git.example.com` on the gateway so the domain matches
   behind TLS.
-- **Each message is one-time and expires.** The nonce binds the address,
-  the domain and the time of issue under the gateway's session key. It is
-  accepted for 5 minutes, once.
+- **Each message is one-time and expires.** Without an account service,
+  the nonce binds the address, the domain and the time of issue under the
+  gateway's session key, and is accepted for 5 minutes, once. With one, the
+  service issues the nonce and accepts it once; the gateway first checks
+  that the message names this site and the address.
 - **Session cookie.** It is `HttpOnly`, `SameSite=Strict`, `Secure` over
   https, lasts 24 hours, and is MACed with the session key. Pass
   `-session-key-file` to share sessions between gateway instances and keep

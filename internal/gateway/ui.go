@@ -122,6 +122,12 @@ func (s *Server) uiPost(w http.ResponseWriter, r *http.Request) {
 		s.zgTopup(w, r)
 	case r.URL.Path == "/-/new":
 		s.uiNewRepo(w, r)
+	case r.URL.Path == "/-/welcome" && s.Accounts != nil:
+		s.uiWelcomePost(w, r)
+	case r.URL.Path == "/-/orgs/new" && s.Accounts != nil:
+		s.uiNewOrg(w, r)
+	case len(segs) == 3 && segs[1] == "-" && segs[2] == "setup" && s.Accounts != nil:
+		s.uiSetUp(w, r, segs[0])
 	case len(segs) == 3 && segs[1] == "-" && segs[2] == "members":
 		s.uiOrgMembers(w, r, segs[0])
 	case len(segs) == 5 && segs[2] == "-" && segs[3] == "settings":
@@ -147,6 +153,12 @@ func (s *Server) uiDispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	case r.URL.Path == "/-/account" && s.Accounts != nil:
 		s.uiAccount(w, r)
+		return
+	case r.URL.Path == "/-/welcome" && s.Accounts != nil:
+		s.uiWelcome(w, r)
+		return
+	case r.URL.Path == "/-/orgs/new" && s.Accounts != nil:
+		s.uiNewOrgForm(w, r)
 		return
 	case len(segs) == 1 && segs[0] != "-":
 		s.uiOrg(w, r, segs[0])
@@ -200,12 +212,24 @@ type page struct {
 	Data  any
 
 	// Set by render from the request.
-	User  string    // the signed-in address, "" if none
-	ZG    string    // the email signed in to a 0G account, "" if none
-	Email bool      // 0G email sign-in is on
-	CSRF  string    // the token forms carry
-	Role  repo.Role // User's role in Repo
-	Flash *flashMsg
+	User     string    // the signed-in person (repo.UserID), "" if none
+	Name     string    // how they show: their username, email or address
+	Username string    // their personal namespace, "" if none (yet)
+	ZG       bool      // signed in with a 0G account
+	Email    bool      // a 0G account service is on: 0G sign-in, accounts, money
+	CSRF     string    // the token forms carry
+	Role     repo.Role // User's role in Repo
+	Flash    *flashMsg
+
+	who func(string) string
+}
+
+// Who is how the person id shows: their username, else a short id.
+func (p page) Who(id string) string {
+	if p.who == nil {
+		return shortAddr(id)
+	}
+	return p.who(id)
 }
 
 // IsAdmin and IsOwner say what the signed-in user may manage here.
@@ -214,13 +238,23 @@ func (p page) IsOwner() bool { return p.Role == repo.RoleOwner }
 
 func (s *Server) withUser(w http.ResponseWriter, r *http.Request, p *page) {
 	user, cookie := s.sessionUser(r)
-	if z, zc := s.zgSessionOf(r); z != nil {
-		p.ZG = or(z.Email, "0G account")
-		if cookie == "" {
-			cookie = zc
+	p.User, p.CSRF, p.Email = user, s.csrfToken(cookie), s.Accounts != nil
+	p.Name = shortAddr(user)
+	if z, _ := s.zgSessionOf(r); z != nil {
+		p.ZG = true
+		p.Name = or(z.Email, "0G user")
+		if p.Username, _ = s.registry().Personal(r.Context(), user); p.Username != "" {
+			p.Name = p.Username
 		}
 	}
-	p.User, p.CSRF, p.Email = user, s.csrfToken(cookie), s.Accounts != nil
+	names := map[string]string{}
+	p.who = func(id string) string {
+		if n, ok := names[id]; ok {
+			return n
+		}
+		names[id] = s.displayName(r.Context(), id)
+		return names[id]
+	}
 	if p.Repo != nil {
 		p.Role = effective(p.Repo.ACL, p.Repo.OrgRole, user)
 	}
@@ -272,7 +306,7 @@ type browse struct {
 // one is "not found" to anyone but its organization's members.
 func (s *Server) open(w http.ResponseWriter, r *http.Request) (*browse, bool) {
 	user, _ := s.sessionUser(r)
-	t, err := s.readable(r.Context(), caller{Signer: user, Wallet: user}, r.PathValue("ns"), r.PathValue("name"))
+	t, err := s.readable(r.Context(), caller{Signer: user, User: user}, r.PathValue("ns"), r.PathValue("name"))
 	if err != nil {
 		if statusOf(err) == http.StatusInternalServerError {
 			s.uiError(w, err)
@@ -402,7 +436,7 @@ func (s *Server) uiHome(w http.ResponseWriter, r *http.Request) {
 	}
 	var orgs []homeOrg
 	for _, rec := range recs {
-		v, err := s.orgView(ctx, caller{Signer: user, Wallet: user}, rec.Name)
+		v, err := s.orgView(ctx, caller{Signer: user, User: user}, rec.Name)
 		if err != nil {
 			s.uiError(w, err)
 			return
@@ -432,7 +466,7 @@ func (s *Server) uiHome(w http.ResponseWriter, r *http.Request) {
 // uiOrg shows an organization: its repositories, and to members its members.
 func (s *Server) uiOrg(w http.ResponseWriter, r *http.Request, name string) {
 	user, _ := s.sessionUser(r)
-	v, err := s.orgView(r.Context(), caller{Signer: user, Wallet: user}, name)
+	v, err := s.orgView(r.Context(), caller{Signer: user, User: user}, name)
 	if err != nil {
 		if statusOf(err) == http.StatusInternalServerError {
 			s.uiError(w, err)
@@ -462,21 +496,22 @@ func (s *Server) uiOrgMembers(w http.ResponseWriter, r *http.Request, name strin
 	if !ok {
 		return
 	}
-	addr := repo.Addr(r.PostFormValue("address"))
+	addr := s.resolveUser(r.Context(), r.PostFormValue("address"))
 	role := r.PostFormValue("role")
 	var err error
 	if addr == "" {
-		err = fmt.Errorf("%q is not an address", r.PostFormValue("address"))
+		err = fmt.Errorf("%q is no one here: give a username or a wallet address", r.PostFormValue("address"))
 	} else {
-		err = s.setOrgMember(r.Context(), caller{Signer: user, Wallet: user}, name, addr, role)
+		err = s.setOrgMember(r.Context(), caller{Signer: user, User: user}, name, addr, role)
 	}
 	if err != nil {
 		flash(w, "err", userMessage(err))
 	} else {
 		s.logf("org %s: %s → %s by %s (web)", name, addr, role, user)
-		msg := shortAddr(addr) + " is now " + role + "."
+		who := s.displayName(r.Context(), addr)
+		msg := who + " is now " + role + "."
 		if role == "none" {
-			msg = shortAddr(addr) + " is no longer a member. New pushes to private repositories are sealed from them."
+			msg = who + " is no longer a member. New pushes to private repositories are sealed from them."
 		}
 		flash(w, "ok", msg)
 	}
@@ -831,22 +866,37 @@ func (s *Server) uiRefs(w http.ResponseWriter, r *http.Request) {
 
 // ---- signed-in actions ----
 
-// uiNewForm offers the organizations the user may create repositories in.
+// uiNewForm offers the namespaces the user may create repositories in:
+// their own, then their organizations.
 func (s *Server) uiNewForm(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	user, _ := s.sessionUser(r)
-	var orgs []string
+	d := newData{Selected: r.URL.Query().Get("ns")}
 	if user != "" {
-		mine, err := s.registry().UserOrgs(r.Context(), user)
+		mine, err := s.registry().UserOrgs(ctx, user)
 		if err != nil {
 			s.uiError(w, err)
 			return
 		}
 		for name := range mine {
-			orgs = append(orgs, name)
+			if rec, err := s.registry().Lookup(ctx, name); err == nil {
+				d.Namespaces = append(d.Namespaces, *rec)
+			}
 		}
-		sort.Strings(orgs)
+		sort.Slice(d.Namespaces, func(i, j int) bool {
+			a, b := d.Namespaces[i], d.Namespaces[j]
+			if (a.Kind == org.KindPersonal) != (b.Kind == org.KindPersonal) {
+				return a.Kind == org.KindPersonal
+			}
+			return a.Name < b.Name
+		})
 	}
-	s.render(w, r, http.StatusOK, "new.html", page{Title: "New repository", Data: orgs})
+	s.render(w, r, http.StatusOK, "new.html", page{Title: "New repository", Data: d})
+}
+
+type newData struct {
+	Namespaces []org.Record
+	Selected   string
 }
 
 func (s *Server) uiNewRepo(w http.ResponseWriter, r *http.Request) {
@@ -857,7 +907,19 @@ func (s *Server) uiNewRepo(w http.ResponseWriter, r *http.Request) {
 	orgName := r.PostFormValue("org")
 	name := strings.TrimSpace(r.PostFormValue("name"))
 	visibility := r.PostFormValue("visibility")
-	err := s.doCreateRepo(r.Context(), caller{Signer: user, Wallet: user}, orgName, name, visibility)
+	// A reserved namespace's owner sets its storage up with its first
+	// repository.
+	if z, _ := s.zgSessionOf(r); z != nil {
+		if rec, err := s.registry().Lookup(r.Context(), orgName); err == nil && rec.Pending() && rec.Owner == user {
+			if err := s.setUpStorage(r.Context(), z, orgName); err != nil {
+				s.logf("set up %s: %v", orgName, err)
+				flash(w, "err", orgName+"'s storage on 0G is not set up yet: "+setUpRefused(err))
+				http.Redirect(w, r, "/-/new", http.StatusSeeOther)
+				return
+			}
+		}
+	}
+	err := s.doCreateRepo(r.Context(), caller{Signer: user, User: user}, orgName, name, visibility)
 	if err != nil {
 		flash(w, "err", userMessage(err))
 		http.Redirect(w, r, "/-/new", http.StatusSeeOther)
@@ -889,7 +951,7 @@ func (s *Server) uiSettingsPost(w http.ResponseWriter, r *http.Request, action s
 	if !ok {
 		return
 	}
-	c := caller{Signer: user, Wallet: user}
+	c := caller{Signer: user, User: user}
 	t, err := s.readable(r.Context(), c, r.PathValue("ns"), r.PathValue("name"))
 	if err != nil {
 		http.NotFound(w, r)
@@ -901,18 +963,19 @@ func (s *Server) uiSettingsPost(w http.ResponseWriter, r *http.Request, action s
 	switch action {
 	case "members":
 		role, perr := repo.ParseRole(r.PostFormValue("role"))
-		addr := repo.Addr(r.PostFormValue("address"))
+		addr := s.resolveUser(r.Context(), r.PostFormValue("address"))
 		switch {
 		case perr != nil:
 			err = perr
 		case addr == "":
-			err = fmt.Errorf("%q is not an address", r.PostFormValue("address"))
+			err = fmt.Errorf("%q is no one here: give a username or a wallet address", r.PostFormValue("address"))
 		default:
 			err = s.editRepoACL(r.Context(), t, c, func(acl *repo.ACL, by repo.Role) error { return setRole(acl, by, addr, role) })
 		}
-		msg = shortAddr(addr) + " is now " + role.String() + "."
+		who := s.displayName(r.Context(), addr)
+		msg = who + " is now " + role.String() + "."
 		if role == repo.RoleNone {
-			msg = shortAddr(addr) + " no longer has a role."
+			msg = who + " no longer has a role."
 		}
 	case "protect":
 		ref := strings.TrimSpace(r.PostFormValue("ref"))

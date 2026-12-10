@@ -1,6 +1,7 @@
 // Package account is a client of the 0G account service, the part of it a
-// console uses for a signed-in person: email sign-in, the user, their
-// accounts, an account's balance, and card top-ups through 0G Pay.
+// console uses for a signed-in person: email and wallet sign-in, the user,
+// their accounts, a new org account, registering and revoking a storage
+// key, an account's balance, and card top-ups through 0G Pay.
 //
 // The gateway calls it on the person's behalf, from the server: the account
 // service answers no other site's browser (no CORS), so the gateway holds
@@ -210,6 +211,100 @@ func (c *Client) TopupStatus(ctx context.Context, session, accountID, topup stri
 	var s TopupStatus
 	return &s, c.call(ctx, session, http.MethodGet,
 		"/v1/accounts/"+url.PathEscape(accountID)+"/topups/"+url.PathEscape(topup), nil, "", &s)
+}
+
+// WalletNonce is a nonce for a wallet's Sign-In with Ethereum message.
+func (c *Client) WalletNonce(ctx context.Context) (string, error) {
+	var out struct {
+		Nonce string `json:"nonce"`
+	}
+	if err := c.call(ctx, "", http.MethodPost, "/v1/auth/wallet/nonce", nil, "", &out); err != nil {
+		return "", err
+	}
+	if out.Nonce == "" {
+		return "", fmt.Errorf("0G account service: the wallet nonce answered none")
+	}
+	return out.Nonce, nil
+}
+
+// WalletVerify signs in with a wallet's signature over an EIP-4361
+// message carrying a WalletNonce. A new wallet makes a new user with a
+// personal account.
+func (c *Client) WalletVerify(ctx context.Context, message, signature string) (*SignIn, error) {
+	var s SignIn
+	if err := c.call(ctx, "", http.MethodPost, "/v1/auth/wallet/verify", map[string]string{"message": message, "signature": signature}, "", &s); err != nil {
+		return nil, err
+	}
+	if s.Session == "" || s.UserID == "" {
+		return nil, fmt.Errorf("0G account service: the sign-in answered no session")
+	}
+	return &s, nil
+}
+
+// CreateOrg makes an org account named name; the session's user owns it.
+func (c *Client) CreateOrg(ctx context.Context, session, name, idem string) (*Account, error) {
+	var a Account
+	if err := c.call(ctx, session, http.MethodPost, "/v1/orgs", map[string]string{"name": name}, idem, &a); err != nil {
+		return nil, err
+	}
+	if a.ID == "" {
+		return nil, fmt.Errorf("0G account service: the new org answered no id")
+	}
+	return &a, nil
+}
+
+// KeyNonce is a single-use nonce for a key's registration.
+func (c *Client) KeyNonce(ctx context.Context, session string) (string, error) {
+	var out struct {
+		Nonce string `json:"nonce"`
+	}
+	if err := c.call(ctx, session, http.MethodPost, "/v1/keys/nonce", nil, "", &out); err != nil {
+		return "", err
+	}
+	return out.Nonce, nil
+}
+
+// KeyMessage is what a signed key signs (EIP-191) to register.
+func KeyMessage(accountID, principal, nonce string) string {
+	return fmt.Sprintf("0G account key\naccount: %s\nprincipal: %s\nnonce: %s", accountID, principal, nonce)
+}
+
+// NewKey is a signed product key to register: its address, the nonce
+// it signed with, and its signature over KeyMessage.
+type NewKey struct {
+	Principal string
+	Name      string
+	Products  []string
+	Address   string
+	Nonce     string
+	Signature string
+}
+
+// Key is a registered key.
+type Key struct {
+	ID          string `json:"id"`
+	Address     string `json:"address"`
+	AccountID   string `json:"account_id"`
+	PrincipalID string `json:"principal_id"`
+}
+
+// RegisterKey registers a signed product key in an account.
+func (c *Client) RegisterKey(ctx context.Context, session, accountID string, k NewKey) (*Key, error) {
+	body := map[string]any{"type": "signed", "purpose": "product", "principal_id": k.Principal, "name": k.Name,
+		"products": k.Products, "address": k.Address, "nonce": k.Nonce, "signature": k.Signature}
+	var out Key
+	if err := c.call(ctx, session, http.MethodPost, "/v1/accounts/"+url.PathEscape(accountID)+"/keys", body, "", &out); err != nil {
+		return nil, err
+	}
+	if out.ID == "" {
+		return nil, fmt.Errorf("0G account service: the new key answered no id")
+	}
+	return &out, nil
+}
+
+// RevokeKey revokes a key at once.
+func (c *Client) RevokeKey(ctx context.Context, session, keyID string) error {
+	return c.call(ctx, session, http.MethodDelete, "/v1/keys/"+url.PathEscape(keyID), nil, "", nil)
 }
 
 // NewIdempotencyKey is 16 random bytes in hex.

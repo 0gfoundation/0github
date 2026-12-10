@@ -1,0 +1,16 @@
+{{define "content"}}
+<h2 class="page">New organization</h2>
+<div class="box" style="max-width:640px">
+  <form method="post" action="/-/orgs/new" style="padding:16px">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="idem" value="{{.Data.Idem}}">
+    <div class="field">
+      <label for="name">Name</label>
+      <input type="text" id="name" name="name" required autofocus autocomplete="off" spellcheck="false" maxlength="63" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*">
+      <span class="muted small">Its repositories live at <span class="mono">/&lt;name&gt;/&lt;repository&gt;</span>. Organizations and usernames share one set of names.</span>
+    </div>
+    <p class="muted small">This creates a <b>0G org account</b> with you as its owner: it has its own balance, owns and pays for the organization's repositories, and you can add billing managers and members to it. Fund it from Account &amp; billing.</p>
+    <button class="btn primary">Create organization</button>
+  </form>
+</div>
+{{end}}

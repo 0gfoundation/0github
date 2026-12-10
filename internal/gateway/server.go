@@ -154,7 +154,7 @@ func statusOf(err error) int {
 		return http.StatusForbidden
 	case errors.Is(err, repo.ErrNoRepo), errors.Is(err, org.ErrNoOrg), errors.Is(err, store.ErrNotFound):
 		return http.StatusNotFound
-	case errors.Is(err, repo.ErrExists), errors.Is(err, org.ErrTaken), errors.Is(err, org.ErrKeyTaken):
+	case errors.Is(err, repo.ErrExists), errors.Is(err, org.ErrTaken), errors.Is(err, org.ErrKeyTaken), errors.Is(err, org.ErrPending):
 		return http.StatusConflict
 	case errors.Is(err, org.ErrNoMember):
 		return http.StatusBadRequest
@@ -183,17 +183,17 @@ func (s *Server) reply(w http.ResponseWriter, v any, err error) {
 // (the signer itself, or the wallet a linked storage key belongs to), and
 // KeyOrg the organization a storage key is linked for ("" for a wallet).
 type caller struct {
-	Signer, Wallet, KeyOrg string
+	Signer, User, KeyOrg string
 }
 
 func (s *Server) identify(ctx context.Context, signer string) (caller, error) {
-	c := caller{Signer: signer, Wallet: signer}
+	c := caller{Signer: signer, User: signer}
 	ko, err := s.registry().KeyOwner(ctx, signer)
 	if err != nil {
 		return c, err
 	}
 	if ko != nil {
-		c.Wallet, c.KeyOrg = ko.Wallet, ko.Org
+		c.User, c.KeyOrg = ko.User, ko.Org
 	}
 	return c, nil
 }
@@ -233,7 +233,7 @@ func (s *Server) reader(r *http.Request) (caller, error) {
 		return s.identify(r.Context(), signer)
 	}
 	if user, _ := s.sessionUser(r); user != "" {
-		return caller{Signer: user, Wallet: user}, nil
+		return caller{Signer: user, User: user}, nil
 	}
 	return caller{}, nil
 }
@@ -253,6 +253,9 @@ func (t *target) private() bool { return t.rr.Visibility == org.Private }
 
 // keyring is the content keys of an organization the gateway can open.
 func (s *Server) keyring(ctx context.Context, rec *org.Record) (*org.Keyring, error) {
+	if rec.Pending() {
+		return org.NewKeyring(map[uint32][]byte{}), nil
+	}
 	wraps, err := org.Wraps(ctx, s.Streams, *rec)
 	if err != nil {
 		return nil, err
@@ -268,6 +271,9 @@ func (s *Server) resolve(ctx context.Context, orgName, repoName string) (*target
 	rec, err := s.registry().Lookup(ctx, orgName)
 	if err != nil {
 		return nil, err
+	}
+	if rec.Pending() {
+		return nil, fmt.Errorf("%w: %s/%s", repo.ErrNoRepo, orgName, repoName)
 	}
 	ring, err := s.keyring(ctx, rec)
 	if err != nil {
@@ -287,13 +293,19 @@ func (s *Server) resolve(ctx context.Context, orgName, repoName string) (*target
 	}}, nil
 }
 
-// orgRole is wallet's role in rec ("" for none).
-func (s *Server) orgRole(ctx context.Context, rec *org.Record, wallet string) (org.Role, error) {
-	if wallet == "" {
+// orgRole is user's role in rec ("" for none).
+func (s *Server) orgRole(ctx context.Context, rec *org.Record, user string) (org.Role, error) {
+	if user = repo.UserID(user); user == "" {
+		return "", nil
+	}
+	if rec.Pending() {
+		if user == rec.Owner {
+			return org.Owner, nil
+		}
 		return "", nil
 	}
 	var m org.MemberRec
-	found, err := org.Read(ctx, s.Streams, rec.Stream, "member/"+repo.Addr(wallet), &m)
+	found, err := org.Read(ctx, s.Streams, rec.Stream, "member/"+user, &m)
 	if err != nil || !found {
 		return "", err
 	}
@@ -327,7 +339,7 @@ func (s *Server) readable(ctx context.Context, c caller, orgName, repoName strin
 		return nil, err
 	}
 	if t.private() {
-		role, err := s.orgRole(ctx, t.org, c.Wallet)
+		role, err := s.orgRole(ctx, t.org, c.User)
 		if err != nil {
 			return nil, err
 		}
@@ -496,7 +508,7 @@ func (s *Server) createRepo(w http.ResponseWriter, r *http.Request) {
 	c, err := s.authJSON(r, &req)
 	if err == nil {
 		err = s.doCreateRepo(r.Context(), c, r.PathValue("org"), r.PathValue("name"), req.Visibility)
-		s.logf("create %s/%s (%s) by %s: %v", r.PathValue("org"), r.PathValue("name"), req.Visibility, c.Wallet, err)
+		s.logf("create %s/%s (%s) by %s: %v", r.PathValue("org"), r.PathValue("name"), req.Visibility, c.User, err)
 	}
 	s.reply(w, map[string]string{"repo": "created"}, err)
 }
@@ -522,11 +534,14 @@ func (s *Server) doCreateRepo(ctx context.Context, c caller, orgName, name, visi
 	if c.KeyOrg != "" && c.KeyOrg != rec.Name {
 		return fmt.Errorf("%w: that storage key is %s's", repo.ErrForbidden, c.KeyOrg)
 	}
-	if role, err := s.orgRole(ctx, rec, c.Wallet); err != nil || role == "" {
+	if role, err := s.orgRole(ctx, rec, c.User); err != nil || role == "" {
 		if err == nil {
-			err = fmt.Errorf("%w: %s is not a member of %s", repo.ErrForbidden, c.Wallet, rec.Name)
+			err = fmt.Errorf("%w: %s is not a member of %s", repo.ErrForbidden, c.User, rec.Name)
 		}
 		return err
+	}
+	if rec.Pending() {
+		return fail(http.StatusConflict, "%v for %s: its owner sets it up on its page", org.ErrPending, rec.Name)
 	}
 	ring, err := s.keyring(ctx, rec)
 	if err != nil {
@@ -574,7 +589,7 @@ func (s *Server) doCreateRepo(ctx context.Context, c caller, orgName, name, visi
 				return err
 			}
 		}
-		return rp.Init(ctx, store.TxOn(tx, rec.Stream), repo.ACL{Owner: c.Wallet})
+		return rp.Init(ctx, store.TxOn(tx, rec.Stream), repo.ACL{Owner: c.User})
 	})
 }
 
@@ -622,13 +637,13 @@ func (s *Server) editRepoACL(ctx context.Context, t *target, c caller, fn func(*
 		if acl == nil {
 			return repo.ErrNoRepo
 		}
-		role, err := memberRoleIn(ctx, tx, c.Wallet)
+		role, err := memberRoleIn(ctx, tx, c.User)
 		if err != nil {
 			return err
 		}
-		by := effective(acl, role, c.Wallet)
+		by := effective(acl, role, c.User)
 		if by < repo.RoleAdmin {
-			return fmt.Errorf("%w: %s is %s in %s, not an admin", repo.ErrForbidden, c.Wallet, by, t.name)
+			return fmt.Errorf("%w: %s is %s in %s, not an admin", repo.ErrForbidden, c.User, by, t.name)
 		}
 		if err := fn(acl, by); err != nil {
 			return err
@@ -642,7 +657,7 @@ func memberRoleIn(ctx context.Context, tx store.Tx, wallet string) (org.Role, er
 	if wallet == "" {
 		return "", nil
 	}
-	b, found, err := tx.Get(ctx, []byte("member/"+repo.Addr(wallet)))
+	b, found, err := tx.Get(ctx, []byte("member/"+repo.UserID(wallet)))
 	if err != nil || !found {
 		return "", err
 	}

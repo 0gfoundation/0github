@@ -388,7 +388,7 @@ func orgCmd(args []string) error {
 			fmt.Printf("you        %s\n", o.Role)
 		}
 		for _, m := range o.Members {
-			fmt.Printf("%-10s %s (%d key(s))\n", m.Role, m.Wallet, len(m.Keys))
+			fmt.Printf("%-10s %s (%d key(s))\n", m.Role, m.User, len(m.Keys))
 		}
 		for _, r := range o.Repos {
 			fmt.Printf("repo       %s (%s)\n", r.Name, r.Visibility)

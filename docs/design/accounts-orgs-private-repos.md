@@ -317,14 +317,18 @@ options, the org's choice:
 8. **Built (§12, first part):** sign in with a 0G account by email; the
    account page (the person's 0G accounts, the organization each backs, its
    balance); card top-ups through 0G Pay from the account and org pages.
-9. **Next (§12, after the account team answers §12.6):** account setup from
-   the web (org account, storage key in the browser, stream, registration);
-   members by 0G user and invitation; Google and GitHub sign-in.
+9. **Building (§12.4, §12.5):** identities are 0G users; wallet sign-in
+   through the account service; a username and personal namespace; new
+   organizations with their own 0G org account; storage set up by the
+   gateway when it can be paid for.
+10. **Next:** push keys by `git-0g login` (§12.6); members by 0G invitation
+    (§12.5); Google and GitHub sign-in.
 
 Decisions taken (2026-12-08): the gateway reads private repositories (§6.5);
 outside collaborators become members (§10.1); repacking supports both a
 maintenance key and admin-run repacks (§7); 0github keeps its own member
-list (§10.2).
+list (§10.2). Revised 2026-12-10: identities are 0G users, and an
+organization's members follow its 0G account's (§12.4, §12.5).
 
 ## 12. 0G accounts in 0github: sign-in, setup, funding
 
@@ -363,11 +367,7 @@ gateway calls it on the person's behalf, from the server:
    session key) into an HttpOnly cookie, never shown to the page, and used
    only for the person's own requests. Signing out drops it; the service's
    session ends at its expiry.
-3. **Identity.** 0github's memberships name wallets (§4). A 0G user with a
-   wallet login is signed in to 0github as that wallet as well; the account
-   service verified the wallet when it was linked. A user without one sees
-   their accounts and money but is in no organization, until identities
-   move to 0G users (12.5).
+3. **Identity.** The 0G user is the 0github user (12.4).
 4. **Abuse.** Every code is mailed from the gateway's address, so the
    gateway limits how many each client asks for (5 per 10 minutes).
 
@@ -378,35 +378,87 @@ each backs (registry `acct/<id>`), and, to owners and billing managers, the
 balance (live, debt, daily cost, runway) and a top-up form. The org page
 shows the same for its account. A top-up opens 0G Pay's Stripe checkout
 and sends the person there; 0github never sees the card. Stripe returns
-them to the account service's configured pages (12.6.1); 0github remembers
+them to the account service's configured pages (12.7.1); 0github remembers
 the checkout and shows on the account page whether it was paid.
 
-### 12.4 Setup from the web (next)
+### 12.4 Who a person is: a 0G user, with or without a wallet
 
-On sign-in, 0github checks what is missing and offers each step:
+A 0github user **is a 0G user**: identities are 0G user ids, not wallet
+addresses. Members, repository roles and storage-key links name the user
+id; a wallet is one way to sign in to that user, as an email is.
 
-| Missing | Step |
+| | Has a wallet | Has no wallet |
+|---|---|---|
+| Sign in | **Sign in with wallet**: 0github relays Sign-In with Ethereum to the account service (its nonce, the person's signature over a message naming 0github's host); the account service verifies it and answers a session. The wallet reaches the same 0G user however it is used: 0github, the CLI, other consoles, Privy | **Email**: a code by mail (12.2); later Google and GitHub |
+| First sign-in | makes the 0G user and its personal account, linked in 0G Pay to the money the wallet already holds there | makes the 0G user and its personal account, linked in Pay to what the email's address holds (grants by email), else a new Pay account |
+| Recovery, notices | 0github offers to bind an email (the account service's `POST /v1/me/logins`): where notices go, and the way back in if the wallet is lost | already bound |
+| Adding the other | link an email (same route) | link a wallet (`POST /v1/me/logins`, signed by it). Pay never moves a link: money a wallet holds in Pay stays with that wallet's own Pay account. Someone with Pay money on a wallet signs in with the wallet **first** |
+| git push, CLI | a **push key**: a storage key of the namespace's account, registered under the person's principal, kept on their machine (12.6). The wallet never signs git operations or settings | the same |
+| Dropping a login | the account service ends the user's sessions and revokes keys registered at a dropped wallet's address; the 0github identity, the user id, stays | the same |
+
+So nothing in 0github needs a wallet; a wallet is a convenience for those
+who have one. A gateway without an account service (a local or test
+deployment) keeps the earlier scheme: the wallet address is the identity,
+and `git-0g` signs with the wallet key.
+
+### 12.5 Namespaces: yours, and organizations
+
+**Your namespace.** At the first sign-in 0github asks for a username,
+once. It names your personal namespace (`/<username>/<repo>`), backed by
+your **personal** 0G account: you own it and pay for it, and only you are
+in it. Users and organizations share one set of names.
+
+**An organization.** *New organization* takes a name, creates a **0G org
+account** (`POST /v1/orgs`, with you as its owner), and registers the
+namespace with you as its owner. Its money and people are its own:
+billing managers top it up; members are invited.
+
+**Storage is set up when it can be paid for.** A namespace needs a KV
+stream on 0G, owned by its account. The gateway sets it up for the owner,
+from the server (browsers cannot make the layout service's authenticated
+connection):
+
+1. make a one-time storage key; register it in the account under the
+   owner's principal, with the owner's session;
+2. create the stream with it (the account owns it; the owner's principal
+   administers it), and make the gateway's principal a writer;
+3. revoke the key, and record the stream in the registry.
+
+The gateway tries this when the namespace is created. If it fails (a new
+account with nothing in it, say), the name stays reserved and the page
+says why; creating the first repository tries again.
+
+| Registry key | Value |
 |---|---|
-| A 0G account | made by the first sign-in |
-| Money | top up (12.3) |
-| An org account | `POST /v1/orgs` |
-| A storage key | made **in the browser** and registered with the session; the person downloads it for `git` (0github never holds it) |
-| The org's stream | created with that key; the gateway's principal made a writer |
-| The 0github organization | registered as `git-0g org create` does |
+| `org/<name>` | the Record; a reserved one has no stream yet, and names its owner |
+| `acct/<account id>` | the namespace an account backs (one each) |
+| `personal/<user id>` | the user's username: their personal namespace |
+| `user/<user id>/org/<name>` | a Membership |
 
-The storage key could instead be held by the gateway (git then signs in
-with a token, as on GitHub), but then 0github could spend the account; the
-browser keeps that power with the person.
+**Members** (next): adding someone is a 0G invitation to the org account
+(by email or wallet); accepting it joins the account, and the gateway
+mirrors the member, with their role, into the org's stream. Removing one
+removes them from the account too (revoking their keys) and starts a new
+content key. Billing managers are not 0github members: they hold no keys.
 
-### 12.5 Membership through 0G (next)
+### 12.6 Push keys (next)
 
-Replace decision §10.2: the org's 0G membership is the member list. Adding
-a member in 0github is a 0G invitation (by email or wallet); accepting it
-joins the 0G org, and the gateway mirrors the members (user id, role,
-principal) into the org stream, so access checks stay in KV. Identities
-become 0G user ids; a wallet is one login among others.
+`git-0g login` makes a key on the person's machine and pairs it with their
+web sign-in, as device sign-ins do:
 
-### 12.6 Questions for the account team
+1. it shows a code and a link; the person opens the link, signed in, and
+   picks the namespace;
+2. the gateway gets a nonce from the account service; `git-0g` signs the
+   key's registration with it;
+3. the gateway registers the key with the person's session, links it to
+   them in the namespace (wrapping the content keys to it), and `git-0g`
+   saves it for `git push`.
+
+The key never leaves the machine and 0github never holds it. (The
+alternative, a gateway-held key behind a token, would let 0github spend the
+account.)
+
+### 12.7 Questions for the account team
 
 1. **Return to 0github after paying.** Stripe returns to the service's
    `[topups] success_url`/`cancel_url`, which a caller cannot set. 0github
@@ -420,3 +472,6 @@ become 0G user ids; a wallet is one login among others.
    on at galileo-account-server.0g.ai?
 4. **Stability.** The API docs are in a private repository; 0github is
    public. Which routes are committed to?
+5. **Wallet sign-in through a console.** Does `POST /v1/auth/wallet/verify`
+   take a message naming 0github's host (what the wallet shows and checks),
+   or only the service's own?

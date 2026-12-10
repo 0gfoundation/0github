@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -41,7 +42,7 @@ func ParseRole(s string) (Role, error) {
 	return 0, fmt.Errorf("role %q: want none, writer or admin", s)
 }
 
-// ACL is a repository's permissions, kept at r/<repo>/acl. The owner is an
+// ACL is a repository's permissions, by user id (UserID), kept at r/<repo>/acl. The owner is an
 // admin by being the owner; admins are writers by being admins.
 type ACL struct {
 	Owner   string   `json:"owner"`
@@ -60,9 +61,24 @@ func Addr(a string) string {
 	return common.HexToAddress(a).Hex()
 }
 
-// Role is addr's role.
+var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// UserID normalizes a person's identity: a 0G user id (a UUID, lower
+// case), or, where there is no 0G account service, a wallet address
+// (checksummed); "" if it is neither.
+func UserID(s string) string {
+	if a := Addr(s); a != "" {
+		return a
+	}
+	if s = strings.ToLower(s); uuidRE.MatchString(s) {
+		return s
+	}
+	return ""
+}
+
+// Role is user's role.
 func (a *ACL) Role(addr string) Role {
-	addr = Addr(addr)
+	addr = UserID(addr)
 	switch {
 	case a == nil || addr == "":
 		return RoleNone
@@ -156,9 +172,9 @@ func (r *Repo) SetRole(ctx context.Context, caller, addr string, role Role) erro
 
 // SetRoleIn applies SetRole's rules to acl, by being the caller's role.
 func SetRoleIn(acl *ACL, by Role, addr string, role Role) error {
-	addr = Addr(addr)
+	addr = UserID(addr)
 	if addr == "" || role > RoleAdmin {
-		return fmt.Errorf("repo: bad address or role")
+		return fmt.Errorf("repo: bad user or role")
 	}
 	cur := acl.Role(addr)
 	if cur == RoleOwner {
@@ -212,7 +228,7 @@ func (r *Repo) editACL(ctx context.Context, caller string, fn func(*ACL, Role) e
 		}
 		by := acl.Role(caller)
 		if by < RoleAdmin {
-			return fmt.Errorf("%w: %s is %s, not an admin", ErrForbidden, Addr(caller), by)
+			return fmt.Errorf("%w: %s is %s, not an admin", ErrForbidden, UserID(caller), by)
 		}
 		if err := fn(acl, by); err != nil {
 			return err
@@ -232,7 +248,7 @@ func (r *Repo) Init(ctx context.Context, tx store.Tx, acl ACL) error {
 	if cur != nil {
 		return ErrExists
 	}
-	acl.Owner = Addr(acl.Owner)
+	acl.Owner = UserID(acl.Owner)
 	v, _ := json.Marshal(acl)
 	return r.put(tx, r.aclKey(), v)
 }

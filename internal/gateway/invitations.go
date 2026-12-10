@@ -354,23 +354,46 @@ func expiresIn(unix int64) string {
 	return fmt.Sprintf("expires in %d days", int(d.Hours()/24))
 }
 
-// removeFirst, when the member form removes someone from an organization
-// with a 0G account, removes them from the account first: their keys there
-// are revoked, and they cannot rejoin without a new invitation.
-func (s *Server) removeFirst(r *http.Request, name, user, role string) error {
-	if s.Accounts == nil || role != "none" {
+// atZGFirst applies the member form at the organization's 0G account
+// before 0github records it: removing someone removes them from the
+// account (their keys there are revoked, and they cannot rejoin without a
+// new invitation); a new role is set there too. With a 0G account service,
+// people join by invitation only, so the form changes existing members.
+func (s *Server) atZGFirst(r *http.Request, name, user, role string) error {
+	if s.Accounts == nil {
 		return nil
 	}
+	ctx := r.Context()
 	z, _ := s.zgSessionOf(r)
 	if z == nil {
-		return errors.New("sign in with your 0G account to remove members")
+		return errors.New("sign in with your 0G account to manage members")
 	}
-	rec, err := s.registry().Lookup(r.Context(), name)
+	rec, err := s.registry().Lookup(ctx, name)
 	if err != nil {
 		return err
 	}
-	if err := s.removeFromAccount(r.Context(), z, rec, user); err != nil {
-		return errors.New("0G did not remove them: " + inviteRefused(err))
+	if rec.Kind != org.KindOrg || repo.Addr(user) != "" {
+		return nil
+	}
+	if role == "none" {
+		if err := s.removeFromAccount(ctx, z, rec, user); err != nil {
+			return errors.New("0G did not remove them: " + inviteRefused(err))
+		}
+		return nil
+	}
+	cur, err := s.orgRole(ctx, rec, user)
+	if err != nil {
+		return err
+	}
+	if cur == "" {
+		return errors.New("they are not a member: invite them instead")
+	}
+	if cur == org.Role(role) {
+		return nil
+	}
+	err = s.Accounts.SetRole(ctx, z.Session, rec.Account, user, role)
+	if err != nil && account.Code(err) != "no_such_member" { // one recorded before invitations
+		return errors.New("0G did not change their role: " + inviteRefused(err))
 	}
 	return nil
 }

@@ -68,7 +68,10 @@
       {{range $o.Members}}
       <li><span class="avatar sm" style="--h:{{hue ($p.Who .User)}}">{{initial ($p.Who .User)}}</span>
         <span class="who-n" title="{{.User}}">{{$p.Who .User}}{{if eq .User $p.User}} <span class="muted small">(you)</span>{{end}}</span>
-        <span class="badge">{{.Role}}</span>
+        {{if and (eq $o.Role "owner") (ne .User $p.User) (not $o.Org.Pending) (eq $o.Org.Kind "org")}}
+        <form class="inline" method="post" action="/{{$o.Org.Name}}/-/members"><input type="hidden" name="csrf" value="{{$p.CSRF}}"><input type="hidden" name="address" value="{{.User}}">
+          <select name="role" data-autosubmit aria-label="Role of {{$p.Who .User}}">{{$r := .Role}}{{range $x := (list "member" "admin" "owner")}}<option value="{{$x}}"{{if eq (print $r) $x}} selected{{end}}>{{$x}}</option>{{end}}</select></form>
+        {{else}}<span class="badge">{{.Role}}</span>{{end}}
         {{if and (not $o.Org.Pending) (or (eq $o.Role "owner") (and (eq $o.Role "admin") (eq .Role "member")))}}{{if ne .User $p.User}}
         <form class="inline" method="post" action="/{{$o.Org.Name}}/-/members"><input type="hidden" name="csrf" value="{{$p.CSRF}}"><input type="hidden" name="address" value="{{.User}}"><input type="hidden" name="role" value="none"><button class="btn ghost danger" title="Remove">✕</button></form>
         {{end}}{{end}}</li>

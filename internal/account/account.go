@@ -454,3 +454,25 @@ func (c *Client) SetRole(ctx context.Context, session, accountID, userID, role s
 func (c *Client) RemoveMember(ctx context.Context, session, accountID, userID string) error {
 	return c.call(ctx, session, http.MethodDelete, "/v1/accounts/"+url.PathEscape(accountID)+"/members/"+url.PathEscape(userID), nil, "", nil)
 }
+
+// Service is a service principal of an account: an identity for a machine,
+// which keys can act as.
+type Service struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+// CreateService makes a service principal in an org account.
+func (c *Client) CreateService(ctx context.Context, session, accountID, name, idem string) (*Service, error) {
+	var sv Service
+	return &sv, c.call(ctx, session, http.MethodPost, "/v1/accounts/"+url.PathEscape(accountID)+"/services", map[string]string{"name": name}, idem, &sv)
+}
+
+// Services lists an account's service principals.
+func (c *Client) Services(ctx context.Context, session, accountID string) ([]Service, error) {
+	var out struct {
+		Services []Service `json:"services"`
+	}
+	return out.Services, c.call(ctx, session, http.MethodGet, "/v1/accounts/"+url.PathEscape(accountID)+"/services", nil, "", &out)
+}

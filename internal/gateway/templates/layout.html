@@ -381,6 +381,7 @@ document.addEventListener("keydown", function (e) {
 });
 document.addEventListener("change", function (e) {
   if (e.target.matches("select[data-nav]")) location.href = e.target.value;
+  if (e.target.matches("select[data-autosubmit]")) e.target.form.submit();
 });
 </script>
 </body>

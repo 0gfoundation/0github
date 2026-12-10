@@ -1,35 +1,34 @@
 {{define "content"}}
 {{$p := .}}{{$d := .Data}}
-<h2 class="page">Log in git-0g</h2>
-<div class="box" style="max-width:640px">
+<div class="auth">
+<div class="box">
+  <div class="mark">{{template "logo"}}</div>
 {{if $d.Found}}
-  <form method="post" action="/-/login" style="padding:16px">
+  <h1>Approve this computer?</h1>
+  <p class="sub">{{if $d.Host}}<b>{{$d.Host}}</b>{{else}}A computer{{end}} wants to push as you.</p>
+  <div class="center" style="margin:-6px 0 18px"><span class="muted small">Check your terminal shows</span><div class="mono" style="font-size:26px;font-weight:700;letter-spacing:3px;margin-top:4px">{{$d.Code}}</div></div>
+  <form method="post" action="/-/login">
     <input type="hidden" name="csrf" value="{{$p.CSRF}}">
     <input type="hidden" name="code" value="{{$d.Code}}">
-    <p>A computer{{if $d.Host}} named <b>{{$d.Host}}</b>{{end}} asks for a push key.</p>
-    <p>Check that your terminal shows the code <b class="mono">{{$d.Code}}</b>. If you did not just run <span class="mono">git-0g login</span>, deny it.</p>
-    <p class="muted small">Its key: <span class="mono">{{$d.Address}}</span>. The key stays on that computer.</p>
     {{if $d.Namespaces}}
-    <div class="field">
-      <label for="ns">Push to</label>
-      <select id="ns" name="ns">{{range $d.Namespaces}}<option value="{{.Name}}"{{if eq .Name $d.Selected}} selected{{end}}>{{.Name}}{{if eq .Kind "personal"}} (you){{end}}</option>{{end}}</select>
-      <span class="muted small">The key goes in this namespace's 0G account. Every push with it is paid by that account.</span>
-    </div>
-    <button class="btn primary" name="action" value="approve">Approve</button>
+    <label class="small" for="ns" style="font-weight:600">Push to</label>
+    <select id="ns" name="ns" style="padding:8px 10px">{{range $d.Namespaces}}<option value="{{.Name}}"{{if eq .Name $d.Selected}} selected{{end}}>{{.Name}}{{if eq .Kind "personal"}} (you){{end}}</option>{{end}}</select>
+    <button class="btn primary" name="action" value="approve">{{template "i-check"}}Approve</button>
     {{else}}
-    <p class="muted">You have no namespace to push to yet: <a href="/-/welcome">choose a username</a> first.</p>
+    <p class="muted center">You have nowhere to push yet: <a href="/-/welcome">choose a username</a> first.</p>
     {{end}}
     <button class="btn" name="action" value="deny">Deny</button>
   </form>
+  <p class="muted small center" style="margin:14px 0 0">Didn't just run <span class="mono">git-0g login</span>? Deny it.</p>
 {{else}}
-  <form method="get" action="/-/login" style="padding:16px">
-    {{if $d.Missing}}<p>No login is waiting for <b class="mono">{{$d.Code}}</b>. It may have expired after 10 minutes: run <span class="mono">git-0g login</span> again.</p>{{end}}
-    <div class="field">
-      <label for="code">The code <span class="mono">git-0g login</span> shows</label>
-      <input type="text" id="code" name="code" required autofocus autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX" class="mono">
-    </div>
+  <h1>Connect a computer</h1>
+  {{if $d.Missing}}<p class="sub">No login is waiting for <b class="mono">{{$d.Code}}</b>. Codes expire after 10 minutes: run <span class="mono">git-0g login</span> again.</p>
+  {{else}}<p class="sub">Enter the code <span class="mono">git-0g login</span> shows.</p>{{end}}
+  <form method="get" action="/-/login">
+    <input type="text" id="code" name="code" required autofocus autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX" class="mono" aria-label="Code" style="text-align:center;font-size:18px;letter-spacing:3px">
     <button class="btn primary">Continue</button>
   </form>
 {{end}}
+</div>
 </div>
 {{end}}

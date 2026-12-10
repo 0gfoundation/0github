@@ -1,33 +1,38 @@
 {{define "content"}}
 {{$d := .Data}}
-<h2 class="page">Sign in</h2>
-{{if .Email}}
+<div class="auth">
 <div class="box">
-  <div class="boxhead"><span class="grow"><b>With your 0G account</b></span><span class="muted small">a new email makes a new 0G account; no wallet needed</span></div>
+  <div class="mark">{{template "logo"}}</div>
+  {{if .Email}}
   {{if $d.Email}}
-  <form class="formrow" method="post" action="/-/auth/email/verify">
+  <h1>Check your email</h1>
+  <p class="sub">We sent a code to <b>{{$d.Email}}</b>.</p>
+  <form method="post" action="/-/auth/email/verify">
     <input type="hidden" name="email" value="{{$d.Email}}">
     <input type="hidden" name="return" value="{{$d.Return}}">
-    <input type="text" name="code" placeholder="the code mailed to {{$d.Email}}" required autocomplete="one-time-code" inputmode="numeric" spellcheck="false" aria-label="Code" autofocus>
+    <input type="text" name="code" placeholder="Enter the code" required autocomplete="one-time-code" inputmode="numeric" spellcheck="false" aria-label="Code" autofocus class="mono" style="text-align:center;font-size:18px;letter-spacing:4px">
     <button class="btn primary">Sign in</button>
   </form>
-  <p class="muted small" style="padding:0 16px 12px">0G's account service mailed a code to <b>{{$d.Email}}</b>. <a href="/-/signin{{if $d.Return}}?return={{$d.Return}}{{end}}">Use another email</a></p>
+  <p class="center small" style="margin:16px 0 0"><a href="/-/signin{{if $d.Return}}?return={{$d.Return}}{{end}}">Use a different email</a></p>
   {{else}}
-  <form class="formrow" method="post" action="/-/auth/email/start">
+  <h1>Welcome to 0github</h1>
+  <p class="sub">Sign in or create an account. No password needed.</p>
+  <form method="post" action="/-/auth/email/start">
     <input type="hidden" name="return" value="{{$d.Return}}">
     <input type="email" name="email" placeholder="you@example.com" required autocomplete="email" aria-label="Email" autofocus>
-    <button class="btn primary">Email me a code</button>
+    <button class="btn primary">{{template "i-mail"}}Continue with email</button>
   </form>
-  <p class="muted small" style="padding:0 16px 12px">Your 0G account pays for what your organizations store, and is where you fund it. 0github keeps your 0G sign-in in an encrypted cookie and uses it only for your own requests.</p>
+  <div class="or">or</div>
+  <button class="btn" data-wallet style="width:100%">{{template "i-wallet"}}Continue with a wallet</button>
+  <p class="signin-err center" role="status"></p>
+  <p class="muted small center" style="margin:6px 0 0">Already hold funds in 0G Pay on a wallet? Use that wallet the first time.</p>
+  {{end}}
+  {{else}}
+  <h1>Sign in</h1>
+  <p class="sub">Sign in with your wallet.</p>
+  <button class="btn primary" data-wallet style="width:100%">{{template "i-wallet"}}Sign in with wallet</button>
+  <p class="signin-err center" role="status"></p>
   {{end}}
 </div>
-{{end}}
-<div class="box">
-  <div class="boxhead"><span class="grow"><b>With a wallet</b></span></div>
-  <div class="formrow">
-    <button class="btn{{if not .Email}} primary{{end}}" id="signin">Sign in with wallet</button>
-    <span class="signin-err" id="signin-err" role="status"></span>
-  </div>
-  <p class="muted small" style="padding:0 16px 12px">{{if .Email}}Your wallet signs in to its 0G account, the same one it reaches anywhere in 0G. If you already hold money in 0G Pay on a wallet, sign in with that wallet first, so your 0G account is linked to it. No wallet? Email is all you need.{{else}}Your wallet address is who you are on this gateway.{{end}}</p>
 </div>
 {{end}}

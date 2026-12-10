@@ -1,46 +1,53 @@
 {{define "content"}}
 {{$p := .}}{{$d := .Data}}
-<div class="toolbar"><h2 class="page" style="margin:0;flex:1">Your 0G accounts</h2><a class="btn primary" href="/-/orgs/new">New organization</a></div>
-<p class="muted small">Signed in to 0G{{if $d.Email}} as <b>{{$d.Email}}</b>{{end}}{{range $d.Wallets}} · wallet <span class="mono" title="{{.}}">{{shortAddr .}}</span>{{end}}{{if $d.Username}} · username <a href="/{{$d.Username}}"><b>{{$d.Username}}</b></a>{{end}}.
-{{if not $d.Email}}Add an email to your 0G account so notices reach you and you can get back in if you lose the wallet.{{end}}</p>
+<div class="pagehead"><div><h1>Billing</h1>
+  <p class="muted">Signed in{{if $d.Email}} as <b>{{$d.Email}}</b>{{end}}{{range $d.Wallets}} · wallet <span class="mono" title="{{.}}">{{shortAddr .}}</span>{{end}}{{if $d.Username}} · <a href="/{{$d.Username}}">{{$d.Username}}</a>{{end}}</p></div>
+  <a class="btn" href="/-/orgs/new">{{template "i-org"}}New organization</a></div>
+{{if not $d.Email}}<div class="flash err">Add an email to your 0G account so you get notices and can get back in if you lose your wallet.</div>{{end}}
 
 {{with $d.Topup}}
-<div class="box"><div class="formrow">
-  {{if .Err}}<span class="muted">Your top-up of {{usd .Micros}}: {{.Err}}</span>
-  {{else if .Paid}}<span>Your top-up of <b>{{usd .Micros}}</b> was paid. It shows in the balance within a minute.</span>
-  {{else}}<span>Your top-up of <b>{{usd .Micros}}</b> is not paid yet. <a href="/-/account">Check again</a></span>{{end}}
-</div></div>
+<div class="flash {{if .Paid}}ok{{else if .Err}}err{{else}}ok{{end}}">
+  {{if .Err}}Your top-up of {{usd .Micros}}: {{.Err}}
+  {{else if .Paid}}{{template "i-check"}} Your top-up of <b>{{usd .Micros}}</b> is paid. It shows in the balance within a minute.
+  {{else}}Your top-up of <b>{{usd .Micros}}</b> isn't paid yet. <a href="/-/account">Check again</a>{{end}}
+</div>
 {{end}}
 
+<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(340px,1fr))">
 {{range $d.Accounts}}
 <div class="box">
-  <div class="boxhead"><span class="grow"><b>{{.Name}}</b> <span class="badge">{{.Kind}}</span> {{if ne .Status "active"}}<span class="badge warn">{{.Status}}</span>{{end}}</span>
-    <span class="badge">you: {{.Role}}</span></div>
-  <table class="list">
-    <tr><td class="muted small">0G account</td><td class="mono small">{{.ID}}</td></tr>
-    <tr><td class="muted small">0github</td><td>{{if .Org}}<a href="/{{.Org}}"><b>{{.Org}}</b></a>: this account pays for its repositories{{if .Pending}} <span class="badge warn">storage not set up</span>{{end}}
-      {{else if eq .Kind "personal"}}<a href="/-/welcome">Choose a username</a> <span class="muted small">to keep repositories of your own, paid by this account</span>
-      {{else}}<span class="muted">not used by 0github</span>{{end}}</td></tr>
+  <div class="boxhead">
+    <span class="avatar md" style="--h:{{hue (or .Org .Name)}}">{{initial (or .Org .Name)}}</span>
+    <span class="grow"><b>{{if .Org}}{{.Org}}{{else}}{{.Name}}{{end}}</b><br><span class="muted small">{{if eq .Kind "personal"}}Personal account{{else}}Organization account{{end}} · you're {{.Role}}</span></span>
+    {{if ne .Status "active"}}<span class="badge warn">{{.Status}}</span>{{end}}
+  </div>
+  <div class="pad">
     {{if .SeesMoney}}
-    <tr><td class="muted small">Balance</td><td>
       {{with .Balance}}
-        {{if .Pending}}<span class="muted">being read from 0G Pay: reload in a moment</span>
-        {{else}}<b>{{usd .LiveMicros}}</b>{{if .DebtMicros}} <span class="badge warn">owes {{usd .DebtMicros}}</span>{{end}}
-          {{if .RecurringMicros}}<span class="muted small"> · {{usd .RecurringMicros}} a day for what it stores{{if .RunwaySecs}}, lasting {{runway .RunwaySecs}}{{end}}</span>{{end}}{{end}}
-      {{else}}<span class="muted">{{.BalErr}}</span>{{end}}</td></tr>
-    {{end}}
-  </table>
+        {{if .Pending}}<span class="muted">Updating… reload in a moment.</span>
+        {{else}}<div class="money">{{usd .LiveMicros}}</div>
+          {{if .DebtMicros}}<span class="badge warn">owes {{usd .DebtMicros}}</span>{{end}}
+          {{if .RecurringMicros}}<div class="muted small">{{usd .RecurringMicros}} a day{{if .RunwaySecs}} · lasts about {{runway .RunwaySecs}}{{end}}</div>{{end}}{{end}}
+      {{else}}<span class="muted">{{.BalErr}}</span>{{end}}
+    {{else}}<span class="muted">Only owners and billing managers see the balance.</span>{{end}}
+    <div class="small" style="margin-top:10px">
+      {{if .Org}}Pays for <a href="/{{.Org}}">{{.Org}}</a>'s repositories{{if .Pending}} <span class="badge warn">not set up</span>{{end}}
+      {{else if eq .Kind "personal"}}<a href="/-/welcome">Choose a username</a> to create repositories
+      {{else}}<span class="muted">Not used by any repositories here</span>{{end}}
+    </div>
+  </div>
   {{if and .SeesMoney (eq .Status "active")}}
   <form class="formrow" method="post" action="/-/account/topup" target="_blank" data-topup>
     <input type="hidden" name="csrf" value="{{$p.CSRF}}">
     <input type="hidden" name="account" value="{{.ID}}">
     <input type="hidden" name="idem" value="{{.TopupKey}}">
-    <input type="text" name="amount" value="20" required inputmode="decimal" aria-label="Amount in US dollars" class="amount">
-    <span class="muted small">USD</span>
-    <button class="btn primary">Top up by card</button>
+    <span class="muted">$</span><input type="text" name="amount" value="20" required inputmode="decimal" aria-label="Amount in US dollars" class="amount">
+    <button class="btn primary">{{template "i-card"}}Top up by card</button>
   </form>
-  <p class="muted small" style="padding:0 16px 12px">Paid through 0G Pay, on Stripe's page, in a new tab; 0github never sees your card. $0.50 to $10,000. Come back to this tab when you are done.</p>
   {{end}}
+  <p class="note muted small mono" title="0G account id">{{.ID}}</p>
 </div>
 {{end}}
+</div>
+<p class="muted small" style="margin-top:18px">Payments go through 0G Pay on Stripe's page, in a new tab; 0github never sees your card. $0.50 to $10,000.</p>
 {{end}}

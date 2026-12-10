@@ -1,10 +1,14 @@
 {{define "content"}}
 {{$d := .Data}}
-<h2 class="page">Top up {{usd $d.Micros}}</h2>
-<div class="box"><div class="formrow">
-  <a class="btn primary" id="topup-go" href="{{$d.URL}}" rel="noreferrer">Continue to payment</a>
-  <span class="muted small">on Stripe, for 0G Pay. When you are done, close this tab and go back to the 0github tab: it shows the payment and, within a minute, the balance. (<a href="{{$d.Return}}">Back to 0github</a>)</span>
-</div></div>
+<div class="auth">
+<div class="box center">
+  <div class="mark">{{template "logo"}}</div>
+  <h1>Top up {{usd $d.Micros}}</h1>
+  <p class="sub">Taking you to Stripe to pay…</p>
+  <a class="btn primary" id="topup-go" href="{{$d.URL}}" rel="noreferrer" style="width:100%">Continue to payment</a>
+  <p class="muted small" style="margin:14px 0 0">When you're done, close this tab and go back to 0github. (<a href="{{$d.Return}}">Back to 0github</a>)</p>
+</div>
+</div>
 <script>
 // Opened in a new tab by the top-up form: cut the tie to the 0github tab
 // before leaving for the checkout, so no other site can reach it.

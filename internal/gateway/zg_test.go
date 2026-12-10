@@ -20,7 +20,7 @@ func zgSignIn(t *testing.T, b *browser, f *accounttest.Fake, email string) strin
 	if code != http.StatusSeeOther || !strings.HasPrefix(h.Get("Location"), "/-/signin?email=") {
 		t.Fatalf("start: %d %s", code, h.Get("Location"))
 	}
-	if _, body := b.get(h.Get("Location")); !strings.Contains(body, "the code mailed to "+email) {
+	if _, body := b.get(h.Get("Location")); !strings.Contains(body, "We sent a code to <b>"+email) {
 		t.Fatalf("no code form:\n%s", body)
 	}
 	code, _, h = b.form("/-/auth/email/verify", url.Values{"email": {email}, "code": {f.Code(email)}})
@@ -68,7 +68,7 @@ func TestZGSignInBalanceAndTopup(t *testing.T) {
 	if next := zgSignIn(t, b, f, "alice@example.com"); next != "/-/welcome?return=" {
 		t.Fatalf("a new user is sent to %s", next)
 	}
-	if _, body := b.get("/"); !strings.Contains(body, `href="/-/account"`) || !strings.Contains(body, "Account &amp; billing") ||
+	if _, body := b.get("/"); !strings.Contains(body, `href="/-/account"`) || !strings.Contains(body, "Billing</a>") ||
 		!strings.Contains(body, `href="/-/welcome"`) {
 		t.Fatalf("no way to the account page, or to a username, from the header:\n%s", body)
 	}
@@ -129,11 +129,11 @@ func TestZGSignInBalanceAndTopup(t *testing.T) {
 		}
 		tid = id
 	}
-	if _, body := b.get("/-/account"); !strings.Contains(body, "not paid yet") {
+	if _, body := b.get("/-/account"); !strings.Contains(body, "isn't paid yet") {
 		t.Fatalf("no unpaid top-up shown:\n%s", body)
 	}
 	f.Pay(tid)
-	if _, body := b.get("/-/account"); !strings.Contains(body, "was paid") || !strings.Contains(body, "$37.34") {
+	if _, body := b.get("/-/account"); !strings.Contains(body, "is paid") || !strings.Contains(body, "$37.34") {
 		t.Fatalf("no paid top-up shown:\n%s", body)
 	}
 

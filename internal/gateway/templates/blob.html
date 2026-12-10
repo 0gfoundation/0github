@@ -1,7 +1,7 @@
 {{define "content"}}
 {{$r := .Repo}}{{$d := .Data}}
 <div class="toolbar">
-  <span class="badge">⎇ {{$r.Ref}}</span>
+  <span class="badge">{{template "i-branch"}}{{$r.Ref}}</span>
   <span class="crumbs"><a href="/{{$r.Name}}/-/tree/{{$r.Ref}}"><b>{{$r.Short}}</b></a>{{range crumbs $d.Path}} / <a href="/{{$r.Name}}/-/{{if eq .Path $d.Path}}blob{{else}}tree{{end}}/{{$r.Ref}}/{{.Path}}">{{.Name}}</a>{{end}}</span>
 </div>
 <div class="box">

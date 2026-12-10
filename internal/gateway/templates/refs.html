@@ -1,20 +1,19 @@
 {{define "content"}}
 {{$r := .Repo}}
 <h2 class="page">Branches and tags</h2>
-<p class="muted small">Each ref's value was set by a statement its pusher signed with their key; the signature is checked here, against the ref's current value.</p>
 <div class="box">
   <table class="list">
     {{range .Data}}
     <tr>
-      <td><span class="badge">{{.Kind}}</span>
+      <td><span class="badge">{{if eq .Kind "tag"}}{{template "i-tag"}}{{else}}{{template "i-branch"}}{{end}}{{.Kind}}</span>
         <a href="/{{$r.Name}}/-/tree/{{.Name}}"><b>{{.Name}}</b></a>
         {{if .Default}}<span class="badge">default</span>{{end}}
         {{if .Protected}}<span class="badge warn">protected</span>{{end}}
         {{with .Commit}}<div class="small muted"><a class="sha" href="/{{$r.Name}}/-/commit/{{.OID}}">{{short .OID}}</a> {{.Subject}} · {{ago .Time}}</div>{{end}}</td>
       <td class="right small">
         {{if .HasStatement}}
-          {{if .Verified}}<span class="badge ok" title="signature verified">✓ signed</span>{{else}}<span class="badge bad" title="signature does not verify">✗ bad signature</span>{{end}}
-          <div class="muted">by <span class="mono" title="{{.Signer}}">{{shortAddr .Signer}}</span> {{ago .Signed}}</div>
+          {{if .Verified}}<span class="badge ok" title="Pushed with a signature that checks out">{{template "i-check"}}verified</span>{{else}}<span class="badge bad" title="The signature does not check out">unverified</span>{{end}}
+          <div class="muted" style="margin-top:4px">pushed {{ago .Signed}}</div>
         {{else}}<span class="badge">unsigned</span>{{end}}
       </td>
     </tr>

@@ -397,7 +397,7 @@ func (s *Server) uiLoginPost(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, back, http.StatusSeeOther)
 		return
 	}
-	flash(w, "ok", fmt.Sprintf("Approved: git-0g on %s finishes by itself, and can then push to %s.", or(l.host, "that computer"), ns))
+	flash(w, "ok", fmt.Sprintf("Approved: %s can now push to %s.", or(l.host, "that computer"), ns))
 	http.Redirect(w, r, "/-/keys", http.StatusSeeOther)
 }
 

@@ -1,10 +1,13 @@
 {{define "content"}}
 <div class="box"><div class="empty">
-  <h2 class="page">This repository is empty</h2>
-  <p class="muted">Push to it with git; the remote helper and a gateway are all you need.</p>
-<pre>git config --global zerog.gateway &lt;this gateway's URL&gt;
-git config --global zerog.keyFile ~/user.key
+  <div class="ico">{{template "i-term"}}</div>
+  <h2>Push your first commit</h2>
+  <p class="muted">This repository is empty. From your project's folder:</p>
+<pre class="steps"><span class="p"># once per computer</span>
+git-0g login -gateway {{.Data}}
+<span class="p"># then</span>
 git remote add origin 0g://{{.Repo.Name}}
 git push -u origin main</pre>
+  <p class="muted small">Needs <code>git-0g</code> and <code>git-remote-0g</code> installed.</p>
 </div></div>
 {{end}}

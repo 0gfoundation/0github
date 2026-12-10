@@ -89,7 +89,7 @@ func TestNamespaces(t *testing.T) {
 	if code, loc := choose(t, carol, "carol"); code != http.StatusSeeOther || loc != "/carol" {
 		t.Fatalf("choose: %d %s", code, loc)
 	}
-	if fl := flashOf(t, carol, "/carol"); !strings.Contains(fl, "set up") || strings.Contains(fl, "not set up") {
+	if fl := flashOf(t, carol, "/carol"); !strings.Contains(fl, "All set") || strings.Contains(fl, "not set up") {
 		t.Fatalf("flash: %s", fl)
 	}
 	rec, err := reg.Lookup(ctx, "carol")
@@ -131,7 +131,7 @@ func TestNamespaces(t *testing.T) {
 
 	// A new organization makes a 0G org account carol owns, and its
 	// namespace, set up.
-	if _, body := carol.get("/-/orgs/new"); !strings.Contains(body, "0G org account") {
+	if _, body := carol.get("/-/orgs/new"); !strings.Contains(body, "its own balance") {
 		t.Fatalf("new org form:\n%s", body)
 	}
 	newOrg := func(b *browser, name string) string {
@@ -193,7 +193,7 @@ func TestNamespaces(t *testing.T) {
 		t.Fatalf("new org: %s", loc)
 	}
 	_, body := carol.get("/beta")
-	if !strings.Contains(body, "not set up yet") || !strings.Contains(body, `action="/beta/-/setup"`) {
+	if !strings.Contains(body, "Finish setting up") || !strings.Contains(body, `action="/beta/-/setup"`) {
 		t.Fatalf("beta's page:\n%s", body)
 	}
 	if beta, _ := reg.Lookup(ctx, "beta"); !beta.Pending() {

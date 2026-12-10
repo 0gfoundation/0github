@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/yuin/goldmark"
@@ -66,6 +67,8 @@ func init() {
 		"date":      func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") },
 		"unix":      func(n int64) time.Time { return time.Unix(n, 0) },
 		"usd":       usd,
+		"hue":       hue,
+		"initial":   initial,
 		"runway":    runway,
 		"base":      path.Base,
 		"parent": func(p string) string {
@@ -542,7 +545,8 @@ func (s *Server) uiRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if b.rv.Empty || b.rv.Head == "" {
-		s.render(w, r, http.StatusOK, "empty.html", page{Title: b.rp.Name, Repo: b.rv, Tab: "code"})
+		scheme, host := s.origin(r)
+		s.render(w, r, http.StatusOK, "empty.html", page{Title: b.rp.Name, Repo: b.rv, Tab: "code", Data: scheme + "://" + host})
 		return
 	}
 	s.tree(w, r, b, b.rv.Head, b.st.Refs["refs/heads/"+b.rv.Head].OID, "")
@@ -923,7 +927,7 @@ func (s *Server) uiNewRepo(w http.ResponseWriter, r *http.Request) {
 		if rec, err := s.registry().Lookup(r.Context(), orgName); err == nil && rec.Pending() && rec.Owner == user {
 			if err := s.setUpStorage(r.Context(), z, orgName); err != nil {
 				s.logf("set up %s: %v", orgName, err)
-				flash(w, "err", orgName+"'s storage on 0G is not set up yet: "+setUpRefused(err))
+				flash(w, "err", orgName+"'s storage is not set up yet: "+setUpRefused(err))
 				http.Redirect(w, r, "/-/new", http.StatusSeeOther)
 				return
 			}
@@ -1086,4 +1090,23 @@ func crumbs(p string) []crumb {
 		out = append(out, crumb{Name: s, Path: strings.Join(segs[:i+1], "/")})
 	}
 	return out
+}
+
+// hue is a stable color for a name's avatar, 0 to 359.
+func hue(name string) int {
+	h := uint32(2166136261)
+	for i := 0; i < len(name); i++ {
+		h = (h ^ uint32(name[i])) * 16777619
+	}
+	return int(h % 360)
+}
+
+// initial is a name's first letter or digit, for its avatar.
+func initial(name string) string {
+	for _, r := range name {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return strings.ToUpper(string(r))
+		}
+	}
+	return "?"
 }

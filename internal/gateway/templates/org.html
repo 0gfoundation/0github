@@ -1,73 +1,90 @@
 {{define "content"}}
 {{$p := .}}{{$o := .Data}}
-<h2 class="page">{{$o.Org.Name}} {{if eq $o.Org.Kind "personal"}}<span class="badge">personal</span>{{end}} {{if $o.Role}}<span class="badge">you: {{$o.Role}}</span>{{end}}</h2>
-{{if $o.Org.Pending}}
-<p class="muted small">0G account <span class="mono">{{$o.Org.Account}}</span> will own and pay for these repositories.</p>
-<div class="box">
-  <div class="boxhead"><span class="grow"><b>Storage not set up yet</b></span><span class="badge warn">reserved</span></div>
-  <div class="formrow">
-    <span class="grow muted small">{{if eq $o.Role "owner"}}0github creates this namespace's KV stream on 0G, owned by its 0G account, with a one-time key it revokes right after. A new account may need a top-up first.{{else}}Its owner sets up its storage on 0G.{{end}}</span>
-    {{if and (eq $o.Role "owner") $p.ZG}}<form class="inline" method="post" action="/{{$o.Org.Name}}/-/setup"><input type="hidden" name="csrf" value="{{$p.CSRF}}"><button class="btn primary">Set up storage</button></form>{{end}}
+<div class="profile">
+  <span class="avatar lg" style="--h:{{hue $o.Org.Name}}">{{initial $o.Org.Name}}</span>
+  <div>
+    <h1>{{$o.Org.Name}}</h1>
+    <div class="sub">
+      {{if eq $o.Org.Kind "personal"}}<span class="badge">{{template "i-user"}}Personal</span>{{else}}<span class="badge">{{template "i-org"}}Organization</span>{{end}}
+      {{if $o.Role}}<span class="badge accent">You're {{if eq $o.Role "owner"}}the owner{{else}}{{if eq $o.Role "admin"}}an admin{{else}}a member{{end}}{{end}}</span>{{end}}
+      <span class="muted small">{{len $o.Repos}} repositor{{if eq (len $o.Repos) 1}}y{{else}}ies{{end}}</span>
+    </div>
   </div>
+  {{if $o.Role}}<div class="actions"><a class="btn primary" href="/-/new?ns={{$o.Org.Name}}">{{template "i-plus"}}New repository</a></div>{{end}}
 </div>
-{{else}}
-<p class="muted small">0G account <span class="mono">{{$o.Org.Account}}</span> owns and pays for every pack and KV record of these repositories · stream <span class="mono">{{$o.Org.Stream}}</span>
-  · {{with $o.Maintenance}}maintenance key <span class="mono" title="{{.Address}}">{{shortAddr .Address}}</span>: the gateway repacks and cleans up{{else}}no maintenance key: admins repack with <code>git-0g repack</code>{{end}}</p>
+
+{{if $o.Org.Pending}}
+<div class="callout">
+  <span class="avatar md" style="--h:265">{{template "i-db"}}</span>
+  <div class="grow">
+    <b>Finish setting up</b>
+    <span class="muted">{{if eq $o.Role "owner"}}One quick step gets storage ready for {{$o.Org.Name}}'s repositories. If it fails, top up the account first.{{else}}Its owner still has to finish setting it up.{{end}}</span>
+  </div>
+  {{if and (eq $o.Role "owner") $p.ZG}}<form class="inline" method="post" action="/{{$o.Org.Name}}/-/setup"><input type="hidden" name="csrf" value="{{$p.CSRF}}"><button class="btn primary">Set up storage</button></form>{{end}}
+</div>
 {{end}}
 
-{{with $o.Billing}}
-<div class="box">
-  <div class="boxhead"><span class="grow"><b>Balance</b> <span class="muted small">of the 0G account, which pays for these repositories</span></span><span class="badge">you: {{.Role}}</span></div>
-  <div class="formrow">
-    {{with .Balance}}{{if .Pending}}<span class="muted">being read from 0G Pay: reload in a moment</span>
-    {{else}}<b>{{usd .LiveMicros}}</b>{{if .DebtMicros}} <span class="badge warn">owes {{usd .DebtMicros}}</span>{{end}}
-      {{if .RecurringMicros}}<span class="muted small">{{usd .RecurringMicros}} a day{{if .RunwaySecs}}, lasting {{runway .RunwaySecs}}{{end}}</span>{{end}}{{end}}
-    {{else}}<span class="muted">{{.Err}}</span>{{end}}
-    <span class="grow"></span>
-    <form class="inline" method="post" action="/-/account/topup" target="_blank" data-topup>
+<div class="cols">
+<div>
+  <div class="box">
+    <div class="boxhead"><h3 class="grow">Repositories</h3></div>
+    <table class="list">
+      {{range $o.Repos}}
+      <tr><td class="icon">{{template "i-repo"}}</td>
+        <td><a href="/{{$o.Org.Name}}/{{.Name}}"><b>{{.Name}}</b></a> {{if eq .Visibility "private"}}<span class="badge warn">{{template "i-lock"}}private</span>{{end}}</td>
+        <td class="right muted small">created {{ago (unix .Created)}}</td></tr>
+      {{else}}
+      <tr><td><div class="empty"><div class="ico">{{template "i-repo"}}</div><h2>No repositories yet</h2>
+        {{if $o.Role}}<p class="muted">Create one and push to it with git.</p><a class="btn primary" href="/-/new?ns={{$o.Org.Name}}">New repository</a>{{else}}<p class="muted">Nothing public here yet.</p>{{end}}</div></td></tr>
+      {{end}}
+    </table>
+  </div>
+</div>
+
+<div class="side">
+  {{with $o.Billing}}
+  <div class="box">
+    <div class="boxhead"><h3 class="grow">Balance</h3><a class="small" href="/-/account">Billing</a></div>
+    <div class="pad">
+      {{with .Balance}}{{if .Pending}}<span class="muted">Updating… reload in a moment.</span>
+      {{else}}<div class="money">{{usd .LiveMicros}}</div>
+        {{if .DebtMicros}}<span class="badge warn">owes {{usd .DebtMicros}}</span>{{end}}
+        {{if .RunwaySecs}}<div class="muted small">Lasts about {{runway .RunwaySecs}} at the current rate</div>{{end}}{{end}}
+      {{else}}<span class="muted">{{.Err}}</span>{{end}}
+    </div>
+    <form class="formrow" method="post" action="/-/account/topup" target="_blank" data-topup>
       <input type="hidden" name="csrf" value="{{$p.CSRF}}"><input type="hidden" name="account" value="{{$o.Org.Account}}">
       <input type="hidden" name="idem" value="{{.TopupKey}}"><input type="hidden" name="return" value="/{{$o.Org.Name}}">
-      <input type="text" name="amount" value="20" required inputmode="decimal" aria-label="Amount in US dollars" class="amount">
+      <span class="muted">$</span><input type="text" name="amount" value="20" required inputmode="decimal" aria-label="Amount in US dollars" class="amount">
       <button class="btn primary">Top up by card</button>
     </form>
   </div>
-</div>
-{{end}}
+  {{end}}
 
-<div class="box">
-  <div class="boxhead"><span class="grow"><b>Repositories</b></span>{{if $o.Role}}<a class="btn" href="/-/new?ns={{$o.Org.Name}}">New repository</a>{{end}}</div>
-  <table class="list">
-    {{range $o.Repos}}
-    <tr><td><a href="/{{$o.Org.Name}}/{{.Name}}"><b>{{.Name}}</b></a> {{if eq .Visibility "private"}}<span class="badge warn">private</span>{{end}}</td>
-      <td class="right muted small">created {{ago (unix .Created)}}</td></tr>
-    {{else}}
-    <tr><td class="muted">No repositories you can see.</td></tr>
-    {{end}}
-  </table>
-</div>
-
-{{if $o.Role}}
-<div class="box">
-  <div class="boxhead"><span class="grow"><b>Members</b></span><span class="muted small">Members read every private repository and write every repository.</span></div>
-  <table class="list">
-    {{range $o.Members}}
-    <tr><td><span title="{{.User}}">{{$p.Who .User}}</span>{{if eq .User $p.User}} <span class="muted small">(you)</span>{{end}}
-        <div class="muted small">{{len .Keys}} push key{{if ne (len .Keys) 1}}s{{end}} linked</div></td>
-      <td class="right"><span class="badge">{{.Role}}</span>
+  {{if $o.Role}}
+  <div class="box">
+    <div class="boxhead"><h3 class="grow">People</h3><span class="muted small">{{len $o.Members}}</span></div>
+    <ul class="people">
+      {{range $o.Members}}
+      <li><span class="avatar sm" style="--h:{{hue ($p.Who .User)}}">{{initial ($p.Who .User)}}</span>
+        <span class="who-n" title="{{.User}}">{{$p.Who .User}}{{if eq .User $p.User}} <span class="muted small">(you)</span>{{end}}</span>
+        <span class="badge">{{.Role}}</span>
         {{if and (not $o.Org.Pending) (or (eq $o.Role "owner") (and (eq $o.Role "admin") (eq .Role "member")))}}{{if ne .User $p.User}}
-        <form class="inline" method="post" action="/{{$o.Org.Name}}/-/members"><input type="hidden" name="csrf" value="{{$p.CSRF}}"><input type="hidden" name="address" value="{{.User}}"><input type="hidden" name="role" value="none"><button class="btn danger">Remove</button></form>
-        {{end}}{{end}}</td></tr>
+        <form class="inline" method="post" action="/{{$o.Org.Name}}/-/members"><input type="hidden" name="csrf" value="{{$p.CSRF}}"><input type="hidden" name="address" value="{{.User}}"><input type="hidden" name="role" value="none"><button class="btn ghost danger" title="Remove">✕</button></form>
+        {{end}}{{end}}</li>
+      {{end}}
+    </ul>
+    {{if and (not $o.Org.Pending) (eq $o.Org.Kind "org") (or (eq $o.Role "owner") (eq $o.Role "admin"))}}
+    <form class="formrow" method="post" action="/{{$o.Org.Name}}/-/members">
+      <input type="hidden" name="csrf" value="{{$p.CSRF}}">
+      <input type="text" name="address" placeholder="{{if $p.Email}}username{{else}}0x… wallet address{{end}}" required autocomplete="off" spellcheck="false" aria-label="Who" style="min-width:120px">
+      <select name="role" aria-label="Role"><option value="member">member</option>{{if eq $o.Role "owner"}}<option value="admin">admin</option><option value="owner">owner</option>{{end}}</select>
+      <button class="btn primary">Add</button>
+    </form>
+    <p class="note muted small">Members can see and push to every repository here.</p>
     {{end}}
-  </table>
-  {{if and (not $o.Org.Pending) (eq $o.Org.Kind "org") (or (eq $o.Role "owner") (eq $o.Role "admin"))}}
-  <form class="formrow" method="post" action="/{{$o.Org.Name}}/-/members">
-    <input type="hidden" name="csrf" value="{{$p.CSRF}}">
-    <input type="text" name="address" placeholder="{{if $p.Email}}username{{else}}0x… wallet address{{end}}" required autocomplete="off" spellcheck="false" aria-label="Who">
-    <select name="role" aria-label="Role"><option value="member">member</option>{{if eq $o.Role "owner"}}<option value="admin">admin</option><option value="owner">owner</option>{{end}}</select>
-    <button class="btn primary">Add</button>
-  </form>
-  <p class="muted small" style="padding:0 16px 12px">{{if $p.Email}}Add people by their 0github username. To push, they also need to be members of the organization's 0G account, so they can register a push key in it.{{else}}Also add them to the organization's 0G account (member role, with deleting files turned off), so they can register a storage key and link it: <code>git-0g org link {{$o.Org.Name}}</code>.{{end}} Removing a member starts a new content key: what is pushed afterwards is sealed from them.</p>
+  </div>
   {{end}}
 </div>
-{{end}}
+</div>
 {{end}}

@@ -4,9 +4,9 @@
 {{else if not .IsAdmin}}<div class="flash err">You are {{.Role}} here: only the owner and admins manage people and protected refs.</div>{{end}}
 
 <div class="box">
-  <div class="boxhead"><span class="grow"><b>People</b></span><span class="muted small">{{if $r.Private}}Members of {{$r.NS}} read it;{{else}}Reads are public;{{end}} the organization's members write it, its owners and admins administer it; these hold roles of their own.</span></div>
+  <div class="boxhead"><h3 class="grow">People</h3><span class="muted small">Everyone in {{$r.NS}} can already push here. Add others below.</span></div>
   <table class="list">
-    <tr><td><span title="{{$acl.Owner}}">{{$p.Who $acl.Owner}}</span></td><td class="right"><span class="badge">owner</span></td></tr>
+    <tr><td><span class="avatar sm" style="--h:{{hue ($p.Who $acl.Owner)}}">{{initial ($p.Who $acl.Owner)}}</span> <span title="{{$acl.Owner}}">{{$p.Who $acl.Owner}}</span></td><td class="right"><span class="badge">owner</span></td></tr>
     {{range $acl.Admins}}
     <tr><td><span title="{{.}}">{{$p.Who .}}</span></td>
       <td class="right"><span class="badge">admin</span>
@@ -33,7 +33,7 @@
 </div>
 
 <div class="box">
-  <div class="boxhead"><span class="grow"><b>Protected refs</b></span><span class="muted small">Writers may fast-forward these; only admins may rewrite or delete them.</span></div>
+  <div class="boxhead"><h3 class="grow">Protected branches</h3><span class="muted small">Only admins can force-push or delete these.</span></div>
   <table class="list">
     {{range $acl.Protected}}
     <tr><td><span class="mono">{{.}}</span></td>
@@ -45,10 +45,10 @@
   {{if .IsAdmin}}
   <form class="formrow" method="post" action="/{{$r.Name}}/-/settings/protect">
     <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="on" value="1">
-    <input type="text" name="ref" placeholder="refs/heads/main, or a prefix like refs/tags/*" required autocomplete="off" spellcheck="false" aria-label="Ref">
+    <input type="text" name="ref" placeholder="refs/heads/main, or refs/tags/*" required autocomplete="off" spellcheck="false" aria-label="Ref">
     <button class="btn primary">Protect</button>
   </form>
   {{end}}
 </div>
-<p class="muted small">Changes are recorded in the repository's permissions in 0G KV and apply to the next push, even one already in flight.</p>
+
 {{end}}

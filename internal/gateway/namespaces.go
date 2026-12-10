@@ -169,7 +169,7 @@ func (s *Server) uiNewOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.logf("new org %s by %s: 0G account %s", name, z.UserID, a.ID)
-	s.flashSetUp(ctx, w, z, name, "Created "+name+", with a 0G account of its own.")
+	s.flashSetUp(ctx, w, z, name, "Created "+name+".")
 	http.Redirect(w, r, "/"+name, http.StatusSeeOther)
 }
 
@@ -192,10 +192,10 @@ func (s *Server) flashSetUp(ctx context.Context, w http.ResponseWriter, z *zgSes
 	}
 	switch {
 	case err == nil:
-		flash(w, "ok", lead+"Its storage on 0G is set up: create a repository.")
+		flash(w, "ok", lead+"All set: you can create repositories now.")
 	default:
 		s.logf("set up %s: %v", name, err)
-		flash(w, "err", lead+"Its storage on 0G is not set up yet: "+setUpRefused(err)+" Then set it up from this page.")
+		flash(w, "err", lead+"Storage is not set up yet: "+setUpRefused(err)+" Then finish setting up on this page.")
 	}
 }
 

@@ -47,7 +47,7 @@ func TestLoginPushRevoke(t *testing.T) {
 	}()
 	code := <-codes
 	_, body := carol.get("/-/login?code=" + strings.ToLower(code))
-	if !strings.Contains(body, "laptop") || !strings.Contains(body, addr) || !strings.Contains(body, `<option value="carol" selected`) {
+	if !strings.Contains(body, "laptop") || !strings.Contains(body, code) || !strings.Contains(body, `<option value="carol" selected`) {
 		t.Fatalf("approval page:\n%s", body)
 	}
 	// Someone else's namespace is refused.

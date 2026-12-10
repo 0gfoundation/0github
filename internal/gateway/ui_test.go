@@ -65,8 +65,8 @@ func seed(t *testing.T) (*rig, string) {
 func TestUIPages(t *testing.T) {
 	r, c2 := seed(t)
 
-	r.page("/", "alice/app", "default <span class=\"mono\">main</span>")
-	r.page("/alice", "alice/app", "owns and pays")
+	r.page("/", `href="/alice/app"`, "</svg>main</span>")
+	r.page("/alice", `href="/alice/app"`)
 
 	home := r.page("/alice/app", "<h1>Hello 0G</h1>", "<strong>bold</strong>", "README.md", ">src<", "logo.bin", "git clone 0g://alice/app")
 	for _, bad := range []string{"<script>alert", "javascript:alert"} {
@@ -97,10 +97,10 @@ func TestUIPages(t *testing.T) {
 		t.Fatalf("raw binary headers: %v", h)
 	}
 
-	r.page("/alice/app/-/commits/feature/x", "first commit", "edit src/feature.go"[5:], "browse files")
+	r.page("/alice/app/-/commits/feature/x", "first commit", "edit src/feature.go"[5:], "Browse files")
 	r.page("/alice/app/-/commits/main/src/main.go", "first commit")
 	r.page("/alice/app/-/commit/"+c2, "src/feature.go", `class="add"`, "&#43;var feature = true")
-	r.page("/alice/app/-/refs", "feature/x", "main", "✓ signed", "default")
+	r.page("/alice/app/-/refs", "feature/x", "main", "</svg>verified</span>", "default")
 }
 
 func TestUINotFound(t *testing.T) {

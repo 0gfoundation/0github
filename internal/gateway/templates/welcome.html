@@ -1,17 +1,17 @@
 {{define "content"}}
 {{$d := .Data}}
-<h2 class="page">Choose a username</h2>
-<div class="box" style="max-width:640px">
-  <form method="post" action="/-/welcome" style="padding:16px">
+<div class="auth">
+<div class="box">
+  <div class="mark">{{template "logo"}}</div>
+  <h1>Choose a username</h1>
+  <p class="sub">Your repositories will live at <span class="mono">/username/repository</span>.</p>
+  <form method="post" action="/-/welcome">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <input type="hidden" name="return" value="{{$d.Return}}">
-    <div class="field">
-      <label for="name">Username</label>
-      <input type="text" id="name" name="name" value="{{$d.Suggest}}" required autofocus autocomplete="username" spellcheck="false" maxlength="63" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*">
-      <span class="muted small">Your repositories live at <span class="mono">/&lt;username&gt;/&lt;repository&gt;</span>. Letters, digits, <span class="mono">.</span> <span class="mono">-</span> <span class="mono">_</span>. It cannot be changed later.</span>
-    </div>
-    <p class="muted small">Your personal 0G account owns and pays for what you store here. 0github sets up its storage on 0G now if it can; a new account may need a top-up first.</p>
+    <input type="text" id="name" name="name" value="{{$d.Suggest}}" required autofocus autocomplete="username" spellcheck="false" maxlength="63" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" aria-label="Username">
+    <span class="muted small">Letters, digits, <span class="mono">.</span> <span class="mono">-</span> <span class="mono">_</span>. You can't change it later.</span>
     <button class="btn primary">Continue</button>
   </form>
+</div>
 </div>
 {{end}}

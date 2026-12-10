@@ -323,6 +323,8 @@ options, the org's choice:
    gateway when it can be paid for.
 10. **Next:** push keys by `git-0g login` (§12.6); members by 0G invitation
     (§12.5); Google and GitHub sign-in.
+11. **Built (§12.7):** the operator's own 0G org account, set up by
+    `0github-gateway operator`.
 
 Decisions taken (2026-12-08): the gateway reads private repositories (§6.5);
 outside collaborators become members (§10.1); repacking supports both a
@@ -378,7 +380,7 @@ each backs (registry `acct/<id>`), and, to owners and billing managers, the
 balance (live, debt, daily cost, runway) and a top-up form. The org page
 shows the same for its account. A top-up opens 0G Pay's Stripe checkout
 and sends the person there; 0github never sees the card. Stripe returns
-them to the account service's configured pages (12.7.1); 0github remembers
+them to the account service's configured pages (12.8.1); 0github remembers
 the checkout and shows on the account page whether it was paid.
 
 ### 12.4 Who a person is: a 0G user, with or without a wallet
@@ -458,7 +460,22 @@ The key never leaves the machine and 0github never holds it. (The
 alternative, a gateway-held key behind a token, would let 0github spend the
 account.)
 
-### 12.7 Questions for the account team
+### 12.7 The operator's account
+
+The site's operator has a 0G **org account of its own** (say
+`0github-operator`), never a person's personal account: it owns the
+registry stream and pays for its writes, so the site's costs are apart from
+anyone's own money, and billing managers can be added without access to
+anyone's personal account. Its two keys, the zg_kv instance's and the
+gateway's, are registered in it under the owner's principal there, which is
+the principal the gateway passes as `-principal` (the writer it is granted
+on each namespace's stream). `0github-gateway operator` makes the account
+and registers both keys with one email sign-in; top it up from the web
+UI's Account & billing, where it is listed with the person's other
+accounts. A service principal (`gateway`) would be better than the owner's
+own: see question 6.
+
+### 12.8 Questions for the account team
 
 1. **Return to 0github after paying.** Stripe returns to the service's
    `[topups] success_url`/`cancel_url`, which a caller cannot set. 0github
@@ -475,3 +492,6 @@ account.)
 5. **Wallet sign-in through a console.** Does `POST /v1/auth/wallet/verify`
    take a message naming 0github's host (what the wallet shows and checks),
    or only the service's own?
+6. **Service principals from an API.** The operator's keys (§12.7) sit
+   under its owner's principal, because no public route makes a service
+   principal or a management key. Is there one (or is that console-only)?

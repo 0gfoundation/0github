@@ -8,7 +8,7 @@ internet ──TLS──> Caddy :443 ──> 0github-gateway 127.0.0.1:8080 ─�
 ```
 
 `zg_kv` must stay on loopback: its API is unauthenticated, and anyone who
-reaches it commits as the operator key. Run one gateway per stream. Its
+reaches it commits with the operator's kv key. Run one gateway per stream. Its
 per-repository locks and mirrors live in one process.
 
 ## Layout
@@ -17,7 +17,8 @@ per-repository locks and mirrors live in one process.
 |---|---|
 | `/opt/0github/` | `zg_kv` (0G Storage v2 release, checksum-verified) and `0github-gateway` |
 | `/etc/0github/kv.toml` | `zg_kv` config, `listen = "127.0.0.1:7600"`, `data_dir = "/var/lib/0github/kv-data"` |
-| `/etc/0github/operator.key` | the funded key that is the stream's writer and pays for packs (mode 600, owned by `0github`) |
+| `/etc/0github/kv.key` | the zg_kv instance's key (`storage_key_file` in `kv.toml`), a key of the operator's 0G account (mode 600, owned by `0github`) |
+| `/etc/0github/gateway.key` | the gateway's key, of the same account: it makes the registry stream, which the account owns (mode 600) |
 | `/etc/0github/session.key` | `openssl rand -hex 32`, mode 600; web sessions survive restarts |
 | `/etc/0github/gateway.env` | see below |
 | `/var/lib/0github/` | `kv-data/` (replica, rebuilt from the layout if lost) and `cache/` (mirrors) |
@@ -26,10 +27,31 @@ per-repository locks and mirrors live in one process.
 
 ```
 GIT_0G_STREAM=<stream id>
-GIT_0G_KEY_FILE=/etc/0github/operator.key
+GIT_0G_KEY_FILE=/etc/0github/gateway.key
 GIT_0G_KV=127.0.0.1:7600
 PUBLIC_URL=https://staging.example.org
+PRINCIPAL=<the principal 0github-gateway operator printed>
 ```
+
+## The operator's account
+
+The site has a 0G org account of its own, not anyone's personal account:
+it owns the registry and pays for registry writes (pushes are paid by each
+namespace's account). One email sign-in makes it and registers both keys
+in it, under your principal there; you become its owner:
+
+```bash
+sudo -u 0github /opt/0github/0github-gateway operator -email you@example.org \
+  -kv-key /etc/0github/kv.key -gateway-key /etc/0github/gateway.key        # mails a code
+sudo -u 0github /opt/0github/0github-gateway operator -email you@example.org \
+  -kv-key /etc/0github/kv.key -gateway-key /etc/0github/gateway.key -code <code>
+```
+
+It prints the account and the principal: pass the principal to the gateway
+as `-principal`. `-org` names the account (default `0github-operator`); a
+second run finds it again and leaves registered keys as they are. Top the
+account up from the web UI's Account & billing, signed in with the same
+email, before the first start: the gateway makes the registry stream then.
 
 ## Steps
 

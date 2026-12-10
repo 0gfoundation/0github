@@ -2,7 +2,10 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -127,5 +130,43 @@ func TestLoginDenied(t *testing.T) {
 	}
 	if len(z.f.Keys()) != 1 { // the one-time set-up key only
 		t.Fatalf("keys: %v", z.f.Keys())
+	}
+}
+
+// A login whose last answer is lost, or is a proxy's error, may have
+// registered the key: Login says the outcome is unknown, so the key is
+// kept. A refusal from the gateway is not unknown.
+func TestLoginOutcomeUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		finish  func(w http.ResponseWriter)
+		unknown bool
+	}{
+		{func(w http.ResponseWriter) { // the connection drops
+			c, _, _ := w.(http.Hijacker).Hijack()
+			c.Close()
+		}, true},
+		{func(w http.ResponseWriter) { http.Error(w, "bad gateway", http.StatusBadGateway) }, true},
+		{func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			w.Write([]byte(`{"error":"the login is not approved"}`))
+		}, false},
+	} {
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /v1/login", func(w http.ResponseWriter, r *http.Request) {
+			json.NewEncoder(w).Encode(LoginStarted{ID: "l1", Code: "AAAA-BBBB", ExpiresIn: 60, Interval: 1})
+		})
+		mux.HandleFunc("GET /v1/login/l1", func(w http.ResponseWriter, r *http.Request) {
+			json.NewEncoder(w).Encode(LoginState{State: "approved", Namespace: "alice", Account: "acct", Principal: "p", Nonce: "n"})
+		})
+		mux.HandleFunc("POST /v1/login/l1", func(w http.ResponseWriter, r *http.Request) { tc.finish(w) })
+		srv := httptest.NewServer(mux)
+		k, _ := crypto.GenerateKey()
+		_, err := Login(context.Background(), srv.URL, k, "host", "", func(LoginStarted) {})
+		srv.Close()
+		var u *LoginUnknown
+		if err == nil || errors.As(err, &u) != tc.unknown || (tc.unknown && u.Namespace != "alice") {
+			t.Fatalf("want unknown %v, got %v", tc.unknown, err)
+		}
 	}
 }

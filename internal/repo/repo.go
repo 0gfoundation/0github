@@ -81,6 +81,10 @@ type PackEntry struct {
 	// pruning, all of their objects that were still reachable). A clone that
 	// holds every pack it covers needs nothing from it.
 	Covers []string `json:"covers,omitempty"`
+	// Pruned says the pack, or a pack it merged, dropped objects no ref
+	// reached: it holds less than the packs it covers, so downloading it
+	// does not stand for having them.
+	Pruned bool `json:"pruned,omitempty"`
 	// Epoch is the org content key's epoch a private repository's pack is
 	// sealed under; Sealed says it is.
 	Sealed bool   `json:"sealed,omitempty"`
@@ -485,8 +489,10 @@ func (r *Repo) Forget(ctx context.Context, ids ...string) error {
 	})
 }
 
-// setHead points HEAD at a pushed branch when it is unset or names a branch
-// that no longer exists: main, else master, else the first pushed branch.
+// setHead keeps HEAD on a live branch: when it is unset or names a branch
+// that no longer exists, it moves to main, else master, else the first
+// pushed branch, else the first branch left; with no branch left it is
+// cleared.
 func (r *Repo) setHead(ctx context.Context, tx store.Tx, updates []RefUpdate) error {
 	cur, found, err := r.get(ctx, tx, r.headKey())
 	if err != nil {
@@ -498,29 +504,83 @@ func (r *Repo) setHead(ctx context.Context, tx store.Tx, updates []RefUpdate) er
 			return err
 		}
 	}
-	var pick string
-	for _, pref := range []string{"refs/heads/main", "refs/heads/master"} {
-		for _, u := range updates {
-			if u.Name == pref && u.New != "" {
-				pick = pref
+	var pushed []string
+	for _, u := range updates {
+		if strings.HasPrefix(u.Name, "refs/heads/") && u.New != "" {
+			pushed = append(pushed, u.Name)
+		}
+	}
+	left, err := r.branchesLeft(ctx, tx, updates)
+	if err != nil {
+		return err
+	}
+	var order []string
+	for _, from := range [][]string{pushed, left} {
+		for _, pref := range []string{"refs/heads/main", "refs/heads/master"} {
+			if slices.Contains(from, pref) {
+				order = append(order, pref)
 			}
 		}
-		if pick != "" {
-			break
+		order = append(order, from...)
+	}
+	for _, b := range order {
+		// Read in the transaction: a branch listed outside it may be gone.
+		if _, alive, err := tx.Get(ctx, r.refKey(b)); err != nil {
+			return err
+		} else if alive {
+			return r.put(tx, r.headKey(), []byte(b))
 		}
 	}
-	if pick == "" {
-		for _, u := range updates {
-			if strings.HasPrefix(u.Name, "refs/heads/") && u.New != "" {
-				pick = u.Name
-				break
+	if found {
+		return tx.Delete(r.headKey())
+	}
+	return nil
+}
+
+// branchesLeft lists the branches the repository has once updates apply,
+// sorted: scanned in tx when it can, else as of the latest commit with
+// updates applied.
+func (r *Repo) branchesLeft(ctx context.Context, tx store.Tx, updates []RefUpdate) ([]string, error) {
+	var kvs []store.KeyValue
+	var err error
+	sc, inTx := tx.(store.TxScanner)
+	if inTx {
+		kvs, err = sc.Scan(ctx, []byte(r.refPrefix()))
+	} else {
+		kvs, err = r.KV.Scan(ctx, []byte(r.refPrefix()))
+	}
+	if err != nil {
+		return nil, err
+	}
+	set := map[string]bool{}
+	for _, kv := range kvs {
+		name := strings.TrimPrefix(string(kv.Key), r.refPrefix())
+		if r.Codec != nil {
+			v, err := r.open(kv.Key, kv.Value)
+			if err != nil {
+				return nil, err
 			}
+			var e RefEntry
+			if err := json.Unmarshal(v, &e); err != nil {
+				return nil, err
+			}
+			name = e.Name
+		}
+		set[name] = true
+	}
+	if !inTx {
+		for _, u := range updates {
+			set[u.Name] = u.New != ""
 		}
 	}
-	if pick == "" {
-		return nil
+	var out []string
+	for n, ok := range set {
+		if ok && strings.HasPrefix(n, "refs/heads/") {
+			out = append(out, n)
+		}
 	}
-	return r.put(tx, r.headKey(), []byte(pick))
+	sort.Strings(out)
+	return out, nil
 }
 
 // Names lists every repository in the stream: those with a HEAD (a branch

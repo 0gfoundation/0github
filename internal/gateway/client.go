@@ -272,9 +272,9 @@ func (c *Client) Repack(ctx context.Context, prune bool) (*RepackResponse, error
 // AdminRepack repacks with the caller's own storage key when the
 // organization gave the gateway none: the gateway builds (and seals) the
 // merged pack, the client stores it in the organization's account and
-// commits it, then deletes the packs that are due and has them forgotten.
-// log receives progress.
-func (c *Client) AdminRepack(ctx context.Context, prune bool, log io.Writer) (*RepackResponse, error) {
+// commits it, then, with sweep, deletes the packs that are due and has them
+// forgotten (without, it deletes nothing). log receives progress.
+func (c *Client) AdminRepack(ctx context.Context, prune, sweep bool, log io.Writer) (*RepackResponse, error) {
 	r, err := c.Repack(ctx, prune)
 	if err != nil {
 		return nil, err
@@ -285,11 +285,13 @@ func (c *Client) AdminRepack(ctx context.Context, prune bool, log io.Writer) (*R
 			return nil, err
 		}
 		due = r.Due
-	} else if due, err = c.Due(ctx); err != nil {
-		return nil, err
+	} else if sweep {
+		if due, err = c.Due(ctx); err != nil {
+			return nil, err
+		}
 	}
 	r.Due = nil
-	if c.Uploads == nil || len(due) == 0 {
+	if !sweep || c.Uploads == nil || len(due) == 0 {
 		return r, nil
 	}
 	var deleted []string
@@ -441,7 +443,6 @@ func (c *Client) Push(ctx context.Context, gen uint64, pack *helper.PackFile, up
 	resp, err := c.pushRequest(ctx, req, stored)
 	if se, ok := err.(*StatusError); ok && (se.Status == http.StatusForbidden || se.Status == http.StatusNotFound) {
 		// A refusal of the whole push is every ref's: git shows it per ref.
-		c.forget(ctx, req.Pack)
 		var res []repo.Result
 		for _, u := range updates {
 			res = append(res, repo.Result{Name: u.Name, Err: se.Msg})
@@ -451,9 +452,6 @@ func (c *Client) Push(ctx context.Context, gen uint64, pack *helper.PackFile, up
 	if err != nil {
 		return nil, nil, err
 	}
-	if resp.Pack == nil {
-		c.forget(ctx, req.Pack)
-	}
 	var res []repo.Result
 	for _, r := range resp.Results {
 		res = append(res, repo.Result{Name: r.Ref, Err: r.Error})
@@ -461,14 +459,11 @@ func (c *Client) Push(ctx context.Context, gen uint64, pack *helper.PackFile, up
 	return res, resp.Pack, nil
 }
 
-// forget deletes an uploaded pack the gateway did not record, so the
-// organization does not pay for it. Best effort: a member whose principal
-// may not delete leaves it to the organization's maintenance.
-func (c *Client) forget(ctx context.Context, id string) {
-	if id != "" && c.Uploads != nil {
-		c.Uploads.Delete(ctx, id)
-	}
-}
+// A pack the gateway did not record is left where it is: the store
+// dedups identical content, so its id may be a pack another push recorded,
+// in this repository or another of the organization. The gateway records
+// it as an orphan, and maintenance deletes it once it is past the grace
+// period and in no repository's live packs.
 
 // pushRequest frames and sends a push, with the stored pack's bytes.
 func (c *Client) pushRequest(ctx context.Context, req PushRequest, stored string) (*PushResponse, error) {

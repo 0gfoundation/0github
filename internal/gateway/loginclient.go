@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -60,10 +61,30 @@ func Login(ctx context.Context, base string, key *ecdsa.PrivateKey, host, hint s
 	}
 	var done LoginDone
 	if err := g.unsigned(ctx, http.MethodPost, "/v1/login/"+st.ID, LoginFinish{Signature: sig}, &done); err != nil {
-		return nil, err
+		// The gateway refused it (a 4xx: nothing was registered), or the
+		// outcome is unknown: the answer was lost, or a proxy or 0G failed
+		// on the way, after which the key may be registered and linked.
+		var se *StatusError
+		if errors.As(err, &se) && se.Status < 500 {
+			return nil, err
+		}
+		return nil, &LoginUnknown{Namespace: ls.Namespace, Err: err}
 	}
 	return &done, nil
 }
+
+// LoginUnknown is a login whose last step may have registered and linked
+// the key, though its answer did not say so: keep the key.
+type LoginUnknown struct {
+	Namespace string
+	Err       error
+}
+
+func (e *LoginUnknown) Error() string {
+	return fmt.Sprintf("the key may or may not be registered (%v)", e.Err)
+}
+
+func (e *LoginUnknown) Unwrap() error { return e.Err }
 
 // unsigned sends v (nil: no body) without a signature.
 func (g *Gateway) unsigned(ctx context.Context, method, path string, v, out any) error {

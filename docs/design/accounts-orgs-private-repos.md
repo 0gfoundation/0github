@@ -305,7 +305,9 @@ options, the org's choice:
    `0git org create|show|add|remove|link`, org pages and member management
    in the web UI.
 4. **Done:** pushes by members' keys with the §5.3 checks; a refused push's
-   upload is deleted again.
+   upload is recorded as an orphan, which maintenance deletes once it is
+   past the grace period and live in no repository (the client deletes
+   nothing: the store dedups content, so the id may be another push's).
 5. **Done:** private repositories: content keys and epochs, ECIES wraps,
    sealed packs, KV values and names (`internal/seal`), signed reads, UI
    gating, rotation when a member is removed.

@@ -122,20 +122,73 @@ func PackCount(path string) (uint32, error) {
 	return binary.BigEndian.Uint32(h[8:]), nil
 }
 
-// IndexPack stores the pack at path in the repository's object store.
+// IndexPack adds the pack at path to the repository. It is indexed in a
+// scratch directory of the repository's own and moved into objects/pack
+// only once whole, so a failure (a full disk, a bad pack) leaves nothing
+// behind in the object store; index-pack --stdin would leave its
+// tmp_pack_* files there.
 func (g *Git) IndexPack(path string) error {
-	f, err := os.Open(path)
+	gd, err := g.GitDir()
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	c := g.cmd("index-pack", "--stdin")
-	c.Stdin = f
-	c.Stdout = io.Discard
+	packDir := filepath.Join(gd, "objects", "pack")
+	if err := os.MkdirAll(packDir, 0o755); err != nil {
+		return err
+	}
+	scratch, err := os.MkdirTemp(gd, "0g-index-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(scratch)
+	in := filepath.Join(scratch, "in.pack")
+	if err := os.Link(path, in); err != nil {
+		if err := copyFile(path, in); err != nil {
+			return err
+		}
+	}
+	var out bytes.Buffer
+	c := g.cmd("index-pack", in)
+	c.Stdout = &out
 	if err := c.Run(); err != nil {
 		return fmt.Errorf("git index-pack: %w", err)
 	}
+	f := strings.Fields(out.String())
+	if len(f) == 0 {
+		return fmt.Errorf("git index-pack named no pack")
+	}
+	name := "pack-" + f[len(f)-1]
+	if _, err := os.Stat(filepath.Join(packDir, name+".idx")); err == nil {
+		return nil // already there
+	}
+	// The .idx last: git finds packs by it.
+	for _, ext := range []string{".pack", ".rev", ".idx"} {
+		src := filepath.Join(scratch, "in"+ext)
+		if _, err := os.Stat(src); ext == ".rev" && os.IsNotExist(err) {
+			continue
+		}
+		if err := os.Rename(src, filepath.Join(packDir, name+ext)); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func copyFile(from, to string) error {
+	in, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 // InitBare creates an empty bare repository at dir and returns a Git that
@@ -155,10 +208,11 @@ func (g *Git) SetRefs(refs map[string]string) error {
 	for name, oid := range refs {
 		fmt.Fprintf(&in, "update %s %s\n", name, oid)
 	}
+	var errb bytes.Buffer
 	c := g.cmd("update-ref", "--stdin")
-	c.Stdin = &in
+	c.Stdin, c.Stderr = &in, &errb
 	if err := c.Run(); err != nil {
-		return fmt.Errorf("git update-ref: %w", err)
+		return fmt.Errorf("git update-ref: %w: %s", err, strings.TrimSpace(errb.String()))
 	}
 	return nil
 }

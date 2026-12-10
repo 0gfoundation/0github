@@ -43,7 +43,17 @@ func (s *Server) maintDir() string {
 	return filepath.Join(s.CacheDir, "maint")
 }
 
-func (s *Server) maintKeyPath(orgName string) string {
+// maintKeyPath is where the organization's maintenance key with this
+// address is kept. Each key has its own file, so a new key never replaces
+// the recorded one before it is recorded itself (a rotation that fails
+// leaves the old key working).
+func (s *Server) maintKeyPath(orgName, address string) string {
+	return filepath.Join(s.maintDir(), orgName+"-"+address+".key")
+}
+
+// legacyMaintKeyPath is where keys were kept before: one file per
+// organization.
+func (s *Server) legacyMaintKeyPath(orgName string) string {
 	return filepath.Join(s.maintDir(), orgName+".key")
 }
 
@@ -61,7 +71,10 @@ func (s *Server) agent(ctx context.Context, rec *org.Record) (Agent, *org.Maint,
 	if err != nil || mt == nil || s.As == nil {
 		return nil, nil, err
 	}
-	b, err := os.ReadFile(s.maintKeyPath(rec.Name))
+	b, err := os.ReadFile(s.maintKeyPath(rec.Name, mt.Address))
+	if errors.Is(err, os.ErrNotExist) {
+		b, err = os.ReadFile(s.legacyMaintKeyPath(rec.Name))
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		s.logf("maintenance key of %s (%s) is not on this instance", rec.Name, mt.Address)
 		return nil, nil, nil
@@ -139,16 +152,31 @@ func (s *Server) doSetupMaintenance(ctx context.Context, c caller, orgName strin
 	if err := os.MkdirAll(s.maintDir(), 0o700); err != nil {
 		return nil, err
 	}
-	tmp := s.maintKeyPath(rec.Name) + ".tmp"
+	// The new key's file is written beside the recorded key's, and only
+	// once the new key is recorded is the old one removed.
+	old, err := org.GetMaint(ctx, s.Streams, *rec)
+	if err != nil {
+		return nil, err
+	}
+	path := s.maintKeyPath(rec.Name, me.Address)
+	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, []byte(hex.EncodeToString(crypto.FromECDSA(k))), 0o600); err != nil {
 		return nil, err
 	}
-	if err := os.Rename(tmp, s.maintKeyPath(rec.Name)); err != nil {
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
 		return nil, err
 	}
 	mt := org.Maint{Address: me.Address, Principal: me.Principal, Since: s.now().Unix()}
-	err = s.Streams.Update(ctx, func(tx store.MultiTx) error { return org.PutMaint(tx, *rec, mt) })
-	return &mt, err
+	if err := s.Streams.Update(ctx, func(tx store.MultiTx) error { return org.PutMaint(tx, *rec, mt) }); err != nil {
+		os.Remove(path)
+		return nil, err
+	}
+	if old != nil && old.Address != me.Address {
+		os.Remove(s.maintKeyPath(rec.Name, old.Address))
+	}
+	os.Remove(s.legacyMaintKeyPath(rec.Name))
+	return &mt, nil
 }
 
 // --- repacking ---
@@ -234,6 +262,12 @@ type prepared struct {
 
 func (s *Server) preparedDir() string { return filepath.Join(s.CacheDir, "prepared") }
 
+// preparedPath is where t's prepared pack id is kept: per repository, as
+// two repositories with the same objects prepare the same pack id.
+func (s *Server) preparedPath(t *target, id string) string {
+	return filepath.Join(s.preparedDir(), t.rr.ID, id)
+}
+
 // repackRepo merges a repository's packs: stored and swapped in with the
 // maintenance key when the organization gave one, else prepared for an
 // admin to store. minPacks 0 uses the default (2); a private repository
@@ -311,7 +345,7 @@ func (s *Server) prepare(ctx context.Context, t *target, st *repo.State, b *repa
 	entry := b.Entry(id)
 	entry.SHA256, entry.Size, entry.Sealed, entry.Epoch = sum, size, sealed, epoch
 	p := prepared{Repo: t.name, Gen: st.Gen, Pushes: st.Pushes, Merged: st.Packs, Entry: *entry, Prune: prune}
-	dir := filepath.Join(s.preparedDir(), id)
+	dir := s.preparedPath(t, id)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -342,7 +376,7 @@ func (s *Server) loadPrepared(t *target, id string) (*prepared, string, error) {
 	if _, err := hex.DecodeString(id); err != nil || len(id) != 64 {
 		return nil, "", fail(http.StatusBadRequest, "bad pack id")
 	}
-	dir := filepath.Join(s.preparedDir(), id)
+	dir := s.preparedPath(t, id)
 	b, err := os.ReadFile(filepath.Join(dir, "meta.json"))
 	if err != nil {
 		return nil, "", fail(http.StatusNotFound, "no prepared pack %s: repack again", id)
@@ -414,7 +448,7 @@ func (s *Server) doCommitPrepared(ctx context.Context, c caller, orgName, name, 
 	if err := t.rp.ReplacePacks(ctx, base, p.Merged, &entry, p.Prune); err != nil {
 		return nil, err
 	}
-	os.RemoveAll(filepath.Join(s.preparedDir(), id))
+	os.RemoveAll(s.preparedPath(t, id))
 	repack.Report(s.Log, t.name, len(p.Merged), &entry)
 	due, err := s.due(ctx, t)
 	return &RepackResponse{Merged: len(p.Merged), Pack: &entry, Due: due}, err

@@ -22,17 +22,17 @@ import (
 	"github.com/0gfoundation/0github/internal/repo"
 )
 
-// Push keys (design §12.6). `git-0g login` makes a key on the person's
+// Push keys (design §12.6). `0git login` makes a key on the person's
 // machine and pairs it with their web sign-in, as device sign-ins do:
 //
-//	POST /v1/login           git-0g: the key's public half → a code, a link
+//	POST /v1/login           0git: the key's public half → a code, a link
 //	GET  /-/login?code=      the person, signed in: what asks, which namespace
 //	POST /-/login            approve (the gateway gets a key nonce) or deny
-//	GET  /v1/login/{id}      git-0g polls: pending, denied, or the nonce to sign
-//	POST /v1/login/{id}      git-0g: the key's signature; the gateway registers
+//	GET  /v1/login/{id}      0git polls: pending, denied, or the nonce to sign
+//	POST /v1/login/{id}      0git: the key's signature; the gateway registers
 //	                         the key with the person's session and links it
 //
-// The id is a secret only git-0g knows; the code is what the person types or
+// The id is a secret only 0git knows; the code is what the person types or
 // follows. Between approval and registration the gateway holds the person's
 // 0G session for that one registration, at most LoginTTL. The key never
 // leaves the machine.
@@ -43,7 +43,7 @@ import (
 // LoginTTL is how long a login waits for approval and its key.
 const LoginTTL = 10 * time.Minute
 
-// LoginStart is what `git-0g login` sends first.
+// LoginStart is what `0git login` sends first.
 type LoginStart struct {
 	PubKey    string `json:"pubkey"`              // uncompressed, hex
 	Host      string `json:"host,omitempty"`      // the machine's name, shown to the person
@@ -60,7 +60,7 @@ type LoginStarted struct {
 	ExpiresIn int    `json:"expires_in"`
 }
 
-// LoginState is a login as git-0g sees it. Approved, it names the
+// LoginState is a login as 0git sees it. Approved, it names the
 // namespace, and the account, principal and nonce the key signs
 // (account.KeyMessage) to be registered.
 type LoginState struct {
@@ -151,7 +151,7 @@ func normCode(c string) string {
 
 func (s *Server) loginStart(w http.ResponseWriter, r *http.Request) {
 	if s.Accounts == nil {
-		s.reply(w, nil, fail(http.StatusNotImplemented, "this gateway has no 0G account service: link keys with `git-0g org link`"))
+		s.reply(w, nil, fail(http.StatusNotImplemented, "this gateway has no 0G account service: link keys with `0git org link`"))
 		return
 	}
 	if !s.loginLimit.allow(clientIP(r), s.now()) {
@@ -205,7 +205,7 @@ func (s *Server) loginStart(w http.ResponseWriter, r *http.Request) {
 func (s *Server) loginPoll(w http.ResponseWriter, r *http.Request) {
 	l := s.logins.get(s.now(), r.PathValue("id"), "")
 	if l == nil {
-		s.reply(w, nil, fail(http.StatusNotFound, "no such login, or it expired: run git-0g login again"))
+		s.reply(w, nil, fail(http.StatusNotFound, "no such login, or it expired: run 0git login again"))
 		return
 	}
 	s.logins.mu.Lock()
@@ -221,7 +221,7 @@ func (s *Server) loginFinish(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	l := s.logins.get(s.now(), r.PathValue("id"), "")
 	if l == nil {
-		s.reply(w, nil, fail(http.StatusNotFound, "no such login, or it expired: run git-0g login again"))
+		s.reply(w, nil, fail(http.StatusNotFound, "no such login, or it expired: run 0git login again"))
 		return
 	}
 	var in LoginFinish
@@ -324,7 +324,7 @@ func (s *Server) uiLogin(w http.ResponseWriter, r *http.Request) {
 	} else {
 		d.Missing = code != ""
 	}
-	s.render(w, r, http.StatusOK, "login.html", page{Title: "Log in git-0g", Data: d})
+	s.render(w, r, http.StatusOK, "login.html", page{Title: "Log in 0git", Data: d})
 }
 
 // myNamespaces are the namespaces user belongs to: their own first.
@@ -351,7 +351,7 @@ func (s *Server) myNamespaces(ctx context.Context, user string) ([]org.Record, e
 
 // uiLoginPost approves or denies a login: approved, for a namespace the
 // person belongs to, the gateway gets a key nonce with their session, so
-// git-0g can sign the key's registration.
+// 0git can sign the key's registration.
 func (s *Server) uiLoginPost(w http.ResponseWriter, r *http.Request) {
 	z, ok := s.formZG(w, r)
 	if !ok {
@@ -362,7 +362,7 @@ func (s *Server) uiLoginPost(w http.ResponseWriter, r *http.Request) {
 	back := "/-/login?code=" + url.QueryEscape(code)
 	l := s.logins.get(s.now(), "", code)
 	if l == nil {
-		flash(w, "err", "No login is waiting for that code: it may have expired. Run git-0g login again.")
+		flash(w, "err", "No login is waiting for that code: it may have expired. Run 0git login again.")
 		http.Redirect(w, r, "/-/login", http.StatusSeeOther)
 		return
 	}

@@ -116,7 +116,7 @@ type Key struct {
 	Linked    int64  `json:"linked"`
 	// ID is the key's id at 0G's account service, where it is revoked,
 	// and Name what it is called there ("" for keys linked by
-	// `git-0g org link`).
+	// `0git org link`).
 	ID   string `json:"id,omitempty"`
 	Name string `json:"name,omitempty"`
 }

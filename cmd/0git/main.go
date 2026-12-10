@@ -1,22 +1,22 @@
-// Command git-0g runs server-side maintenance on repositories stored by
+// Command 0git runs server-side maintenance on repositories stored by
 // git-remote-0g. Settings are git-remote-0g's (see package config); the key
 // is the maintainer's, which pays for repacked packs and may delete only the
 // packs it uploaded.
 //
-//	git-0g version
-//	git-0g login [-gateway <url>] [-dir <dir>] [namespace]
-//	git-0g repack [-prune] [-min-packs N] [-grace D] [-no-sweep] (-all | 0g://repo ...)
-//	git-0g org create [-personal] <org>
-//	git-0g org show   <org>
-//	git-0g org add    <org> <wallet> member|admin|owner
-//	git-0g org remove <org> <wallet>
-//	git-0g org link   <org>
-//	git-0g org maintenance <org> <service principal id> <management key file>
-//	git-0g repo create [-private] 0g://org/name
-//	git-0g repo show      0g://org/name
-//	git-0g repo grant     0g://org/name <address> none|writer|admin
-//	git-0g repo protect   0g://org/name <ref or prefix*>
-//	git-0g repo unprotect 0g://org/name <ref or prefix*>
+//	0git version
+//	0git login [-gateway <url>] [-dir <dir>] [namespace]
+//	0git repack [-prune] [-min-packs N] [-grace D] [-no-sweep] (-all | 0g://repo ...)
+//	0git org create [-personal] <org>
+//	0git org show   <org>
+//	0git org add    <org> <wallet> member|admin|owner
+//	0git org remove <org> <wallet>
+//	0git org link   <org>
+//	0git org maintenance <org> <service principal id> <management key file>
+//	0git repo create [-private] 0g://org/name
+//	0git repo show      0g://org/name
+//	0git repo grant     0g://org/name <address> none|writer|admin
+//	0git repo protect   0g://org/name <ref or prefix*>
+//	0git repo unprotect 0g://org/name <ref or prefix*>
 //
 // login makes a push key on this computer and pairs it with your sign-in on
 // the gateway's web page, where you approve it for a namespace; the gateway
@@ -77,14 +77,14 @@ var version = "dev"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "git-0g:", err)
+		fmt.Fprintln(os.Stderr, "0git:", err)
 		os.Exit(1)
 	}
 }
 
 func run(args []string) error {
 	if len(args) > 0 && (args[0] == "version" || args[0] == "-version" || args[0] == "--version") {
-		fmt.Println("git-0g", version)
+		fmt.Println("0git", version)
 		return nil
 	}
 	if len(args) > 0 && args[0] == "login" {
@@ -97,7 +97,7 @@ func run(args []string) error {
 		return orgCmd(args[1:])
 	}
 	if len(args) == 0 || args[0] != "repack" {
-		return fmt.Errorf("usage: git-0g repack [-prune] [-min-packs N] [-grace D] [-no-sweep] (-all | 0g://repo ...)")
+		return fmt.Errorf("usage: 0git repack [-prune] [-min-packs N] [-grace D] [-no-sweep] (-all | 0g://repo ...)")
 	}
 	fs := flag.NewFlagSet("repack", flag.ContinueOnError)
 	prune := fs.Bool("prune", false, "drop objects no ref reaches")
@@ -148,7 +148,7 @@ func run(args []string) error {
 	failed := 0
 	for _, n := range names {
 		if err := one(ctx, b.Repo(n), o, !*noSweep); err != nil {
-			fmt.Fprintf(os.Stderr, "git-0g: %s: %v\n", n, err)
+			fmt.Fprintf(os.Stderr, "0git: %s: %v\n", n, err)
 			failed++
 		}
 	}
@@ -239,7 +239,7 @@ func gatewayRepack(ctx context.Context, url string, urls []string, prune bool) e
 			}()
 		}
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "git-0g: %s: %v\n", u, err)
+			fmt.Fprintf(os.Stderr, "0git: %s: %v\n", u, err)
 			failed++
 		}
 	}
@@ -250,7 +250,7 @@ func gatewayRepack(ctx context.Context, url string, urls []string, prune bool) e
 }
 
 func repoCmd(args []string) error {
-	usage := fmt.Errorf("usage: git-0g repo create [-private] 0g://org/name | show 0g://org/name | grant 0g://org/name <address> <role> | (protect|unprotect) 0g://org/name <ref>")
+	usage := fmt.Errorf("usage: 0git repo create [-private] 0g://org/name | show 0g://org/name | grant 0g://org/name <address> <role> | (protect|unprotect) 0g://org/name <ref>")
 	private := false
 	if len(args) > 1 && args[0] == "create" && args[1] == "-private" {
 		private, args = true, append([]string{"create"}, args[2:]...)
@@ -316,7 +316,7 @@ func repoCmd(args []string) error {
 }
 
 func orgCmd(args []string) error {
-	usage := fmt.Errorf("usage: git-0g org create [-personal] <org> | show <org> | add <org> <wallet> <role> | remove <org> <wallet> | link <org> | maintenance <org> <principal> <mgmt key file>")
+	usage := fmt.Errorf("usage: 0git org create [-personal] <org> | show <org> | add <org> <wallet> <role> | remove <org> <wallet> | link <org> | maintenance <org> <principal> <mgmt key file>")
 	kind := org.KindOrg
 	if len(args) > 1 && args[0] == "create" && args[1] == "-personal" {
 		kind, args = org.KindPersonal, append([]string{"create"}, args[2:]...)

@@ -116,7 +116,7 @@ org streams consistent without any background reconciliation:
 
 1. At the 0G account service the owner makes the org (`POST /v1/orgs`),
    has it funded (by 0G on the testnet), and binds an email.
-2. `git-0g org create <name>`, with a key of the owner's principal in that
+2. `0git org create <name>`, with a key of the owner's principal in that
    account:
    - calls `KVService.CreateStream("0github")` on the layout with that key:
      the stream is owned by the org account;
@@ -134,11 +134,11 @@ member is its user.
 ### 5.2 Join an organization
 
 1. An owner or admin adds the person at the 0G account service (member
-   role), and in 0github (`git-0g org add <org> <wallet> member` or the
+   role), and in 0github (`0git org add <org> <wallet> member` or the
    web UI), which writes §4.3's "adding a member".
 2. The person registers a storage key of their principal in the org
    (`client register -wallet-key … -account <org> -principal <their
-   member id>`, or by email) and links it: `git-0g org link <org>`. That
+   member id>`, or by email) and links it: `0git org link <org>`. That
    signs a link statement with the storage key; the person approves it with
    their wallet in the web UI. The gateway checks the key's standing (its
    account is the org's, its principal is theirs) and writes `key/<address>`
@@ -252,7 +252,7 @@ options, the org's choice:
   key holding `keys:create`, from which the gateway registers its own key).
   The gateway then repacks, deletes refused uploads and old packs, and
   re-encrypts after a member removal, by itself.
-- **No key at the gateway:** an owner or admin runs `git-0g repack -org <org>`
+- **No key at the gateway:** an owner or admin runs `0git repack -org <org>`
   with their own key when they want.
 
 ## 8. Safety rules
@@ -301,7 +301,7 @@ options, the org's choice:
    stream calls to the layout's `KVService` with the caller's own key;
    `GetFile` and `Standing` checks (`internal/store`).
 3. **Done:** organizations: registry and org streams (`internal/org`),
-   `git-0g org create|show|add|remove|link`, org pages and member management
+   `0git org create|show|add|remove|link`, org pages and member management
    in the web UI.
 4. **Done:** pushes by members' keys with the §5.3 checks; a refused push's
    upload is deleted again.
@@ -321,7 +321,7 @@ options, the org's choice:
    through the account service; a username and personal namespace; new
    organizations with their own 0G org account; storage set up by the
    gateway when it can be paid for.
-10. **Built:** push keys by `git-0g login`, and the Keys page to revoke
+10. **Built:** push keys by `0git login`, and the Keys page to revoke
     them (§12.6). **Next:** members by 0G invitation (§12.5); Google and
     GitHub sign-in.
 11. **Built (§12.7):** the operator's own 0G org account, set up by
@@ -402,7 +402,7 @@ id; a wallet is one way to sign in to that user, as an email is.
 So nothing in 0github needs a wallet; a wallet is a convenience for those
 who have one. A gateway without an account service (a local or test
 deployment) keeps the earlier scheme: the wallet address is the identity,
-and `git-0g` signs with the wallet key.
+and `0git` signs with the wallet key.
 
 ### 12.5 Namespaces: yours, and organizations
 
@@ -446,15 +446,15 @@ content key. Billing managers are not 0github members: they hold no keys.
 
 ### 12.6 Push keys
 
-`git-0g login` makes a key on the person's machine and pairs it with their
+`0git login` makes a key on the person's machine and pairs it with their
 web sign-in, as device sign-ins do:
 
 1. it shows a code and a link; the person opens the link, signed in, and
    picks the namespace;
-2. the gateway gets a nonce from the account service; `git-0g` signs the
+2. the gateway gets a nonce from the account service; `0git` signs the
    key's registration with it;
 3. the gateway registers the key with the person's session, links it to
-   them in the namespace (wrapping the content keys to it), and `git-0g`
+   them in the namespace (wrapping the content keys to it), and `0git`
    saves it for `git push`.
 
 The key never leaves the machine and 0github never holds it. (The
@@ -467,7 +467,7 @@ named `0github push key: <host>`; 0github records its id there.
 The **Keys** page lists a person's push keys. **Revoke** revokes the key at
 0G first (it can no longer upload or spend), then unlinks it here (it can no
 longer push, and its content key wraps are deleted). Keys linked by
-`git-0g org link` have no recorded id: they are unlinked, and the page says
+`0git org link` have no recorded id: they are unlinked, and the page says
 to revoke them in the 0G console too.
 
 ### 12.7 The operator's account

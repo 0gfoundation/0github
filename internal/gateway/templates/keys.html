@@ -1,6 +1,6 @@
 {{define "content"}}
 {{$p := .}}
-<div class="pagehead"><div><h1>Push keys</h1><p class="muted">Each key lets one computer push. Add one by running <code>git-0g login</code> on that computer.</p></div></div>
+<div class="pagehead"><div><h1>Push keys</h1><p class="muted">Each key lets one computer push. Add one by running <code>0git login</code> on that computer.</p></div></div>
 <div class="box">
 {{if .Data}}
   <table class="list">
@@ -23,7 +23,7 @@
   </table>
 {{else}}
   <div class="empty"><div class="ico">{{template "i-key"}}</div><h2>No push keys yet</h2>
-<pre class="steps">git-0g login</pre>
+<pre class="steps">0git login</pre>
   <p class="muted small">Run it on a computer you push from, then approve it here.</p></div>
 {{end}}
 </div>

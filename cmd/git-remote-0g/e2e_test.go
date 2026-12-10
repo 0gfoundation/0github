@@ -28,7 +28,7 @@ func newHarness(t *testing.T) *harness {
 	t.Helper()
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
-	build := exec.Command("go", "build", "-o", bin+"/", ".", "../git-0g", "../0github-gateway")
+	build := exec.Command("go", "build", "-o", bin+"/", ".", "../0git", "../0github-gateway")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
@@ -217,11 +217,11 @@ func TestBadURL(t *testing.T) {
 
 func (h *harness) gitOG(args ...string) string {
 	h.t.Helper()
-	c := exec.Command(filepath.Join(h.root, "bin", "git-0g"), args...)
+	c := exec.Command(filepath.Join(h.root, "bin", "0git"), args...)
 	c.Env = h.env
 	out, err := c.CombinedOutput()
 	if err != nil {
-		h.t.Fatalf("git-0g %s: %v\n%s", strings.Join(args, " "), err, out)
+		h.t.Fatalf("0git %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
 	return string(out)
 }
@@ -425,9 +425,9 @@ func (u *user) git(dir string, args ...string) string {
 
 func (u *user) og(args ...string) string {
 	u.h.t.Helper()
-	out, err := u.try(u.h.root, filepath.Join(u.h.root, "bin", "git-0g"), args...)
+	out, err := u.try(u.h.root, filepath.Join(u.h.root, "bin", "0git"), args...)
 	if err != nil {
-		u.h.t.Fatalf("git-0g %s: %v\n%s", strings.Join(args, " "), err, out)
+		u.h.t.Fatalf("0git %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
 	return out
 }
@@ -466,7 +466,7 @@ func TestGatewayOrganizations(t *testing.T) {
 	alice.og("org", "add", "acme", bob.wallet, "member")
 	alice.og("org", "add", "acme", carol.wallet, "member")
 	bob.og("org", "link", "acme")
-	if out, err := carol.try(h.root, filepath.Join(h.root, "bin", "git-0g"), "org", "link", "acme"); err == nil || !strings.Contains(out, "acct-carol") {
+	if out, err := carol.try(h.root, filepath.Join(h.root, "bin", "0git"), "org", "link", "acme"); err == nil || !strings.Contains(out, "acct-carol") {
 		t.Fatalf("carol linked another account's key: %v\n%s", err, out)
 	}
 	bob.git(b, "push", "-q")

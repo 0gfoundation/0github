@@ -12,7 +12,7 @@ import (
 	"github.com/0gfoundation/0github/internal/repo"
 )
 
-// A push key from git-0g login: approved on the web for a namespace,
+// A push key from 0git login: approved on the web for a namespace,
 // registered in its 0G account, linked to the person; it pushes; revoked
 // from the Keys page, it is revoked at 0G and pushes no more.
 func TestLoginPushRevoke(t *testing.T) {

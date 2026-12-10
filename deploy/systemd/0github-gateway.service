@@ -12,7 +12,8 @@ EnvironmentFile=/etc/0github/gateway.env
 ExecStart=/opt/0github/0github-gateway -listen 127.0.0.1:8080 \
   -cache /var/lib/0github/cache \
   -session-key-file /etc/0github/session.key \
-  -public-url ${PUBLIC_URL}
+  -public-url ${PUBLIC_URL} \
+  -principal ${PRINCIPAL}
 Restart=always
 RestartSec=5
 

@@ -75,6 +75,20 @@
       {{end}}
     </ul>
     {{if and (not $o.Org.Pending) (eq $o.Org.Kind "org") (or (eq $o.Role "owner") (eq $o.Role "admin"))}}
+    {{if $p.ZG}}
+    {{range $o.Invites}}
+    <div class="formrow"><span class="avatar sm" style="--h:{{hue .Who}};opacity:.6">{{initial .Who}}</span>
+      <span class="who-n grow" title="{{.Invitee}}">{{.Who}}<br><span class="muted small">invited as {{.Role}} · {{expiresIn .ExpiresAt}}</span></span>
+      <form class="inline" method="post" action="/{{$o.Org.Name}}/-/invite/withdraw"><input type="hidden" name="csrf" value="{{$p.CSRF}}"><input type="hidden" name="inv" value="{{.ID}}"><button class="btn ghost danger small" title="Withdraw">Withdraw</button></form></div>
+    {{end}}
+    <form class="formrow" method="post" action="/{{$o.Org.Name}}/-/invite">
+      <input type="hidden" name="csrf" value="{{$p.CSRF}}"><input type="hidden" name="idem" value="{{$o.Idem}}">
+      <input type="text" name="who" placeholder="Email, username or wallet" required autocomplete="off" spellcheck="false" aria-label="Who" style="min-width:150px">
+      <select name="role" aria-label="Role"><option value="member">member</option>{{if eq $o.Role "owner"}}<option value="admin">admin</option><option value="owner">owner</option>{{end}}<option value="billing">billing</option></select>
+      <button class="btn primary">Invite</button>
+    </form>
+    <p class="note muted small">Members see and push to every repository here. Billing managers only top up the balance. They accept on 0github, under Invitations.</p>
+    {{else}}
     <form class="formrow" method="post" action="/{{$o.Org.Name}}/-/members">
       <input type="hidden" name="csrf" value="{{$p.CSRF}}">
       <input type="text" name="address" placeholder="{{if $p.Email}}username{{else}}0x… wallet address{{end}}" required autocomplete="off" spellcheck="false" aria-label="Who" style="min-width:120px">
@@ -82,6 +96,7 @@
       <button class="btn primary">Add</button>
     </form>
     <p class="note muted small">Members can see and push to every repository here.</p>
+    {{end}}
     {{end}}
   </div>
   {{end}}

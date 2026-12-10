@@ -1,0 +1,23 @@
+{{define "content"}}
+{{$p := .}}
+<div class="narrow">
+<div class="pagehead"><div><h1>Invitations</h1><p class="muted">Organizations that invited you.</p></div></div>
+{{range .Data}}
+<div class="box">
+  <div class="boxhead">
+    <span class="avatar md" style="--h:{{hue (or .Namespace .AccountName)}}">{{initial (or .Namespace .AccountName)}}</span>
+    <span class="grow"><b>{{or .Namespace .AccountName}}</b><br><span class="muted small">Join as {{roleName .Role}} · {{expiresIn .ExpiresAt}}</span></span>
+  </div>
+  <div class="pad muted small">{{if eq .Role "billing"}}You'll be able to see {{or .Namespace .AccountName}}'s balance and top it up.{{else}}You'll be able to see and push to {{or .Namespace .AccountName}}'s repositories{{if eq .Role "admin"}}, and manage its members{{else if eq .Role "owner"}}, and manage everything{{end}}.{{end}}</div>
+  <form class="formrow" method="post" action="/-/invitations">
+    <input type="hidden" name="csrf" value="{{$p.CSRF}}"><input type="hidden" name="inv" value="{{.ID}}">
+    <button class="btn primary" name="action" value="accept">{{template "i-check"}}Accept</button>
+    <button class="btn" name="action" value="decline">Decline</button>
+  </form>
+</div>
+{{else}}
+<div class="box"><div class="empty"><div class="ico">{{template "i-mail"}}</div><h2>No invitations</h2>
+  <p class="muted">When an organization invites you, by your email, username or wallet, it shows up here.</p></div></div>
+{{end}}
+</div>
+{{end}}

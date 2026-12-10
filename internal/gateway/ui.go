@@ -18,6 +18,7 @@ import (
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
 
+	"github.com/0gfoundation/0github/internal/account"
 	"github.com/0gfoundation/0github/internal/gitx"
 	"github.com/0gfoundation/0github/internal/org"
 	"github.com/0gfoundation/0github/internal/repo"
@@ -68,6 +69,8 @@ func init() {
 		"unix":      func(n int64) time.Time { return time.Unix(n, 0) },
 		"usd":       usd,
 		"hue":       hue,
+		"expiresIn": expiresIn,
+		"roleName":  roleName,
 		"initial":   initial,
 		"runway":    runway,
 		"base":      path.Base,
@@ -133,6 +136,12 @@ func (s *Server) uiPost(w http.ResponseWriter, r *http.Request) {
 		s.uiLoginPost(w, r)
 	case r.URL.Path == "/-/keys/revoke" && s.Accounts != nil:
 		s.uiRevokeKey(w, r)
+	case r.URL.Path == "/-/invitations" && s.Accounts != nil:
+		s.uiInvitationsPost(w, r)
+	case len(segs) == 3 && segs[1] == "-" && segs[2] == "invite" && s.Accounts != nil:
+		s.uiInvite(w, r, segs[0])
+	case len(segs) == 4 && segs[1] == "-" && segs[2] == "invite" && segs[3] == "withdraw" && s.Accounts != nil:
+		s.uiWithdraw(w, r, segs[0])
 	case len(segs) == 3 && segs[1] == "-" && segs[2] == "setup" && s.Accounts != nil:
 		s.uiSetUp(w, r, segs[0])
 	case len(segs) == 3 && segs[1] == "-" && segs[2] == "members":
@@ -172,6 +181,9 @@ func (s *Server) uiDispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	case r.URL.Path == "/-/keys" && s.Accounts != nil:
 		s.uiKeys(w, r)
+		return
+	case r.URL.Path == "/-/invitations" && s.Accounts != nil:
+		s.uiInvitations(w, r)
 		return
 	case len(segs) == 1 && segs[0] != "-":
 		s.uiOrg(w, r, segs[0])
@@ -430,6 +442,11 @@ type homeOrg struct {
 	Repos []homeRow
 }
 
+type homeData struct {
+	Orgs    []homeOrg
+	Invites []myInvite // open invitations to the signed-in person
+}
+
 type homeRow struct {
 	Name, Head string
 	Private    bool
@@ -473,7 +490,15 @@ func (s *Server) uiHome(w http.ResponseWriter, r *http.Request) {
 		orgs = append(orgs, ho)
 	}
 	sort.SliceStable(orgs, func(i, j int) bool { return orgs[i].Role.Rank() > orgs[j].Role.Rank() })
-	s.render(w, r, http.StatusOK, "home.html", page{Title: "Organizations", Data: orgs})
+	d := homeData{Orgs: orgs}
+	if s.Accounts != nil {
+		if z, _ := s.zgSessionOf(r); z != nil {
+			if invs, err := s.myInvites(ctx, z); err == nil {
+				d.Invites = invs
+			}
+		}
+	}
+	s.render(w, r, http.StatusOK, "home.html", page{Title: "Repositories", Data: d})
 }
 
 // uiOrg shows an organization: its repositories, and to members its members.
@@ -488,9 +513,23 @@ func (s *Server) uiOrg(w http.ResponseWriter, r *http.Request, name string) {
 		}
 		return
 	}
+	ctx := r.Context()
+	if s.Accounts != nil && v.Role == "" && v.Org.Kind == org.KindOrg {
+		// A member of the 0G account who is not recorded here yet (they
+		// joined elsewhere, or a recording failed): record them now.
+		if z, _ := s.zgSessionOf(r); z != nil {
+			if role, err := s.syncMember(ctx, z, v.Org.Account); err == nil && role != "" && role != "billing" {
+				if v2, err := s.orgView(ctx, caller{Signer: user, User: user}, name); err == nil {
+					v = v2
+				}
+			}
+		}
+	}
 	d := orgPage{OrgResponse: v}
 	if s.Accounts != nil {
-		d.Billing = s.orgBilling(r.Context(), r, v.Org)
+		d.Billing = s.orgBilling(ctx, r, v.Org)
+		d.Invites = s.openInvites(ctx, r, v.Org, v.Role)
+		d.Idem = account.NewIdempotencyKey()
 	}
 	s.render(w, r, http.StatusOK, "org.html", page{Title: name, Data: d})
 }
@@ -500,6 +539,8 @@ func (s *Server) uiOrg(w http.ResponseWriter, r *http.Request, name string) {
 type orgPage struct {
 	*OrgResponse
 	Billing *orgBilling
+	Invites []inviteView // open invitations, for owners and admins
+	Idem    string       // the invite form's idempotency key
 }
 
 // uiOrgMembers applies the organization page's member form; the rules are
@@ -515,6 +556,9 @@ func (s *Server) uiOrgMembers(w http.ResponseWriter, r *http.Request, name strin
 	if addr == "" {
 		err = fmt.Errorf("%q is no one here: give a username or a wallet address", r.PostFormValue("address"))
 	} else {
+		err = s.removeFirst(r, name, addr, role)
+	}
+	if err == nil {
 		err = s.setOrgMember(r.Context(), caller{Signer: user, User: user}, name, addr, role)
 	}
 	if err != nil {

@@ -50,6 +50,7 @@ type Fake struct {
 	byWallet map[string]string // wallet (lower case) → user id
 	nonces   map[string]bool   // wallet and key nonces not used yet
 	keys     map[string]*key
+	invites  map[string]*account.Invitation
 }
 
 type key struct {
@@ -79,7 +80,7 @@ type topup struct {
 
 // New starts a fake service; Close it when done.
 func New() *Fake {
-	f := &Fake{codes: map[string]string{}, users: map[string]*user{}, byEmail: map[string]string{},
+	f := &Fake{invites: map[string]*account.Invitation{}, codes: map[string]string{}, users: map[string]*user{}, byEmail: map[string]string{},
 		sessions: map[string]string{}, accounts: map[string]*acct{}, topups: map[string]*topup{},
 		byWallet: map[string]string{}, nonces: map[string]bool{}, keys: map[string]*key{}}
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
@@ -345,6 +346,38 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		answer(w, 200, map[string]any{"accounts": list})
+	case r.Method == "GET" && p == "/v1/me/invitations":
+		list := []account.Invitation{}
+		for _, inv := range f.invites {
+			if inv.Status == "open" && f.addressedTo(inv, uid) {
+				list = append(list, *inv)
+			}
+		}
+		answer(w, 200, map[string]any{"invitations": list})
+	case r.Method == "POST" && len(segs) == 5 && segs[1] == "me" && segs[2] == "invitations":
+		inv := f.invites[segs[3]]
+		if inv == nil || !f.addressedTo(inv, uid) {
+			refuse(w, 404, "no_such_invitation")
+			return
+		}
+		if inv.Status != "open" {
+			refuse(w, 409, "invitation_closed")
+			return
+		}
+		switch segs[4] {
+		case "accept":
+			inv.Status = "accepted"
+			a := f.accounts[inv.AccountID]
+			a.members[uid] = inv.Role
+			v := a.Account
+			v.Role, v.PrincipalID = inv.Role, Principal(a.ID, uid)
+			answer(w, 200, v)
+		case "decline":
+			inv.Status = "declined"
+			w.WriteHeader(204)
+		default:
+			refuse(w, 404, "not_found")
+		}
 	case len(segs) >= 4 && segs[1] == "accounts":
 		a := f.accounts[segs[2]]
 		if a == nil || a.members[uid] == "" {
@@ -362,6 +395,119 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			a.linked = true
 			answer(w, 200, map[string]any{"balances": []account.Balance{{Product: "storage", SpendableMicros: a.micros,
 				LiveMicros: a.micros, ReadAt: time.Now().Unix(), Linked: true}}})
+		case (segs[3] == "invitations" || segs[3] == "members") && a.Kind == "personal":
+			refuse(w, 409, "personal_account")
+		case r.Method == "POST" && len(segs) == 4 && segs[3] == "invitations":
+			kind, invitee, irole := str("invitee_kind"), str("invitee"), str("role")
+			if role != "owner" && role != "admin" || role == "admin" && (irole == "owner" || irole == "admin") {
+				refuse(w, 403, "forbidden")
+				return
+			}
+			switch irole {
+			case "owner", "admin", "billing", "member":
+			default:
+				refuse(w, 400, "bad_role")
+				return
+			}
+			if kind == "email" {
+				invitee = strings.ToLower(invitee)
+			}
+			if kind == "wallet" {
+				invitee = strings.ToLower(invitee)
+			}
+			ok := kind == "user" && f.users[invitee] != nil || kind == "email" && strings.Contains(invitee, "@") ||
+				kind == "wallet" && len(invitee) == 42 && strings.HasPrefix(invitee, "0x")
+			if !ok {
+				refuse(w, 400, "bad_invitee")
+				return
+			}
+			probe := &account.Invitation{InviteeKind: kind, Invitee: invitee}
+			for u := range a.members {
+				if f.addressedTo(probe, u) {
+					refuse(w, 409, "already_member")
+					return
+				}
+			}
+			for _, inv := range f.invites {
+				if inv.AccountID == a.ID && inv.Status == "open" && inv.InviteeKind == kind && inv.Invitee == invitee {
+					refuse(w, 409, "already_invited")
+					return
+				}
+			}
+			now := time.Now().Unix()
+			inv := &account.Invitation{ID: "inv-" + id(), AccountID: a.ID, AccountName: a.Name, Role: irole, InviteeKind: kind,
+				Invitee: invitee, InviterID: uid, Status: "open", CreatedAt: now, ExpiresAt: now + 7*86400}
+			f.invites[inv.ID] = inv
+			answer(w, 201, inv)
+		case r.Method == "GET" && len(segs) == 4 && segs[3] == "invitations":
+			if role != "owner" && role != "admin" {
+				refuse(w, 403, "forbidden")
+				return
+			}
+			list := []account.Invitation{}
+			for _, inv := range f.invites {
+				if inv.AccountID == a.ID && inv.Status == "open" {
+					list = append(list, *inv)
+				}
+			}
+			answer(w, 200, map[string]any{"invitations": list})
+		case r.Method == "DELETE" && len(segs) == 5 && segs[3] == "invitations":
+			inv := f.invites[segs[4]]
+			if inv == nil || inv.AccountID != a.ID {
+				refuse(w, 404, "no_such_invitation")
+				return
+			}
+			if role != "owner" && role != "admin" {
+				refuse(w, 403, "forbidden")
+				return
+			}
+			if inv.Status != "open" {
+				refuse(w, 409, "invitation_closed")
+				return
+			}
+			inv.Status = "withdrawn"
+			w.WriteHeader(204)
+		case r.Method == "GET" && len(segs) == 4 && segs[3] == "members":
+			list := []account.Member{}
+			for u, rl := range a.members {
+				list = append(list, account.Member{UserID: u, Role: rl, PrincipalID: Principal(a.ID, u)})
+			}
+			answer(w, 200, map[string]any{"members": list})
+		case (r.Method == "PATCH" || r.Method == "DELETE") && len(segs) == 5 && segs[3] == "members":
+			target := segs[4]
+			cur, ok := a.members[target]
+			if !ok {
+				refuse(w, 404, "no_such_member")
+				return
+			}
+			leaving := r.Method == "DELETE" && target == uid
+			if !leaving && (role != "owner" && role != "admin" || role == "admin" && (cur == "owner" || cur == "admin" || str("role") == "owner" || str("role") == "admin")) {
+				refuse(w, 403, "forbidden")
+				return
+			}
+			if cur == "owner" && (r.Method == "DELETE" || str("role") != "owner") {
+				owners := 0
+				for _, rl := range a.members {
+					if rl == "owner" {
+						owners++
+					}
+				}
+				if owners <= 1 {
+					refuse(w, 409, "last_owner")
+					return
+				}
+			}
+			if r.Method == "PATCH" {
+				a.members[target] = str("role")
+			} else {
+				delete(a.members, target)
+				for _, k := range f.keys {
+					if k.AccountID == a.ID && k.PrincipalID == Principal(a.ID, target) {
+						k.revoked = true
+					}
+				}
+			}
+			w.WriteHeader(204)
 		case r.Method == "POST" && len(segs) == 4 && segs[3] == "keys":
 			addr, n, principal := str("address"), str("nonce"), str("principal_id")
 			signer, err := repo.RecoverText(account.KeyMessage(a.ID, principal, n), str("signature"))
@@ -427,5 +573,32 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	default:
 		refuse(w, 404, "not_found")
+	}
+}
+
+// addressedTo says whether an invitation names the user: by id, by one of
+// its email logins, or by a wallet it signs in with.
+func (f *Fake) addressedTo(inv *account.Invitation, uid string) bool {
+	switch inv.InviteeKind {
+	case "user":
+		return inv.Invitee == uid
+	case "email":
+		return f.byEmail[strings.ToLower(inv.Invitee)] == uid
+	case "wallet":
+		return f.byWallet[strings.ToLower(inv.Invitee)] == uid
+	}
+	return false
+}
+
+// AcceptAll accepts every open invitation to the user, as another console
+// would.
+func (f *Fake) AcceptAll(userID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, inv := range f.invites {
+		if inv.Status == "open" && f.addressedTo(inv, userID) {
+			inv.Status = "accepted"
+			f.accounts[inv.AccountID].members[userID] = inv.Role
+		}
 	}
 }

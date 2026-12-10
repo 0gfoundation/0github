@@ -285,6 +285,7 @@ footer .grow { flex: 1; }
           <a href="/-/new">{{template "i-plus"}}New repository</a>
           {{if .Email}}<a href="/-/orgs/new">{{template "i-org"}}New organization</a>{{end}}
           <hr>
+          {{if .ZG}}<a href="/-/invitations">{{template "i-mail"}}Invitations</a>{{end}}
           {{if .ZG}}<a href="/-/keys">{{template "i-key"}}Push keys</a>{{end}}
           {{if .Email}}<a href="/-/account">{{template "i-card"}}Billing</a>{{end}}
           {{if or .ZG .Email}}<hr>{{end}}

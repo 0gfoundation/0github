@@ -1,4 +1,4 @@
-// Package config opens the backend git-remote-0g and git-0g share, from the
+// Package config opens the backend git-remote-0g and 0git share, from the
 // environment or, failing that, git config:
 //
 //	GIT_0G_STREAM    [zerog.stream]    KV stream id, 32 hex digits (direct mode)
@@ -11,7 +11,7 @@
 //
 //	GIT_0G_GATEWAY   [zerog.gateway]   a gateway URL: talk to it, not to 0G
 //	GIT_0G_WALLET_KEY_FILE [zerog.walletKeyFile]  your wallet key (hex), for
-//	                                   git-0g's organization commands
+//	                                   0git's organization commands
 //
 // Through a gateway, the storage key is per organization, since a storage
 // key belongs to one 0G account: zerog.<org>.keyFile, else zerog.keyFile

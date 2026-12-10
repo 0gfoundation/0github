@@ -15,7 +15,7 @@
   EIP-191 `personal_sign`, and the signature is stored in the ref's value.
   The KV instance's operator commits the transaction, but anyone reading the
   stream can verify who set each ref (`repo.SignedUpdate.Verify`).
-- **Server-side repacking.** `git-0g repack` merges a repository's packs
+- **Server-side repacking.** `0git repack` merges a repository's packs
   into one, so a clone downloads one pack, not one per push ever made.
   `-prune` also drops objects no ref reaches, such as a leaked secret that
   was force-pushed away.
@@ -41,9 +41,15 @@ gateway:  git ──▶ git-remote-0g ──HTTPS, signed──▶ 0github-gatew
 
 Download the archive for your computer from
 [Releases](https://github.com/0gfoundation/0github/releases) (macOS on
-Apple silicon or Intel, Linux on x86-64 or arm64), and put `git-0g` and
-`git-remote-0g` on your PATH. On macOS, the binaries are unsigned:
-`xattr -d com.apple.quarantine` them first. Then `git-0g login -gateway
+Apple silicon or Intel, Linux on x86-64 or arm64), and put `0git` and
+`git-remote-0g` on your PATH. `0git` is the command you run; git runs
+`git-remote-0g` itself for `0g://` URLs (git finds it by that name).
+
+`0git` is also git: its own commands are `login`, `org`, `repo`,
+`repack` and `version`, and everything else goes to git unchanged
+(`0git commit`, `0git push`, `0git log`). `0git clone <namespace>/<repo>`
+clones `0g://<namespace>/<repo>`. Plain `git` works just as well. On macOS, the binaries are unsigned:
+`xattr -d com.apple.quarantine` them first. Then `0git login -gateway
 https://<site>` once per computer.
 
 To publish a release, push a tag: `git tag v0.1.0 && git push origin
@@ -54,7 +60,7 @@ is a prerelease.
 ## Build and test
 
 ```bash
-go build -o bin/ ./cmd/...           # git-remote-0g, git-0g and 0github-gateway
+go build -o bin/ ./cmd/...           # git-remote-0g, 0git and 0github-gateway
 go test -race ./...                  # unit tests and real-git end-to-end tests, local backend
 ```
 
@@ -120,7 +126,7 @@ repository, and whoever uploads pays. The gateway puts repositories under
 
 - **Every repository lives under an organization** (`<org>/<name>`). An
   organization is a 0G account: an org account, or a person's personal
-  account (`git-0g org create -personal`).
+  account (`0git org create -personal`).
 - **The organization pays.** Its account owns its KV stream, which holds all
   its repositories' metadata, and every pack its members push. The gateway's
   own `zg_kv` instance is a writer of each organization's stream, and 0G
@@ -153,7 +159,7 @@ GIT_0G_KEY_FILE=gateway.key 0github-gateway -listen 127.0.0.1:8080 \
 # computer and namespace, approve the code it shows on the web page; it saves
 # a push key and sets zerog.<namespace>.keyFile. Revoke keys on the web
 # page's Keys.
-git-0g login -gateway https://git.example.com [namespace]
+0git login -gateway https://git.example.com [namespace]
 git push 0g://ada/notes main
 
 # without one, by wallet and keys registered at 0G yourself:
@@ -163,18 +169,18 @@ git config --global zerog.acme.keyFile  ~/acme.key          # your storage key o
 
 # an owner, once: makes acme's stream with the storage key, makes the
 # gateway a writer of it, and registers it
-git-0g org create acme
-git-0g org add    acme 0xBob… member                         # member | admin | owner
-git-0g org remove acme 0xBob…
+0git org create acme
+0git org add    acme 0xBob… member                         # member | admin | owner
+0git org remove acme 0xBob…
 
 # a member, once per organization (after `client register` at 0G with the org's account)
-git-0g org link acme
+0git org link acme
 
-git-0g repo create          0g://acme/app
-git-0g repo create -private 0g://acme/secret
-git-0g repo grant     0g://acme/app 0xCarol… admin            # a repository role above the org's
-git-0g repo protect   0g://acme/app refs/heads/main           # or a prefix: refs/tags/*
-git-0g org show acme
+0git repo create          0g://acme/app
+0git repo create -private 0g://acme/secret
+0git repo grant     0g://acme/app 0xCarol… admin            # a repository role above the org's
+0git repo protect   0g://acme/app refs/heads/main           # or a prefix: refs/tags/*
+0git org show acme
 git clone 0g://acme/app && git push                          # as before
 ```
 
@@ -221,7 +227,7 @@ ways:
 
 - **Give the gateway a maintenance key.** At 0G's account service, make a
   service principal of the organization's account and a management key of
-  it holding `keys:create`. Then run `git-0g org maintenance acme <principal
+  it holding `keys:create`. Then run `0git org maintenance acme <principal
   id> mgmt.key` as an owner. The gateway draws a key, registers it with the
   management key (used once, never kept), checks with 0G that the key is
   the organization's, and keeps it on its disk (`-maint-dir`, mode 600).
@@ -232,7 +238,7 @@ ways:
     new content key, its KV values and name too;
   - deletes replaced packs, and packs that refused pushes left behind,
     once the grace period (`-grace`) has passed.
-- **Repack as an admin:** `git-0g repack 0g://acme/app`. The gateway builds
+- **Repack as an admin:** `0git repack 0g://acme/app`. The gateway builds
   (and seals) the merged pack, your storage key stores it and deletes what
   is due, and the gateway records both. This works whether or not the
   organization gave a maintenance key.
@@ -304,7 +310,7 @@ it. Then:
   account) opens 0G Pay's checkout on Stripe; 0github never sees the card,
   and the balance shows the money within a minute.
 - **Members and repository roles** take usernames. Pushing takes a push
-  key: a storage key of the namespace's account (`git-0g login`, next).
+  key: a storage key of the namespace's account (`0git login`, next).
 
 The gateway calls the account service on your behalf (it answers no other
 site's browser). Your 0G session is sealed in an `HttpOnly` cookie with a
@@ -329,7 +335,7 @@ Once signed in, a person can:
 - on a repository's **Settings** tab, add or remove writers and admins, and
   protect or unprotect refs.
 
-The same rules apply as for `git-0g`: they are enforced by the gateway, in
+The same rules apply as for `0git`: they are enforced by the gateway, in
 the KV transaction, not by the page. A writer sees the
 **People** tab read-only, and a forged form gets "permission denied".
 Pushing stays with `git`.
@@ -356,9 +362,9 @@ How it is secured:
 ## Repacking
 
 ```bash
-git-0g repack 0g://alice/hello          # merge its packs (if it has 2 or more)
-git-0g repack -all                      # every repository in the stream, e.g. from cron
-git-0g repack -prune 0g://alice/hello   # also drop objects no ref reaches
+0git repack 0g://alice/hello          # merge its packs (if it has 2 or more)
+0git repack -all                      # every repository in the stream, e.g. from cron
+0git repack -prune 0g://alice/hello   # also drop objects no ref reaches
 ```
 
 A repack downloads the live packs into a scratch bare repository and checks
@@ -383,7 +389,7 @@ the result, and swaps it in with one KV transaction:
   in-flight push depends on. Two counters prevent this. A pruning swap
   commits only if no push landed since its snapshot (`pushes`), and it bumps
   the prune generation (`gen`). A push listed at an older generation is
-  refused with `fetch first`, and simply pushing again works. `git-0g`
+  refused with `fetch first`, and simply pushing again works. `0git`
   retries a stale repack once.
 
 The repacker's key pays for the repacked pack and can delete only packs it
@@ -460,7 +466,7 @@ A repository name may not contain the segments `HEAD`, `ref`, `pack`,
   not the repository. Every page view reads the repository from KV, and the
   home page reads every repository, which won't scale without a cache.
   A web session is a 24-hour bearer cookie, weaker than the per-request
-  signatures `git-0g` uses. Single use of a sign-in nonce is remembered per
+  signatures `0git` uses. Single use of a sign-in nonce is remembered per
   gateway instance. Ownership transfer and repository deletion are not
   available in the UI either.
 - **Who pays.** Behind a gateway, the gateway's key pays for every pack and

@@ -91,7 +91,7 @@ func (r *rig) wallet(k *ecdsa.PrivateKey) *Gateway {
 	return g
 }
 
-// createOrg does what `git-0g org create` does.
+// createOrg does what `0git org create` does.
 func (r *rig) createOrg(name string, wallet, storage *ecdsa.PrivateKey) error {
 	ctx := context.Background()
 	admin := r.s.As(storage)

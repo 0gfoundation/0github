@@ -80,7 +80,7 @@ type Server struct {
 	locks      sync.Map // repository → *sync.Mutex
 	sess       sessions
 	mailLimit  limiter   // sign-in codes asked for, per client
-	logins     loginBook // git-0g logins waiting (login.go)
+	logins     loginBook // 0git logins waiting (login.go)
 	loginLimit limiter   // logins started, per client
 }
 

@@ -1,6 +1,6 @@
 // Package gateway is 0github's HTTP gateway: the one writer of every
 // organization's KV stream, which enforces permissions on users' behalf,
-// and the client git-remote-0g and git-0g use to reach it.
+// and the client git-remote-0g and 0git use to reach it.
 //
 // The gateway uploads nothing and holds no key of any organization's
 // account. Members upload packs with their own storage keys, into their

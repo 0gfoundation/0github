@@ -17,7 +17,7 @@ import (
 	"github.com/0gfoundation/0github/internal/gitx"
 )
 
-// loginCmd is `git-0g login [-gateway <url>] [-dir <dir>] [namespace]`: it
+// loginCmd is `0git login [-gateway <url>] [-dir <dir>] [namespace]`: it
 // makes a push key on this computer, has the person approve it on the
 // gateway's web page, signed in, for a namespace, and saves it there for
 // git push (zerog.<namespace>.keyFile, in the global git config).
@@ -29,7 +29,7 @@ func loginCmd(args []string, stdout io.Writer) error {
 		return err
 	}
 	if fs.NArg() > 1 {
-		return fmt.Errorf("usage: git-0g login [-gateway <url>] [-dir <dir>] [namespace]")
+		return fmt.Errorf("usage: 0git login [-gateway <url>] [-dir <dir>] [namespace]")
 	}
 	g := &gitx.Git{Stderr: os.Stderr}
 	url := *gw

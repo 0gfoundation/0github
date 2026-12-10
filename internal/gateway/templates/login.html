@@ -19,11 +19,11 @@
     {{end}}
     <button class="btn" name="action" value="deny">Deny</button>
   </form>
-  <p class="muted small center" style="margin:14px 0 0">Didn't just run <span class="mono">git-0g login</span>? Deny it.</p>
+  <p class="muted small center" style="margin:14px 0 0">Didn't just run <span class="mono">0git login</span>? Deny it.</p>
 {{else}}
   <h1>Connect a computer</h1>
-  {{if $d.Missing}}<p class="sub">No login is waiting for <b class="mono">{{$d.Code}}</b>. Codes expire after 10 minutes: run <span class="mono">git-0g login</span> again.</p>
-  {{else}}<p class="sub">Enter the code <span class="mono">git-0g login</span> shows.</p>{{end}}
+  {{if $d.Missing}}<p class="sub">No login is waiting for <b class="mono">{{$d.Code}}</b>. Codes expire after 10 minutes: run <span class="mono">0git login</span> again.</p>
+  {{else}}<p class="sub">Enter the code <span class="mono">0git login</span> shows.</p>{{end}}
   <form method="get" action="/-/login">
     <input type="text" id="code" name="code" required autofocus autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX" class="mono" aria-label="Code" style="text-align:center;font-size:18px;letter-spacing:3px">
     <button class="btn primary">Continue</button>

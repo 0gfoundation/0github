@@ -1,7 +1,7 @@
 name: release
 
 # Push a tag like v0.1.0 to publish a GitHub release with the client tools
-# (git-0g, git-remote-0g) for macOS and Linux and the gateway for Linux.
+# (0git, git-remote-0g) for macOS and Linux and the gateway for Linux.
 on:
   push:
     tags: ['v*']

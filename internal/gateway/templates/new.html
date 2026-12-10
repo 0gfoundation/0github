@@ -6,7 +6,7 @@
 {{else if not .Data.Namespaces}}
 <div class="box"><div class="empty"><div class="ico">{{template "i-user"}}</div>
   {{if .Email}}{{if not .Username}}<h2>Choose a username first</h2><p class="muted">Or create an organization.</p><a class="btn primary" href="/-/welcome">Choose a username</a>{{else}}<h2>Nowhere to create it</h2>{{end}} <a class="btn" href="/-/orgs/new">New organization</a>
-  {{else}}<h2>No organization yet</h2><p class="muted">Create one with <code>git-0g org create &lt;name&gt;</code>, or ask an owner to add you.</p>{{end}}</div></div>
+  {{else}}<h2>No organization yet</h2><p class="muted">Create one with <code>0git org create &lt;name&gt;</code>, or ask an owner to add you.</p>{{end}}</div></div>
 {{else}}
 <div class="box">
   <form method="post" action="/-/new" class="pad" style="padding:24px">

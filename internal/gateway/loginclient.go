@@ -16,7 +16,7 @@ import (
 	"github.com/0gfoundation/0github/internal/repo"
 )
 
-// Login pairs key with the person's web sign-in at the gateway (git-0g
+// Login pairs key with the person's web sign-in at the gateway (0git
 // login): show tells them where to go and which code to check; once they
 // approve, key signs its registration in the namespace's 0G account, and
 // the gateway registers and links it. hint is the namespace to offer first
@@ -43,7 +43,7 @@ func Login(ctx context.Context, base string, key *ecdsa.PrivateKey, host, hint s
 			break
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("not approved within %v: run git-0g login again", time.Duration(st.ExpiresIn)*time.Second)
+			return nil, fmt.Errorf("not approved within %v: run 0git login again", time.Duration(st.ExpiresIn)*time.Second)
 		}
 		select {
 		case <-ctx.Done():

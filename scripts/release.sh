@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds release archives into dist/: the client tools (git-0g and
+# Builds release archives into dist/: the client tools (0git and
 # git-remote-0g) for macOS and Linux, and the gateway for Linux, with
 # SHA256SUMS. Usage: scripts/release.sh <version, e.g. v0.1.0>
 set -euo pipefail
@@ -13,24 +13,24 @@ pack() { # name dir
 
 for t in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
   os=${t%/*} arch=${t#*/}
-  n="git-0g-$version-$os-$arch"
+  n="0git-$version-$os-$arch"
   mkdir -p "dist/$n"
-  CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags="$ldflags" -o "dist/$n/" ./cmd/git-0g ./cmd/git-remote-0g
+  CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags="$ldflags" -o "dist/$n/" ./cmd/0git ./cmd/git-remote-0g
   cp LICENSE "dist/$n/"
   {
     echo "0github command-line tools $version ($os/$arch)"
     echo
-    echo "  git-0g          log in (once per computer), manage organizations and repositories"
+    echo "  0git            log in (once per computer), manage organizations and repositories"
     echo "  git-remote-0g   lets git clone, fetch and push 0g:// URLs"
     echo
     echo "Install: put both on your PATH, e.g."
-    echo "  sudo install -m 755 git-0g git-remote-0g /usr/local/bin/"
+    echo "  sudo install -m 755 0git git-remote-0g /usr/local/bin/"
     if [ "$os" = darwin ]; then
-      echo "  sudo xattr -d com.apple.quarantine /usr/local/bin/git-0g /usr/local/bin/git-remote-0g   # unsigned: let macOS run them"
+      echo "  sudo xattr -d com.apple.quarantine /usr/local/bin/0git /usr/local/bin/git-remote-0g   # unsigned: let macOS run them"
     fi
     echo
     echo "Then:"
-    echo "  git-0g login -gateway https://<your 0github site>   # approve the code in your browser"
+    echo "  0git login -gateway https://<your 0github site>   # approve the code in your browser"
     echo "  git clone 0g://<namespace>/<repository>"
   } > "dist/$n/INSTALL.txt"
   pack "$n"

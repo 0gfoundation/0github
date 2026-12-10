@@ -25,7 +25,7 @@ import (
 
 // The web UI: a read-only repository browser over the gateway's mirrors.
 // Pages are rendered on the server with html/template, which escapes every
-// value. Writes stay with git and git-0g.
+// value. Writes stay with git and 0git.
 //
 //	GET /                                  organizations and their repositories
 //	GET /{org}                             an organization: repositories, members

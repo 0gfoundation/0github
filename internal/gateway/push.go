@@ -77,7 +77,7 @@ func (s *Server) doPush(r *http.Request) (result *PushResponse, _ error) {
 		return nil, err
 	}
 	if c.KeyOrg != t.org.Name {
-		return nil, fail(http.StatusForbidden, "permission denied: push with a storage key of %s's account, linked with `git-0g org link %s`", t.org.Name, t.org.Name)
+		return nil, fail(http.StatusForbidden, "permission denied: push with a storage key of %s's account, linked with `0git org link %s`", t.org.Name, t.org.Name)
 	}
 
 	req, stored, storedSHA, err := s.unframe(body, n)

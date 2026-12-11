@@ -90,6 +90,7 @@ else
 				sudo=sudo
 			elif [ -e /dev/tty ] && (: </dev/tty) 2>/dev/null; then
 				say "Installing in $dir takes sudo (Ctrl-C and set INSTALL_DIR to choose another folder)."
+				# shellcheck disable=SC2024 # the terminal is for sudo's prompt
 				if sudo -v </dev/tty; then
 					sudo=sudo
 				fi

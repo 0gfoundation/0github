@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -295,9 +297,83 @@ func (s *Server) resolve(ctx context.Context, orgName, repoName string) (*target
 		return nil, err
 	}
 	name := orgName + "/" + repoName
-	return &target{org: rec, rr: rr, name: name, ring: ring, rp: &repo.Repo{
+	t := &target{org: rec, rr: rr, name: name, ring: ring, rp: &repo.Repo{
 		Name: name, Key: rr.ID, Codec: codec, KV: store.On(s.Streams, rec.Stream), Blobs: s.Blobs, Now: s.Now,
-	}}, nil
+	}}
+	if t.private() {
+		t.rp.Guard = t.keyCurrent
+	}
+	return t, nil
+}
+
+// errKeyChanged refuses a write sealed under a key that is no longer the
+// organization's current one: a member was removed since the repository
+// was read. The write is retried after re-sealing (writable).
+var errKeyChanged = fail(http.StatusConflict, "the organization's key changed just now: try again")
+
+// keyCurrent checks, in a write's transaction, that the key t's values are
+// sealed with is the organization's current one and the repository's
+// record: if a removal or a re-seal committed since t was resolved, the
+// write is refused rather than sealed under a key a removed member holds.
+func (t *target) keyCurrent(ctx context.Context, tx store.Tx) error {
+	b, found, err := tx.Get(ctx, []byte("crypt/current"))
+	if err != nil {
+		return err
+	}
+	if found {
+		cur, err := strconv.ParseUint(string(b), 10, 32)
+		if err != nil {
+			return err
+		}
+		if uint32(cur) != t.rr.Epoch {
+			return errKeyChanged
+		}
+	}
+	b, found, err = tx.Get(ctx, []byte("repo/"+t.rr.ID))
+	if err != nil {
+		return err
+	}
+	if !found {
+		return repo.ErrNoRepo
+	}
+	var rr org.RepoRec
+	if err := json.Unmarshal(b, &rr); err != nil {
+		return err
+	}
+	if rr.Epoch != t.rr.Epoch {
+		return errKeyChanged
+	}
+	return nil
+}
+
+// writable is readable, for a write: a private repository still sealed
+// under an older key (a member was removed) is re-sealed under the current
+// one first, so what is written next is sealed from the removed member.
+func (s *Server) writable(ctx context.Context, c caller, orgName, repoName string) (*target, error) {
+	t, err := s.readable(ctx, c, orgName, repoName)
+	if err != nil {
+		return nil, err
+	}
+	return s.current(ctx, t)
+}
+
+// current re-seals t if its key is not the current one, and resolves it
+// again.
+func (s *Server) current(ctx context.Context, t *target) (*target, error) {
+	for range 3 {
+		if e := t.ring.Epochs(); !t.private() || len(e) == 0 || t.rr.Epoch >= e[0] {
+			return t, nil
+		}
+		if err := s.reseal(ctx, t); err != nil {
+			return nil, fmt.Errorf("re-sealing %s under the current key: %w", t.name, err)
+		}
+		orgName, short, _ := strings.Cut(t.name, "/")
+		var err error
+		if t, err = s.resolve(ctx, orgName, short); err != nil {
+			return nil, err
+		}
+	}
+	return t, nil
 }
 
 // orgRole is user's role in rec ("" for none).
@@ -605,7 +681,7 @@ func (s *Server) repoMembers(w http.ResponseWriter, r *http.Request) {
 	c, err := s.authJSON(r, &req)
 	var t *target
 	if err == nil {
-		t, err = s.readable(r.Context(), c, r.PathValue("org"), r.PathValue("name"))
+		t, err = s.writable(r.Context(), c, r.PathValue("org"), r.PathValue("name"))
 	}
 	if err == nil {
 		var role repo.Role
@@ -623,7 +699,7 @@ func (s *Server) protect(w http.ResponseWriter, r *http.Request) {
 	c, err := s.authJSON(r, &req)
 	var t *target
 	if err == nil {
-		t, err = s.readable(r.Context(), c, r.PathValue("org"), r.PathValue("name"))
+		t, err = s.writable(r.Context(), c, r.PathValue("org"), r.PathValue("name"))
 	}
 	if err == nil {
 		err = s.editRepoACL(r.Context(), t, c, func(acl *repo.ACL, _ repo.Role) error {
@@ -636,7 +712,7 @@ func (s *Server) protect(w http.ResponseWriter, r *http.Request) {
 // editRepoACL changes a repository's ACL on c's authority, its effective
 // role read in the same transaction.
 func (s *Server) editRepoACL(ctx context.Context, t *target, c caller, fn func(*repo.ACL, repo.Role) error) error {
-	return t.rp.KV.Update(ctx, func(tx store.Tx) error {
+	return t.rp.Update(ctx, func(tx store.Tx) error {
 		acl, err := t.rp.ReadACL(ctx, tx)
 		if err != nil {
 			return err
@@ -647,6 +723,9 @@ func (s *Server) editRepoACL(ctx context.Context, t *target, c caller, fn func(*
 		role, err := memberRoleIn(ctx, tx, c.User)
 		if err != nil {
 			return err
+		}
+		if t.private() && role == "" {
+			return fmt.Errorf("%w: %s", repo.ErrNoRepo, t.name)
 		}
 		by := effective(acl, role, c.User)
 		if by < repo.RoleAdmin {
@@ -706,13 +785,15 @@ func (s *Server) seenFile(t *target) string {
 	return filepath.Join(s.mirrorDir(t), "0g-seen")
 }
 
-// complete reports whether the mirror holds every ref's object.
+// complete reports whether the mirror holds everything each ref reaches,
+// history included: a present tip whose parent is in a pack the seen file
+// wrongly skipped is not complete.
 func complete(g *gitx.Git, st *repo.State) bool {
 	oids := make([]string, 0, len(st.Refs))
 	for _, e := range st.Refs {
 		oids = append(oids, e.OID)
 	}
-	return g.HasAll(oids)
+	return g.ConnectedTo(oids) == nil
 }
 
 // mirror brings the repository's mirror up to date with st (listing again
@@ -730,7 +811,7 @@ func (s *Server) mirror(ctx context.Context, t *target, st *repo.State) (*gitx.G
 		if err == nil && !complete(g, st) {
 			// The seen file trusted a pruned repack's coverage (recorded
 			// before packs were marked Pruned): download every pack again.
-			s.logf("mirror %s: a ref's commit is missing; downloading every pack again", t.name)
+			s.logf("mirror %s: objects are missing; downloading every pack again", t.name)
 			err = packsync.Resync(ctx, g, s.tmpDir(), s.seenFile(t), st.Packs, s.packGetter(t, st), nil)
 		}
 		if err == nil {

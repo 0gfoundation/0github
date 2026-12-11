@@ -62,26 +62,47 @@ fi
 
 tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
 
+# put installs both programs in $1, with $2 (sudo or nothing) in front.
+put() {
+	$2 mkdir -p "$1" 2>/dev/null || return 1
+	for p in 0git git-remote-0g; do
+		$2 install -m 755 "$tmp/$name/$p" "$1/$p" 2>/dev/null || {
+			$2 cp "$tmp/$name/$p" "$1/$p" && $2 chmod 755 "$1/$p"
+		} 2>/dev/null || return 1
+	done
+}
+
 dir="${INSTALL_DIR:-}"
-sudo=""
-if [ -z "$dir" ]; then
-	dir=/usr/local/bin
+if [ -n "$dir" ]; then
+	# Where it was asked to go, or nowhere.
+	put "$dir" "" || die "could not write to $dir (set INSTALL_DIR to a folder you own)"
+else
+	dir="${ZEROGIT_SYSTEM_DIR:-/usr/local/bin}" # overridden by tests only
+	sudo=""
 	if [ ! -w "$dir" ]; then
 		# sudo asks for a password on the terminal, even when this script
-		# is piped in; with no terminal, install for this user instead.
-		if command -v sudo >/dev/null 2>&1 && { sudo -n true 2>/dev/null || { [ -e /dev/tty ] && (: </dev/tty) 2>/dev/null; }; }; then
-			sudo=sudo
-		else
-			dir="$HOME/.local/bin"
+		# is piped in. A terminal does not mean this user may use sudo:
+		# sudo -v finds out, and on any failure (no terminal, no sudo, not
+		# allowed, a wrong password) the programs go in ~/.local/bin.
+		sudo=none
+		if command -v sudo >/dev/null 2>&1; then
+			if sudo -n true 2>/dev/null; then
+				sudo=sudo
+			elif [ -e /dev/tty ] && (: </dev/tty) 2>/dev/null; then
+				say "Installing in $dir takes sudo (Ctrl-C and set INSTALL_DIR to choose another folder)."
+				# shellcheck disable=SC2024 # the terminal is for sudo's prompt
+				if sudo -v </dev/tty; then
+					sudo=sudo
+				fi
+			fi
 		fi
 	fi
+	if [ "$sudo" = none ] || ! put "$dir" "$sudo"; then
+		dir="$HOME/.local/bin"
+		say "Installing in $dir instead."
+		put "$dir" "" || die "could not write to $dir (set INSTALL_DIR to a folder you own)"
+	fi
 fi
-$sudo mkdir -p "$dir"
-for p in 0git git-remote-0g; do
-	$sudo install -m 755 "$tmp/$name/$p" "$dir/$p" 2>/dev/null || {
-		$sudo cp "$tmp/$name/$p" "$dir/$p" && $sudo chmod 755 "$dir/$p"
-	} || die "could not write $dir/$p (set INSTALL_DIR to a folder you own)"
-done
 say "Installed 0git and git-remote-0g $version in $dir."
 
 case ":$PATH:" in

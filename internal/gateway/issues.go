@@ -293,14 +293,24 @@ func issueGuard(r *http.Request, t *target, tx store.Tx, user string) (repo.Role
 	if err != nil {
 		return 0, err
 	}
+	if t.private() && orgRole == "" {
+		// Removed from the organization since the repository was read:
+		// whatever their issues or repository role, they write no more.
+		return 0, fmt.Errorf("%w: %s", repo.ErrNoRepo, t.name)
+	}
 	return effective(acl, orgRole, user), nil
 }
 
 // issuePost counts a post by someone without a role in the repository:
-// false once they reached issuePosts this hour.
-func (s *Server) issuePost(t *target, user string) bool {
+// false once they reached issuePosts this hour. refund takes it back, for
+// a post that was not stored.
+func (s *Server) issuePost(t *target, user string) (ok bool, refund func()) {
 	s.issueOnce.Do(func() { s.issueLimit.n, s.issueLimit.window = issuePosts, time.Hour })
-	return s.issueLimit.allow(repo.UserID(user)+" "+t.org.Name+"/"+t.rr.ID, s.now())
+	who, now := repo.UserID(user)+" "+t.org.Name+"/"+t.rr.ID, s.now()
+	if !s.issueLimit.allow(who, now) {
+		return false, nil
+	}
+	return true, func() { s.issueLimit.refund(who, now) }
 }
 
 var errTooMany = fmt.Errorf("you posted %d issues and comments here in the last hour: wait a while, or ask to be added to the repository", issuePosts)
@@ -311,29 +321,41 @@ func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []str
 		return
 	}
 	ctx := r.Context()
-	t, err := s.readable(ctx, caller{Signer: user, User: user}, r.PathValue("ns"), r.PathValue("name"))
+	t, err := s.writable(ctx, caller{Signer: user, User: user}, r.PathValue("ns"), r.PathValue("name"))
 	if err != nil {
-		http.NotFound(w, r)
+		if errors.Is(err, repo.ErrNoRepo) {
+			http.NotFound(w, r)
+		} else {
+			s.uiError(w, err)
+		}
 		return
 	}
 	me := repo.UserID(user)
 	base := "/" + t.name + "/-/issues"
-	// counted makes the limit count a post once, though its transaction
-	// may run again on a conflict.
-	counted := false
+	// refund, once a post is counted, makes the limit count it once
+	// though its transaction may run again on a conflict, and takes it
+	// back if the post is not stored after all.
+	var refund func()
+	defer func() {
+		if refund != nil && err != nil {
+			refund()
+		}
+	}()
 	limit := func(role repo.Role) error {
-		if role >= repo.RoleWriter || counted {
+		if role >= repo.RoleWriter || refund != nil {
 			return nil
 		}
-		if !s.issuePost(t, user) {
+		ok, back := s.issuePost(t, user)
+		if !ok {
 			return errTooMany
 		}
-		counted = true
+		refund = back
 		return nil
 	}
 
 	if len(rest) == 0 || (len(rest) == 1 && rest[0] == "") {
-		n, err := t.rp.OpenIssue(ctx, me, r.PostFormValue("title"), normalizeText(r.PostFormValue("body")), func(tx store.Tx) error {
+		var n int
+		n, err = t.rp.OpenIssue(ctx, me, r.PostFormValue("title"), normalizeText(r.PostFormValue("body")), func(tx store.Tx) error {
 			role, err := issueGuard(r, t, tx, user)
 			if err != nil {
 				return err
@@ -373,6 +395,9 @@ func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []str
 				body := normalizeText(r.PostFormValue("body"))
 				var evs []repo.IssueEvent
 				if strings.TrimSpace(body) != "" {
+					if err := repo.CheckIssueText(body, false); err != nil {
+						return nil, err // before it counts as a post
+					}
 					if is.Locked && role < repo.RoleWriter {
 						return nil, errors.New("this issue is locked: only people who can push here comment on it")
 					}

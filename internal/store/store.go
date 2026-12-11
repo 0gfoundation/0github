@@ -49,6 +49,8 @@ type KeyValue struct {
 
 // KV is one stream of a key-value store with serializable transactions.
 type KV interface {
+	// Read reads one key as of the latest commit, outside a transaction.
+	Read(ctx context.Context, key []byte) (value []byte, found bool, err error)
 	// Scan returns every live key with this prefix, in key order, as of the
 	// latest commit.
 	Scan(ctx context.Context, prefix []byte) ([]KeyValue, error)
@@ -99,6 +101,8 @@ func (s *StreamID) UnmarshalText(b []byte) error {
 // write several of them at once: one commit, billed to each stream's owning
 // account in proportion to what it wrote there.
 type Streams interface {
+	// Read reads one key of stream s as of the latest commit.
+	Read(ctx context.Context, s StreamID, key []byte) (value []byte, found bool, err error)
 	Scan(ctx context.Context, s StreamID, prefix []byte) ([]KeyValue, error)
 	Update(ctx context.Context, fn func(tx MultiTx) error) error
 }
@@ -119,6 +123,10 @@ func On(m Streams, s StreamID) KV { return onStream{m, s} }
 type onStream struct {
 	m Streams
 	s StreamID
+}
+
+func (o onStream) Read(ctx context.Context, key []byte) ([]byte, bool, error) {
+	return o.m.Read(ctx, o.s, key)
 }
 
 func (o onStream) Scan(ctx context.Context, prefix []byte) ([]KeyValue, error) {

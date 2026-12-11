@@ -287,6 +287,20 @@ func (l *limiter) allow(client string, now time.Time) bool {
 	return true
 }
 
+// refund takes back an event allow counted at at: the action it allowed
+// did not happen.
+func (l *limiter) refund(client string, at time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	ts := l.seen[client]
+	for i := len(ts) - 1; i >= 0; i-- {
+		if ts[i].Equal(at) {
+			l.seen[client] = append(ts[:i:i], ts[i+1:]...)
+			return
+		}
+	}
+}
+
 // clientIP is the browser's address: the proxy's last X-Forwarded-For hop
 // when the request came from a loopback proxy (Caddy), else the peer.
 func clientIP(r *http.Request) string {

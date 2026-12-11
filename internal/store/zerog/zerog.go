@@ -236,6 +236,18 @@ func (s *Store) needKV() error {
 	return nil
 }
 
+// Read reads one key at the layout's latest commit.
+func (s *Store) Read(ctx context.Context, id store.StreamID, key []byte) ([]byte, bool, error) {
+	if err := s.needKV(); err != nil {
+		return nil, false, err
+	}
+	v, err := s.kv.Get(ctx, id, key, sdk.Fresh())
+	if err != nil {
+		return nil, false, err
+	}
+	return v.Value, v.Found, nil
+}
+
 // Scan reads the prefix at the layout's latest commit.
 func (s *Store) Scan(ctx context.Context, id store.StreamID, prefix []byte) ([]store.KeyValue, error) {
 	if err := s.needKV(); err != nil {

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -138,10 +139,54 @@ func TestInstallScript(t *testing.T) {
 	r.gw.PublicURL = "https://git.example.org"
 	code, h, body := r.get("/install.sh")
 	if code != 200 || !strings.HasPrefix(h.Get("Content-Type"), "text/x-shellscript") || !strings.Contains(body, "ZEROGIT_GATEWAY='https://git.example.org'") ||
-		!strings.Contains(body, "raw.githubusercontent.com/0gfoundation/0github/main/install.sh | sh") {
+		!strings.Contains(body, "curl -fsSL "+installerURL+" -o \"$script\"") || strings.Contains(body, "| sh") {
 		t.Fatalf("install.sh: %d %v\n%s", code, h, body)
 	}
 	if got := safeSite("http://evil';rm -rf ~;'x"); strings.ContainsAny(got, "'; ~") {
 		t.Fatalf("safeSite let through: %q", got)
+	}
+}
+
+// Issue #32: the wrapper runs the installer only once it is downloaded
+// whole, and fails when the download fails (piped into sh, it exited 0).
+func TestInstallScriptRuns(t *testing.T) {
+	r := newRig(t)
+	r.gw.PublicURL = "https://git.example.org"
+	_, _, body := r.get("/install.sh")
+	dir := t.TempDir()
+	wrapper := filepath.Join(dir, "wrapper.sh")
+	os.WriteFile(wrapper, []byte(body), 0o644)
+	bin := filepath.Join(dir, "bin")
+	os.MkdirAll(bin, 0o755)
+	marker := filepath.Join(dir, "ran")
+	// curl serves an installer that records the site it was given, or
+	// fails as curl -f does on an HTTP error.
+	os.WriteFile(filepath.Join(bin, "curl"), []byte(`#!/bin/sh
+[ -n "${CURL_FAIL:-}" ] && exit 22
+while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
+printf 'echo "$ZEROGIT_GATEWAY" > `+marker+`\n' > "$out"
+`), 0o755)
+	run := func(env ...string) (string, error) {
+		c := exec.Command("sh", wrapper)
+		c.Env = append([]string{"PATH=" + bin + ":/usr/bin:/bin", "TMPDIR=" + dir}, env...)
+		out, err := c.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := run(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if b, _ := os.ReadFile(marker); strings.TrimSpace(string(b)) != "https://git.example.org" {
+		t.Fatalf("installer not run with the site: %q", b)
+	}
+	os.Remove(marker)
+	out, err := run("CURL_FAIL=1")
+	if err == nil {
+		t.Fatalf("a failed download exited 0:\n%s", out)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("ran an installer it could not download")
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "0git-install.*")); len(left) != 0 {
+		t.Fatalf("left %v", left)
 	}
 }

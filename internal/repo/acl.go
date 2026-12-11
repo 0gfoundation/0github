@@ -142,7 +142,7 @@ func (r *Repo) Create(ctx context.Context, caller string) error {
 	if caller == "" || !strings.Contains(r.Name, "/") {
 		return fmt.Errorf("repo: create %q: want <namespace>/<name> and a caller", r.Name)
 	}
-	return r.KV.Update(ctx, func(tx store.Tx) error {
+	return r.Update(ctx, func(tx store.Tx) error {
 		v, found, err := tx.Get(ctx, nsKey(namespaceOf(r.Name)))
 		if err != nil {
 			return err
@@ -221,7 +221,7 @@ func (r *Repo) WriteACL(tx store.Tx, acl *ACL) error {
 }
 
 func (r *Repo) editACL(ctx context.Context, caller string, fn func(*ACL, Role) error) error {
-	return r.KV.Update(ctx, func(tx store.Tx) error {
+	return r.Update(ctx, func(tx store.Tx) error {
 		acl, err := r.readACL(ctx, tx)
 		if err != nil {
 			return err

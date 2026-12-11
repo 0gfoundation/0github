@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -132,6 +133,10 @@ func (s *Server) doSetupMaintenance(ctx context.Context, c caller, orgName strin
 	if req.Principal == "" || req.MgmtKey == "" {
 		return nil, fail(http.StatusBadRequest, "name the service principal and give its management key")
 	}
+	// One rotation at a time on this instance (dropMaintKeys stays safe
+	// across instances: it removes only files known to be obsolete).
+	unlock := s.lock("maint/" + rec.Name)
+	defer unlock()
 	k, err := crypto.GenerateKey()
 	if err != nil {
 		return nil, err
@@ -165,26 +170,57 @@ func (s *Server) doSetupMaintenance(ctx context.Context, c caller, orgName strin
 		return nil, err
 	}
 	mt := org.Maint{Address: me.Address, Principal: me.Principal, Since: s.now().Unix()}
-	if err := s.Streams.Update(ctx, func(tx store.MultiTx) error { return org.PutMaint(tx, *rec, mt) }); err != nil {
+	var replaced *org.Maint // the key this rotation replaced, read in its transaction
+	err = s.Streams.Update(ctx, func(tx store.MultiTx) error {
+		replaced = nil
+		b, found, err := tx.Get(ctx, rec.Stream, []byte("maint"))
+		if err != nil {
+			return err
+		}
+		if found {
+			replaced = new(org.Maint)
+			if err := json.Unmarshal(b, replaced); err != nil {
+				return err
+			}
+		}
+		return org.PutMaint(tx, *rec, mt)
+	})
+	if err != nil {
 		// The commit may still have landed (an outcome 0G could not
-		// confirm): keep both keys' files. agent loads the recorded one,
-		// and the next rotation that succeeds removes the other.
-		return nil, fmt.Errorf("recording the new maintenance key (both keys are kept until a rotation succeeds): %w", err)
+		// confirm): keep both keys' files. agent loads the recorded one.
+		return nil, fmt.Errorf("recording the new maintenance key (both keys are kept): %w", err)
 	}
-	s.dropMaintKeys(rec.Name, me.Address)
+	s.dropMaintKeys(rec.Name, me.Address, replaced)
 	return &mt, nil
 }
 
-// dropMaintKeys removes the organization's maintenance key files but the
-// recorded key's (left by replaced keys and by rotations that failed).
-func (s *Server) dropMaintKeys(orgName, keep string) {
+// staleKeyAge is how old a maintenance key file that is neither recorded
+// nor just replaced must be before a rotation removes it: a file that young
+// may be another rotation's, staged and not yet committed.
+const staleKeyAge = time.Hour
+
+// dropMaintKeys removes, after a rotation to keep committed, only key files
+// known to be obsolete: the key it replaced, and files left by rotations
+// that failed long ago. A newer file may be a concurrent rotation's, which
+// may still commit and become the recorded key, so it stays.
+func (s *Server) dropMaintKeys(orgName, keep string, replaced *org.Maint) {
+	if replaced != nil && replaced.Address != keep {
+		os.Remove(s.maintKeyPath(orgName, replaced.Address))
+		if b, err := os.ReadFile(s.legacyMaintKeyPath(orgName)); err == nil {
+			if k, err := crypto.HexToECDSA(strings.TrimSpace(string(b))); err == nil && crypto.PubkeyToAddress(k.PublicKey).Hex() == replaced.Address {
+				os.Remove(s.legacyMaintKeyPath(orgName))
+			}
+		}
+	}
 	files, _ := filepath.Glob(filepath.Join(s.maintDir(), orgName+"-0x*.key"))
 	for _, f := range files {
-		if f != s.maintKeyPath(orgName, keep) {
+		if f == s.maintKeyPath(orgName, keep) {
+			continue
+		}
+		if fi, err := os.Stat(f); err == nil && time.Since(fi.ModTime()) > staleKeyAge {
 			os.Remove(f)
 		}
 	}
-	os.Remove(s.legacyMaintKeyPath(orgName))
 }
 
 // --- repacking ---
@@ -192,7 +228,7 @@ func (s *Server) dropMaintKeys(orgName, keep string) {
 // repackAuth resolves a repository c may repack: its admins, and its
 // organization's owners and admins.
 func (s *Server) repackAuth(ctx context.Context, c caller, orgName, name string) (*target, error) {
-	t, err := s.readable(ctx, c, orgName, name)
+	t, err := s.writable(ctx, c, orgName, name)
 	if err != nil {
 		return nil, err
 	}
@@ -531,11 +567,26 @@ func (s *Server) forget(ctx context.Context, t *target, ids []string) error {
 		return err
 	}
 	return s.Streams.Update(ctx, func(tx store.MultiTx) error {
+		old, err := tx.Scan(ctx, t.org.Stream, []byte(deletedPrefix))
+		if err != nil {
+			return err
+		}
+		for _, kv := range old {
+			at, _, _ := strings.Cut(string(kv.Value), "-")
+			if n, _ := strconv.ParseInt(at, 10, 64); s.now().Sub(time.Unix(n, 0)) > 2*s.grace() {
+				if err := tx.Delete(t.org.Stream, kv.Key); err != nil {
+					return err
+				}
+			}
+		}
 		for _, id := range ids {
 			if err := tx.Delete(t.org.Stream, []byte("orphan/"+id)); err != nil {
 				return err
 			}
 			if err := tx.Delete(t.org.Stream, []byte(deletingPrefix+id)); err != nil {
+				return err
+			}
+			if err := tx.Put(t.org.Stream, []byte(deletedPrefix+id), deletedFence(s.now())); err != nil {
 				return err
 			}
 		}
@@ -545,6 +596,20 @@ func (s *Server) forget(ctx context.Context, t *target, ids []string) error {
 
 // deletingPrefix marks a pack being deleted: deleting/<id> → unix time.
 const deletingPrefix = "deleting/"
+
+// deletedPrefix fences a deleted pack: deleted/<id> → "<unix time>-<random>",
+// new at each deletion. A push reads it before it checks its upload and
+// again in its transaction: if it moved, the content was deleted after the
+// check (and the claim that marked it is gone), so the push is refused
+// rather than record a pack that no longer exists. Fences older than twice
+// the grace period are dropped.
+const deletedPrefix = "deleted/"
+
+func deletedFence(now time.Time) []byte {
+	var b [8]byte
+	rand.Read(b[:])
+	return []byte(strconv.FormatInt(now.Unix(), 10) + "-" + hex.EncodeToString(b[:]))
+}
 
 // claim marks the due packs ids for deletion, in one transaction that
 // checks that none is live in any repository of the organization; it
@@ -719,6 +784,22 @@ func (s *Server) reseal(ctx context.Context, t *target) error {
 	newH, _ := t.ring.NameHMAC(next.Epoch)
 	prefix := "r/" + t.rr.ID + "/"
 	return s.Streams.Update(ctx, func(tx store.MultiTx) error {
+		// Another re-seal may have run since t was resolved: its values
+		// would not open with the old codec.
+		b, found, err := tx.Get(ctx, t.org.Stream, []byte("repo/"+t.rr.ID))
+		if err != nil {
+			return err
+		}
+		var stored org.RepoRec
+		if !found {
+			return repo.ErrNoRepo
+		}
+		if err := json.Unmarshal(b, &stored); err != nil {
+			return err
+		}
+		if stored.Epoch != t.rr.Epoch {
+			return nil // re-sealed already
+		}
 		kvs, err := tx.Scan(ctx, t.org.Stream, []byte(prefix))
 		if err != nil {
 			return err
@@ -760,9 +841,9 @@ func (s *Server) reseal(ctx context.Context, t *target) error {
 		if err := tx.Put(t.org.Stream, []byte(org.RepoName(short, true, newH)), jsonBytes(next.ID)); err != nil {
 			return err
 		}
-		stored := next
-		stored.Name = ""
-		return tx.Put(t.org.Stream, []byte("repo/"+next.ID), jsonBytes(stored))
+		rec := next
+		rec.Name = ""
+		return tx.Put(t.org.Stream, []byte("repo/"+next.ID), jsonBytes(rec))
 	})
 }
 
@@ -823,10 +904,7 @@ func (s *Server) maintainRepo(ctx context.Context, orgName, name string, agent A
 	if err != nil {
 		return err
 	}
-	if err := s.reseal(ctx, t); err != nil {
-		return fmt.Errorf("re-seal: %w", err)
-	}
-	if t, err = s.resolve(ctx, orgName, name); err != nil {
+	if t, err = s.current(ctx, t); err != nil {
 		return err
 	}
 	if _, err := s.repackRepo(ctx, t, false, minPacks); err != nil && !errors.Is(err, repo.ErrStale) {

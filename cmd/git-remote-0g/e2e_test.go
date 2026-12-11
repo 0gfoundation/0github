@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -184,6 +185,146 @@ func TestFetchRecoversFromStaleSeen(t *testing.T) {
 	h.git(b, "fetch", "-q")
 	if h.git(b, "rev-parse", "origin/main") != h.git(a, "rev-parse", "HEAD") {
 		t.Fatal("fetch did not reach the new commit")
+	}
+}
+
+// blobNames lists the store's blobs.
+func (h *harness) blobNames() map[string]bool {
+	out := map[string]bool{}
+	es, _ := os.ReadDir(filepath.Join(h.root, "store", "blobs"))
+	for _, e := range es {
+		out[e.Name()] = true
+	}
+	return out
+}
+
+// newBlob is the one blob in after that is not in before.
+func newBlob(t *testing.T, before, after map[string]bool) string {
+	t.Helper()
+	var got []string
+	for b := range after {
+		if !before[b] {
+			got = append(got, b)
+		}
+	}
+	if len(got) != 1 {
+		t.Fatalf("new blobs: %v", got)
+	}
+	return got[0]
+}
+
+// Issue #16, follow-up: the seen file claims the pack holding a parent,
+// and not the one holding the tip. Fetch downloads the tip's pack, finds
+// the history incomplete, and downloads every pack again rather than leave
+// git to fail its connectivity check.
+func TestFetchRecoversMissingHistory(t *testing.T) {
+	h := newHarness(t)
+	a := filepath.Join(h.root, "a")
+	h.git(h.root, "init", "-q", "-b", "main", a)
+	h.commit(a, "f", "1\n")
+	h.git(a, "remote", "add", "origin", "0g://alice/history")
+	h.git(a, "push", "-q", "-u", "origin", "main")
+	b := filepath.Join(h.root, "b")
+	h.git(h.root, "clone", "-q", "0g://alice/history", b)
+
+	before := h.blobNames()
+	h.commit(a, "f", "2\n")
+	h.git(a, "push", "-q")
+	parentPack := newBlob(t, before, h.blobNames())
+	h.commit(a, "f", "3\n")
+	h.git(a, "push", "-q")
+
+	seen, _ := os.OpenFile(filepath.Join(b, ".git", "0g", "origin", "packs"), os.O_APPEND|os.O_WRONLY, 0o644)
+	fmt.Fprintln(seen, parentPack)
+	seen.Close()
+
+	h.git(b, "fetch", "-q")
+	if h.git(b, "rev-parse", "origin/main") != h.git(a, "rev-parse", "HEAD") {
+		t.Fatal("fetch did not reach the new commit")
+	}
+	h.git(b, "fsck", "--no-dangling")
+	h.git(b, "log", "--oneline", "origin/main")
+}
+
+// Issue #28, follow-up: a fetch into another object store
+// (GIT_OBJECT_DIRECTORY) keeps its own record of seen packs, so the clone's
+// own store does not skip the packs only the other one got.
+func TestFetchIntoAnotherObjectStore(t *testing.T) {
+	h := newHarness(t)
+	a := filepath.Join(h.root, "a")
+	h.git(h.root, "init", "-q", "-b", "main", a)
+	h.commit(a, "f", "1\n")
+	h.git(a, "remote", "add", "origin", "0g://alice/stores")
+	h.git(a, "push", "-q", "-u", "origin", "main")
+	b := filepath.Join(h.root, "b")
+	h.git(h.root, "clone", "-q", "0g://alice/stores", b)
+	h.commit(a, "f", "2\n")
+	h.git(a, "push", "-q")
+	second := h.git(a, "rev-parse", "HEAD")
+
+	// Fetch into a separate store that borrows the clone's objects.
+	alt := filepath.Join(h.root, "alt-objects")
+	os.MkdirAll(filepath.Join(alt, "pack"), 0o755)
+	saved := h.env
+	h.env = append(append([]string{}, saved...), "GIT_OBJECT_DIRECTORY="+alt, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+filepath.Join(b, ".git", "objects"))
+	h.git(b, "fetch", "-q", "origin", "+refs/heads/main:refs/alt/main")
+	h.env = saved
+	if _, err := h.try(b, "cat-file", "-e", second); err == nil {
+		t.Fatal("setup: the commit landed in the clone's own store")
+	}
+	dirs, _ := filepath.Glob(filepath.Join(b, ".git", "0g", "origin@*"))
+	if len(dirs) != 1 {
+		t.Fatalf("no record of its own for the other store: %v", dirs)
+	}
+	h.git(b, "update-ref", "-d", "refs/alt/main")
+
+	// The clone's own fetch downloads the pack the other store got.
+	h.commit(a, "f", "3\n")
+	h.git(a, "push", "-q")
+	h.git(b, "fetch", "-q")
+	h.git(b, "cat-file", "-e", second)
+	if h.git(b, "rev-parse", "origin/main") != h.git(a, "rev-parse", "HEAD") {
+		t.Fatal("fetch did not reach the new commit")
+	}
+	h.git(b, "fsck", "--no-dangling")
+}
+
+// Fetches into one clone at once: all succeed, and the clone is sound.
+func TestConcurrentFetches(t *testing.T) {
+	h := newHarness(t)
+	a := filepath.Join(h.root, "a")
+	h.git(h.root, "init", "-q", "-b", "main", a)
+	h.commit(a, "f", "1\n")
+	h.git(a, "remote", "add", "origin", "0g://alice/many")
+	h.git(a, "push", "-q", "-u", "origin", "main")
+	b := filepath.Join(h.root, "b")
+	h.git(h.root, "clone", "-q", "0g://alice/many", b)
+	for i := range 3 {
+		h.commit(a, "f", fmt.Sprintf("more %d\n", i))
+		h.git(a, "push", "-q")
+	}
+	var wg sync.WaitGroup
+	outs := make([]string, 4)
+	errs := make([]error, 4)
+	for i := range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// Each into its own ref, by URL (a remote's name would make
+			// git update origin/main in each): git locks a ref one fetch
+			// at a time. The packs go into the one object store at once.
+			outs[i], errs[i] = h.try(b, "fetch", "-q", "0g://alice/many", fmt.Sprintf("+refs/heads/main:refs/f%d/main", i))
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("fetch %d: %v\n%s", i, err, outs[i])
+		}
+	}
+	h.git(b, "fsck", "--no-dangling")
+	if h.git(b, "rev-parse", "refs/f3/main") != h.git(a, "rev-parse", "HEAD") {
+		t.Fatal("a fetch did not reach the tip")
 	}
 }
 

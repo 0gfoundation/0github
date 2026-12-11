@@ -288,6 +288,10 @@ the result, and swaps it in with one KV transaction:
   of them marks it as seen without downloading it, so after a repack an
   existing clone fetches only new pushes. A pruned pack is marked
   `pruned`: downloading it does not stand for holding the packs it covers.
+  A fetch checks that everything the fetched refs reach is present,
+  history included; if the record of seen packs was wrong, it downloads
+  every live pack again. Each object store (a clone's own, or one named by
+  `GIT_OBJECT_DIRECTORY`) keeps its own record.
 - **Replaced packs are retired, not deleted.** They stay downloadable for
   `-grace` (default 1h), so a fetch that listed them before the swap still
   works. If a pack is gone anyway, the fetch lists again and takes the
@@ -388,9 +392,15 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
   repository's packs, values and names are encrypted, but anyone reading its
   organization's stream sees that it exists, how many refs and packs it
   has, and when they change. A removed member keeps what they downloaded
-  before. What is pushed afterwards is sealed from them, and the next
-  maintenance pass re-seals the repository and deletes the old sealed
-  packs from 0G. The gateway can read private repositories.
+  before. What is written afterwards is sealed from them: the first write
+  to a repository after a removal (a push, an issue, a settings change)
+  re-seals its values under the new key first, with or without a
+  maintenance key, and each write's transaction checks that the key it
+  seals with is still the current one, so a write that raced a removal is
+  refused ("try again"). The removed member's writes are refused in the
+  same transaction. The next maintenance pass, or an admin's repack,
+  replaces the old sealed packs and deletes them from 0G. The gateway can
+  read private repositories.
 - **Fetch downloads every pack the clone hasn't seen.** Between repacks,
   that is one pack per push. A clone holding only some of a repacked pack's
   covered packs downloads the whole repacked pack.
@@ -401,8 +411,11 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
 - **Deleting packs is fenced against pushes, per site.** Before deleting,
   maintenance (or an admin's repack) marks each pack in the transaction
   that checks it is live nowhere, and a push that would record a marked
-  pack is refused with "push again". A mark older than the grace period is
-  ignored, in case its deleter went away; in direct mode there is no fence.
+  pack is refused with "push again". Forgetting a deleted pack leaves a
+  fence (`deleted/<id>`) that a push reads before it checks its upload and
+  again when it commits: a deletion that completed in between is caught
+  too. A mark older than the grace period is ignored, in case its deleter
+  went away; in direct mode there is no fence.
 - **Orphaned packs.** A push uploads its pack before the refs are decided.
   When nothing is recorded, the gateway records the pack as an orphan, and
   maintenance deletes it once it is past the grace period and live in no

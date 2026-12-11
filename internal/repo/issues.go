@@ -120,25 +120,21 @@ func CheckIssueText(s string, title bool) error {
 	return nil
 }
 
-// scanExact reads key's value, opened.
-func (r *Repo) scanExact(ctx context.Context, key []byte) ([]byte, bool, error) {
-	kvs, err := r.KV.Scan(ctx, key)
-	if err != nil {
+// read reads key's value outside a transaction, opened: one key, not a
+// prefix (issue 1's key is a prefix of issue 10's).
+func (r *Repo) read(ctx context.Context, key []byte) ([]byte, bool, error) {
+	v, found, err := r.KV.Read(ctx, key)
+	if err != nil || !found {
 		return nil, false, err
 	}
-	for _, kv := range kvs {
-		if string(kv.Key) == string(key) {
-			v, err := r.open(kv.Key, kv.Value)
-			return v, err == nil, err
-		}
-	}
-	return nil, false, nil
+	v, err = r.open(key, v)
+	return v, err == nil, err
 }
 
 // IssueCounts reads the index; zero when there are no issues.
 func (r *Repo) IssueCounts(ctx context.Context) (IssueIndex, error) {
 	var ix IssueIndex
-	v, found, err := r.scanExact(ctx, r.indexKey())
+	v, found, err := r.read(ctx, r.indexKey())
 	if err != nil || !found {
 		return ix, err
 	}
@@ -169,7 +165,7 @@ func (r *Repo) Issues(ctx context.Context) ([]Issue, error) {
 
 // Issue reads issue n and its timeline, oldest first.
 func (r *Repo) Issue(ctx context.Context, n int) (*Issue, []IssueEvent, error) {
-	v, found, err := r.scanExact(ctx, r.issueKey(n))
+	v, found, err := r.read(ctx, r.issueKey(n))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -227,7 +223,7 @@ func (r *Repo) OpenIssue(ctx context.Context, author, title, body string, allow 
 		return 0, err
 	}
 	var n int
-	err := r.KV.Update(ctx, func(tx store.Tx) error {
+	err := r.Update(ctx, func(tx store.Tx) error {
 		if err := allow(tx); err != nil {
 			return err
 		}
@@ -252,7 +248,7 @@ func (r *Repo) OpenIssue(ctx context.Context, author, title, body string, allow 
 // returns the timeline entries to add (their Seq and Created are filled
 // in). The open count follows the state.
 func (r *Repo) UpdateIssue(ctx context.Context, n int, fn func(tx store.Tx, is *Issue) ([]IssueEvent, error)) error {
-	return r.KV.Update(ctx, func(tx store.Tx) error {
+	return r.Update(ctx, func(tx store.Tx) error {
 		var is Issue
 		found, err := r.getJSON(ctx, tx, r.issueKey(n), &is)
 		if err != nil {
@@ -308,7 +304,7 @@ func (r *Repo) UpdateIssue(ctx context.Context, n int, fn func(tx store.Tx, is *
 // UpdateEvent changes timeline entry seq of issue n with fn, which also
 // sees the issue (read only).
 func (r *Repo) UpdateEvent(ctx context.Context, n, seq int, fn func(tx store.Tx, is *Issue, e *IssueEvent) error) error {
-	return r.KV.Update(ctx, func(tx store.Tx) error {
+	return r.Update(ctx, func(tx store.Tx) error {
 		var is Issue
 		found, err := r.getJSON(ctx, tx, r.issueKey(n), &is)
 		if err != nil {

@@ -2,13 +2,22 @@ package gateway
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/0gfoundation/0github/internal/repo"
+	"github.com/0gfoundation/0github/internal/seal"
+	"github.com/0gfoundation/0github/internal/store"
 )
 
 // post sends an issue form, returning where it redirected to.
@@ -232,4 +241,286 @@ func (w *webRig) issue(t *testing.T, n int) (*repo.Issue, []repo.IssueEvent, err
 		t.Fatal(err)
 	}
 	return tg.rp.Issue(context.Background(), n)
+}
+
+// Issues #34 and #35: after a member is removed, a private repository's
+// issue writes are sealed under the new key (no maintenance key needed),
+// a write sealed under the old one is refused in its transaction, and the
+// removed member writes nothing, whatever they authored.
+func TestIssueWritesAfterRemoval(t *testing.T) {
+	w := newWebRig(t)
+	ctx := context.Background()
+	w.join("member")
+	secret, _ := NewClient(w.srv.URL, w.aliceS, "alice/secret", w.s.As(w.aliceS))
+	if err := secret.Create(ctx, "private"); err != nil {
+		t.Fatal(err)
+	}
+	alice := newBrowser(t, w.srv.URL)
+	alice.signIn(w.aliceK)
+	bob := newBrowser(t, w.srv.URL)
+	bob.signIn(w.bobK)
+	post(t, bob, "/alice/secret/-/issues", url.Values{"title": {"bob's"}, "body": {"before"}})
+
+	stale, err := w.gw.resolve(ctx, "alice", "secret")
+	if err != nil || stale.rr.Epoch != 1 {
+		t.Fatalf("%+v %v", stale, err)
+	}
+	if err := w.wallet(w.aliceK).SetOrgMember(ctx, "alice", addrOf(w.bobK), "none"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A write resolved before the removal committed: refused.
+	if _, err := stale.rp.OpenIssue(ctx, addrOf(w.aliceK), "late", "sealed with the old key", func(store.Tx) error { return nil }); !errors.Is(err, errKeyChanged) {
+		t.Fatalf("a write under the old key: %v", err)
+	}
+	if err := stale.rp.UpdateIssue(ctx, 1, func(store.Tx, *repo.Issue) ([]repo.IssueEvent, error) {
+		return []repo.IssueEvent{{Kind: repo.EventComment, Author: addrOf(w.aliceK), Body: "old key"}}, nil
+	}); !errors.Is(err, errKeyChanged) {
+		t.Fatalf("a comment under the old key: %v", err)
+	}
+
+	// Alice comments on the web: the repository is re-sealed first, and
+	// her comment is sealed under epoch 2 only.
+	post(t, alice, "/alice/secret/-/issues/1/comment", url.Values{"body": {"after removal"}})
+	if fl := flashOf(t, alice, "/alice/secret/-/issues/1"); fl != "" {
+		t.Fatalf("comment refused: %q", fl)
+	}
+	tg, err := w.gw.resolve(ctx, "alice", "secret")
+	if err != nil || tg.rr.Epoch != 2 {
+		t.Fatalf("not re-sealed: %+v %v", tg.rr, err)
+	}
+	k1, _ := tg.ring.RepoKey(1, tg.rr.ID)
+	k2, _ := tg.ring.RepoKey(2, tg.rr.ID)
+	rec := mustOrg(t, w.rig, "alice")
+	kvs, _ := w.s.Scan(ctx, rec.Stream, []byte(tg.rp.IssuePrefix()))
+	for _, kv := range kvs {
+		if _, err := seal.OpenValue(k1, string(kv.Key), kv.Value); err == nil {
+			t.Fatalf("%s opens with the removed member's key", kv.Key)
+		}
+		if _, err := seal.OpenValue(k2, string(kv.Key), kv.Value); err != nil {
+			t.Fatalf("%s does not open with the current key: %v", kv.Key, err)
+		}
+	}
+	if _, evs, err := tg.rp.Issue(ctx, 1); err != nil || len(evs) != 1 || evs[0].Body != "after removal" {
+		t.Fatalf("timeline: %+v %v", evs, err)
+	}
+
+	// Bob, removed, writes nothing to his own issue: the web refuses him,
+	// and so does the transaction, for a request already past that check.
+	if code, _, _ := bob.form("/alice/secret/-/issues/1/close", url.Values{"csrf": {bob.csrf("/")}}); code != http.StatusNotFound {
+		t.Fatalf("a removed member closes: %d", code)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	err = tg.rp.UpdateIssue(ctx, 1, func(tx store.Tx, is *repo.Issue) ([]repo.IssueEvent, error) {
+		if _, err := issueGuard(req, tg, tx, addrOf(w.bobK)); err != nil {
+			return nil, err
+		}
+		return []repo.IssueEvent{{Kind: repo.EventComment, Author: addrOf(w.bobK), Body: "still here"}}, nil
+	})
+	if !errors.Is(err, repo.ErrNoRepo) {
+		t.Fatalf("the guard let a removed member write: %v", err)
+	}
+}
+
+// Issue #36: an author who cannot push keeps Close and Reopen on their
+// locked issue, and still cannot comment.
+func TestLockedIssueAuthorClosesAndReopens(t *testing.T) {
+	w := newWebRig(t)
+	if err := w.alice.Create(context.Background(), "public"); err != nil {
+		t.Fatal(err)
+	}
+	alice := newBrowser(t, w.srv.URL)
+	alice.signIn(w.aliceK)
+	bob := newBrowser(t, w.srv.URL)
+	bob.signIn(w.bobK)
+	post(t, bob, "/alice/app/-/issues", url.Values{"title": {"bob's"}})
+	post(t, alice, "/alice/app/-/issues/1/lock", nil)
+
+	_, page := bob.get("/alice/app/-/issues/1")
+	if !strings.Contains(page, `action="/alice/app/-/issues/1/close"`) || strings.Contains(page, "Add a comment") {
+		t.Fatalf("locked issue, its author's page:\n%s", page)
+	}
+	post(t, bob, "/alice/app/-/issues/1/close", nil)
+	_, page = bob.get("/alice/app/-/issues/1")
+	if is, _, _ := w.issue(t, 1); is.IsOpen() || !strings.Contains(page, `action="/alice/app/-/issues/1/reopen"`) {
+		t.Fatalf("after closing: %+v\n%s", is, page)
+	}
+	post(t, bob, "/alice/app/-/issues/1/reopen", nil)
+	if is, _, _ := w.issue(t, 1); !is.IsOpen() {
+		t.Fatal("not reopened")
+	}
+	// Someone else without push access sees neither.
+	carol := newBrowser(t, w.srv.URL)
+	carolK, _ := crypto.GenerateKey()
+	carol.signIn(carolK)
+	if _, page := carol.get("/alice/app/-/issues/1"); strings.Contains(page, "/close\"") {
+		t.Fatal("a stranger sees Close on a locked issue")
+	}
+}
+
+// Issue #37: posts that are not stored do not count against an outsider's
+// hourly limit, and one that is counts once.
+func TestRefusedPostsDoNotCount(t *testing.T) {
+	w := newWebRig(t)
+	if err := w.alice.Create(context.Background(), "public"); err != nil {
+		t.Fatal(err)
+	}
+	alice := newBrowser(t, w.srv.URL)
+	alice.signIn(w.aliceK)
+	bob := newBrowser(t, w.srv.URL)
+	bob.signIn(w.bobK)
+	post(t, alice, "/alice/app/-/issues", url.Values{"title": {"alice's"}})
+
+	// Too long (in bytes: 3 per rune, under the browser's character limit).
+	post(t, bob, "/alice/app/-/issues/1/comment", url.Values{"body": {strings.Repeat("€", repo.MaxIssueBody/3+1)}})
+	if fl := strings.ToLower(flashOf(t, bob, "/alice/app/-/issues/1")); !strings.Contains(fl, "longer than") {
+		t.Fatalf("oversized comment: %q", fl)
+	}
+	// A comment with a close he may not make: refused as a whole.
+	post(t, bob, "/alice/app/-/issues/1/comment", url.Values{"body": {"closing"}, "close": {"1"}})
+	if fl := strings.ToLower(flashOf(t, bob, "/alice/app/-/issues/1")); !strings.Contains(fl, "only its author") {
+		t.Fatalf("close by a stranger: %q", fl)
+	}
+	// An issue whose body is too long.
+	post(t, bob, "/alice/app/-/issues", url.Values{"title": {"t"}, "body": {strings.Repeat("x", repo.MaxIssueBody+1)}})
+
+	for i := 0; i < issuePosts; i++ {
+		post(t, bob, "/alice/app/-/issues/1/comment", url.Values{"body": {fmt.Sprintf("post %d", i)}})
+		if fl := flashOf(t, bob, "/alice/app/-/issues/1"); fl != "" {
+			t.Fatalf("post %d refused: %q", i, fl)
+		}
+	}
+	post(t, bob, "/alice/app/-/issues/1/comment", url.Values{"body": {"one too many"}})
+	if fl := strings.ToLower(flashOf(t, bob, "/alice/app/-/issues/1")); !strings.Contains(fl, "in the last hour") {
+		t.Fatalf("post %d: %q", issuePosts+1, fl)
+	}
+	if is, _, _ := w.issue(t, 1); is.Comments != issuePosts || !is.IsOpen() {
+		t.Fatalf("issue: %+v", is)
+	}
+}
+
+func TestLimiterRefund(t *testing.T) {
+	l := limiter{n: 2, window: time.Hour}
+	t0 := time.Unix(1000, 0)
+	if !l.allow("a", t0) || !l.allow("a", t0.Add(time.Second)) || l.allow("a", t0.Add(2*time.Second)) {
+		t.Fatal("allow")
+	}
+	if !l.allow("b", t0) {
+		t.Fatal("clients share a budget")
+	}
+	l.refund("a", t0.Add(time.Second))
+	l.refund("a", t0.Add(time.Minute)) // never counted: no effect
+	if !l.allow("a", t0.Add(3*time.Second)) || l.allow("a", t0.Add(4*time.Second)) {
+		t.Fatal("after a refund")
+	}
+	if !l.allow("a", t0.Add(time.Hour+2*time.Second)) {
+		t.Fatal("the window did not slide")
+	}
+}
+
+// Concurrent posts number issues and timeline entries without gaps or
+// repeats, and the counts add up.
+func TestConcurrentIssueWrites(t *testing.T) {
+	w := newWebRig(t)
+	ctx := context.Background()
+	if err := w.alice.Create(ctx, "public"); err != nil {
+		t.Fatal(err)
+	}
+	tg, err := w.gw.resolve(ctx, "alice", "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 16
+	var wg sync.WaitGroup
+	nums := make(chan int, n)
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			num, err := tg.rp.OpenIssue(ctx, addrOf(w.aliceK), fmt.Sprintf("issue %d", i), "", func(store.Tx) error { return nil })
+			if err != nil {
+				t.Error(err)
+			}
+			nums <- num
+		}()
+	}
+	wg.Wait()
+	close(nums)
+	seen := map[int]bool{}
+	for num := range nums {
+		if seen[num] || num < 1 || num > n {
+			t.Fatalf("issue number %d repeated or out of range", num)
+		}
+		seen[num] = true
+	}
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := tg.rp.UpdateIssue(ctx, 1, func(tx store.Tx, is *repo.Issue) ([]repo.IssueEvent, error) {
+				evs := []repo.IssueEvent{{Kind: repo.EventComment, Author: addrOf(w.aliceK), Body: fmt.Sprint(i)}}
+				if i%2 == 0 { // closes and reopens race too
+					if is.IsOpen() {
+						is.State = repo.IssueClosed
+						evs = append(evs, repo.IssueEvent{Kind: repo.EventClosed, Author: addrOf(w.aliceK)})
+					} else {
+						is.State = repo.IssueOpen
+						evs = append(evs, repo.IssueEvent{Kind: repo.EventReopened, Author: addrOf(w.aliceK)})
+					}
+				}
+				return evs, nil
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	is, evs, err := tg.rp.Issue(ctx, 1)
+	if err != nil || is.Comments != n || is.Seq != n+n/2 || len(evs) != is.Seq {
+		t.Fatalf("issue %+v, %d events, %v", is, len(evs), err)
+	}
+	for i, e := range evs {
+		if e.Seq != i+1 {
+			t.Fatalf("timeline numbering: %d at %d", e.Seq, i)
+		}
+	}
+	ix, _ := tg.rp.IssueCounts(ctx)
+	all, _ := tg.rp.Issues(ctx)
+	open := 0
+	for _, is := range all {
+		if is.IsOpen() {
+			open++
+		}
+	}
+	if ix.Last != n || ix.Open != open || len(all) != n {
+		t.Fatalf("index %+v, %d issues, %d open", ix, len(all), open)
+	}
+}
+
+// A private repository's settings change after a member's removal
+// re-seals it first, like any other write: no maintenance key needed.
+func TestSettingsAfterRemoval(t *testing.T) {
+	w := newWebRig(t)
+	ctx := context.Background()
+	w.join("member")
+	secret, _ := NewClient(w.srv.URL, w.aliceS, "alice/secret", w.s.As(w.aliceS))
+	if err := secret.Create(ctx, "private"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.wallet(w.aliceK).SetOrgMember(ctx, "alice", addrOf(w.bobK), "none"); err != nil {
+		t.Fatal(err)
+	}
+	alice := newBrowser(t, w.srv.URL)
+	alice.signIn(w.aliceK)
+	post(t, alice, "/alice/secret/-/settings/issues", url.Values{})
+	if fl := strings.ToLower(flashOf(t, alice, "/alice/secret/-/settings")); strings.Contains(fl, "try again") || strings.Contains(fl, "key") {
+		t.Fatalf("settings refused: %q", fl)
+	}
+	if acl := w.acl("secret"); !acl.NoIssues {
+		t.Fatal("issues not turned off")
+	}
+	if tg, _ := w.gw.resolve(ctx, "alice", "secret"); tg.rr.Epoch != 2 {
+		t.Fatalf("not re-sealed: epoch %d", tg.rr.Epoch)
+	}
 }

@@ -138,6 +138,24 @@ type Repo struct {
 	Blobs  store.Blobs
 	Signer *Signer // optional
 	Now    func() time.Time
+	// Guard, when set, runs first in every transaction that writes the
+	// repository's state or issues, and aborts it with its error: the
+	// gateway checks there that a private repository's key is still its
+	// organization's current one, so nothing is sealed under a key a
+	// removed member holds.
+	Guard func(ctx context.Context, tx store.Tx) error
+}
+
+// Update runs fn in a transaction on the repository's stream, after Guard.
+func (r *Repo) Update(ctx context.Context, fn func(tx store.Tx) error) error {
+	return r.KV.Update(ctx, func(tx store.Tx) error {
+		if r.Guard != nil {
+			if err := r.Guard(ctx, tx); err != nil {
+				return err
+			}
+		}
+		return fn(tx)
+	})
 }
 
 // Codec seals a private repository's values and names.
@@ -304,7 +322,7 @@ func (r *Repo) PushChecked(ctx context.Context, gen uint64, pack *PackEntry, upd
 		pack.Pusher = r.Signer.Address()
 	}
 	var results []Result
-	err := r.KV.Update(ctx, func(tx store.Tx) error {
+	err := r.Update(ctx, func(tx store.Tx) error {
 		results = results[:0]
 		cur, err := r.count(ctx, tx, r.genKey())
 		if err != nil {
@@ -425,7 +443,7 @@ var ErrStale = errors.New("repo: the repository changed during the repack")
 // that a push listed before it is refused rather than recorded with a pack
 // that may need what was dropped.
 func (r *Repo) ReplacePacks(ctx context.Context, base *State, merged []PackEntry, pack *PackEntry, prune bool) error {
-	return r.KV.Update(ctx, func(tx store.Tx) error {
+	return r.Update(ctx, func(tx store.Tx) error {
 		for _, m := range merged {
 			if _, found, err := tx.Get(ctx, []byte(r.packPrefix()+m.ID)); err != nil || !found {
 				if err == nil {
@@ -479,7 +497,7 @@ func (r *Repo) Forget(ctx context.Context, ids ...string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	return r.KV.Update(ctx, func(tx store.Tx) error {
+	return r.Update(ctx, func(tx store.Tx) error {
 		for _, id := range ids {
 			if err := tx.Delete([]byte(r.retiredPrefix() + id)); err != nil {
 				return err

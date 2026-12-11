@@ -430,6 +430,17 @@ func (s *Store) kv(fn func(kvData) (bool, error)) error {
 	})
 }
 
+// Read reads one key of the stream.
+func (s *Store) Read(ctx context.Context, id store.StreamID, key []byte) ([]byte, bool, error) {
+	var v []byte
+	var found bool
+	err := s.kv(func(d kvData) (bool, error) {
+		v, found = d[id.String()][string(key)]
+		return false, nil
+	})
+	return v, found, err
+}
+
 // Scan returns the stream's keys with prefix, in order.
 func (s *Store) Scan(ctx context.Context, id store.StreamID, prefix []byte) ([]store.KeyValue, error) {
 	var out []store.KeyValue

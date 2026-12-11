@@ -79,6 +79,11 @@
   </div>
   {{else if $d.Locked}}
   <div class="flash err">{{template "i-lock2"}}{{$d.Locked}}</div>
+  {{if $d.CanClose}}
+  <div class="actions">
+    <form class="inline" method="post" action="{{$d.Base}}{{$is.N}}/{{if $is.IsOpen}}close{{else}}reopen{{end}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="btn">{{if $is.IsOpen}}{{template "i-issue-closed"}}Close issue{{else}}{{template "i-issue"}}Reopen issue{{end}}</button></form>
+  </div>
+  {{end}}
   {{else if not .User}}
   <div class="box"><div class="pad center"><a class="btn primary" href="/-/signin">Sign in to comment</a></div></div>
   {{end}}

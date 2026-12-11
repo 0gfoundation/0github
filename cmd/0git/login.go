@@ -73,8 +73,7 @@ func loginCmd(args []string, stdout io.Writer) error {
 		if ns == "" {
 			ns = "<namespace>"
 		}
-		return fmt.Errorf("%w.\nThe key is kept at %s. If %s/-/keys lists %s, use it with\n  git config --global zerog.%s.keyFile %s\nelse delete the file and run 0git login again",
-			err, pending, url, addr, ns, pending)
+		return unknownOutcome(err, addr, pending, url, ns)
 	}
 	if err != nil {
 		os.Remove(pending)
@@ -95,4 +94,16 @@ func loginCmd(args []string, stdout io.Writer) error {
 	fmt.Fprintf(stdout, "Logged in: key %s pushes to %s, paid by its 0G account.\nSaved at %s (zerog.%s.keyFile). Revoke it at %s/-/keys.\n",
 		done.Address, done.Namespace, path, done.Namespace, url)
 	return nil
+}
+
+// unknownOutcome explains a login whose outcome is unknown (#19): the key
+// at pending may be registered at 0G whether or not 0github lists it, so
+// the file is the only copy of a key that may be live, and is kept.
+func unknownOutcome(err error, addr, pending, url, ns string) error {
+	return fmt.Errorf("%w.\nThe key %s is kept at %s: keep that file.\n"+
+		"If %s/-/keys lists the key, use it with\n  git config --global zerog.%s.keyFile %s\n"+
+		"Otherwise run 0git login again: it makes a new key. This one may still be registered\n"+
+		"in your 0G account although 0github does not list it, so delete the file only once\n"+
+		"0G's account service shows the key revoked or never registered.",
+		err, addr, pending, url, ns, pending)
 }

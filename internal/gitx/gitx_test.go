@@ -1,0 +1,203 @@
+package gitx
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// repoWith makes a repository with n commits on main, and returns it and
+// the commits, oldest first.
+func repoWith(t *testing.T, n int) (string, []string) {
+	t.Helper()
+	dir := t.TempDir()
+	run(t, dir, nil, "init", "-q", "-b", "main")
+	var oids []string
+	for i := range n {
+		os.WriteFile(filepath.Join(dir, "f"), []byte(fmt.Sprintf("%d\n", i)), 0o644)
+		run(t, dir, nil, "add", "f")
+		run(t, dir, nil, "commit", "-qm", fmt.Sprint(i))
+		oids = append(oids, run(t, dir, nil, "rev-parse", "HEAD"))
+	}
+	return dir, oids
+}
+
+func run(t *testing.T, dir string, env []string, args ...string) string {
+	t.Helper()
+	c := exec.Command("git", args...)
+	c.Dir = dir
+	c.Env = append(append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@e", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@e",
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"), env...)
+	out, err := c.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// packOf packs what wants reach short of haves, to a file.
+func packOf(t *testing.T, dir string, wants, haves []string) string {
+	t.Helper()
+	g := &Git{Dir: filepath.Join(dir, ".git")}
+	path := filepath.Join(t.TempDir(), "p.pack")
+	if _, err := g.PackObjects(path, wants, haves); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// ConnectedTo sees missing history below a present tip (issue #16):
+// HasAll of the tips would not.
+func TestConnectedToSeesMissingHistory(t *testing.T) {
+	src, oids := repoWith(t, 3)
+	bare, err := InitBare(filepath.Join(t.TempDir(), "m.git"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bare.ConnectedTo(nil); err != nil {
+		t.Fatalf("no tips: %v", err)
+	}
+	// Only the last commit's pack: the tip is here, its parents are not.
+	if err := bare.IndexPack(packOf(t, src, oids[2:], oids[1:2])); err != nil {
+		t.Fatal(err)
+	}
+	if !bare.Has(oids[2]) || bare.Has(oids[1]) {
+		t.Fatal("setup")
+	}
+	if err := bare.ConnectedTo(oids[2:]); err == nil {
+		t.Fatal("a tip without its history counted as connected")
+	}
+	if err := bare.IndexPack(packOf(t, src, oids[1:2], nil)); err != nil {
+		t.Fatal(err)
+	}
+	if err := bare.ConnectedTo(oids[2:]); err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	// What the refs reach is not walked again, and counts as here.
+	if err := bare.SetRefs(map[string]string{"refs/heads/main": oids[1]}); err != nil {
+		t.Fatal(err)
+	}
+	if err := bare.ConnectedTo(oids); err != nil {
+		t.Fatalf("with refs: %v", err)
+	}
+	if err := bare.ConnectedTo([]string{strings.Repeat("e", 40)}); err == nil {
+		t.Fatal("a missing tip counted as connected")
+	}
+}
+
+// Issue #28: concurrent cross-file-system installs of the same pack each
+// copy to a file of their own; the result is whole and nothing is left.
+func TestConcurrentCopyIn(t *testing.T) {
+	dir := t.TempDir()
+	content := bytes.Repeat([]byte("pack bytes "), 1<<16)
+	to := filepath.Join(dir, "pack-x.pack")
+	const n = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := range n {
+		src := filepath.Join(t.TempDir(), fmt.Sprintf("in%d", i))
+		os.WriteFile(src, content, 0o644)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- copyIn(src, to)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, _ := os.ReadFile(to); !bytes.Equal(got, content) {
+		t.Fatalf("installed %d bytes, want %d", len(got), len(content))
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".0g-*")); len(left) != 0 {
+		t.Fatalf("left %v", left)
+	}
+	if fi, _ := os.Stat(to); fi.Mode().Perm() != 0o444 {
+		t.Fatalf("mode %v", fi.Mode())
+	}
+}
+
+// Two fetches index the same pack into one repository at once: both
+// succeed, and the repository is sound.
+func TestConcurrentIndexPack(t *testing.T) {
+	src, oids := repoWith(t, 2)
+	pack := packOf(t, src, oids[1:], nil)
+	bare, err := InitBare(filepath.Join(t.TempDir(), "m.git"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- bare.IndexPack(pack)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := bare.ConnectedTo(oids[1:]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bare.Output("fsck", "--no-dangling"); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(bare.Dir, "objects", "0g-index-*")); len(left) != 0 {
+		t.Fatalf("scratch left: %v", left)
+	}
+}
+
+// Issue #28: GIT_OBJECT_DIRECTORY is writable and its parent is not, as
+// git itself allows; the pack is indexed inside the object store.
+func TestIndexPackObjectDirWithReadOnlyParent(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes read-only folders")
+	}
+	src, oids := repoWith(t, 1)
+	pack := packOf(t, src, oids, nil)
+	parent := filepath.Join(t.TempDir(), "ro")
+	objects := filepath.Join(parent, "objects")
+	os.MkdirAll(filepath.Join(objects, "pack"), 0o755)
+	os.Chmod(parent, 0o555)
+	t.Cleanup(func() { os.Chmod(parent, 0o755) })
+	bare, err := InitBare(filepath.Join(t.TempDir(), "m.git"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_OBJECT_DIRECTORY", objects)
+	if err := bare.IndexPack(pack); err != nil {
+		t.Fatal(err)
+	}
+	if idx, _ := filepath.Glob(filepath.Join(objects, "pack", "*.idx")); len(idx) != 1 {
+		t.Fatalf("packs: %v", idx)
+	}
+}
+
+func TestObjectDir(t *testing.T) {
+	dir, _ := repoWith(t, 1)
+	g := &Git{Dir: filepath.Join(dir, ".git")}
+	od, err := g.ObjectDir()
+	if err != nil || od != filepath.Join(dir, ".git", "objects") {
+		t.Fatalf("%q %v", od, err)
+	}
+	alt := t.TempDir()
+	t.Setenv("GIT_OBJECT_DIRECTORY", alt)
+	if od, err := g.ObjectDir(); err != nil || od != alt {
+		t.Fatalf("with GIT_OBJECT_DIRECTORY: %q %v", od, err)
+	}
+}

@@ -151,15 +151,16 @@ func (h *Helper) list(ctx context.Context, w io.Writer) error {
 // fetch downloads the repository's packs this clone lacks. The helper does
 // not know which pack holds which object, so it takes every pack it has not
 // seen (packsync). A pack retired by a repack since the listing is caught by
-// listing again.
+// listing again. It succeeds only once everything the wanted tips reach is
+// here, history included: if the seen file claimed a pack this object store
+// does not hold, every live pack is downloaded again.
 func (h *Helper) fetch(ctx context.Context, batch []string) error {
-	var wanted []string
+	var tips []string
 	for _, b := range batch {
-		if oid, _, _ := strings.Cut(b, " "); !h.Git.Has(oid) {
-			wanted = append(wanted, b)
-		}
+		oid, _, _ := strings.Cut(b, " ")
+		tips = append(tips, oid)
 	}
-	if len(wanted) == 0 {
+	if len(tips) == 0 || h.Git.ConnectedTo(tips) == nil {
 		return nil
 	}
 	dir, err := h.stateDir()
@@ -182,19 +183,12 @@ func (h *Helper) fetch(ctx context.Context, batch []string) error {
 		h.logf("%v; listing again", err)
 		h.state = nil
 	}
-	missing := func() (string, string) {
-		for _, b := range wanted {
-			if oid, ref, _ := strings.Cut(b, " "); !h.Git.Has(oid) {
-				return oid, ref
-			}
-		}
-		return "", ""
-	}
-	if oid, _ := missing(); oid != "" {
-		// The seen file claimed packs this clone does not hold (a pruned
-		// repack's coverage, recorded by an older version): download every
-		// live pack again rather than trust it.
-		h.logf("%s is still missing; downloading every pack again", oid)
+	if err := h.Git.ConnectedTo(tips); err != nil {
+		// The seen file claimed packs this object store does not hold (a
+		// pruned repack's coverage recorded by an older version, or packs
+		// installed in another object store): download every live pack
+		// again rather than trust it.
+		h.logf("%v; downloading every pack again", err)
 		st, err := h.Repo.Load(ctx)
 		if err != nil {
 			return err
@@ -204,8 +198,13 @@ func (h *Helper) fetch(ctx context.Context, batch []string) error {
 			return err
 		}
 	}
-	if oid, ref := missing(); oid != "" {
-		return fmt.Errorf("%s (%s) is in no pack of %s", oid, ref, h.Repo.Name())
+	for _, b := range batch {
+		if oid, ref, _ := strings.Cut(b, " "); !h.Git.Has(oid) {
+			return fmt.Errorf("%s (%s) is in no pack of %s", oid, ref, h.Repo.Name())
+		}
+	}
+	if err := h.Git.ConnectedTo(tips); err != nil {
+		return fmt.Errorf("%s: %w", h.Repo.Name(), err)
 	}
 	return nil
 }
@@ -213,14 +212,35 @@ func (h *Helper) fetch(ctx context.Context, batch []string) error {
 var safeRemote = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 // stateDir is <common git dir>/0g/<remote>, the clone's record of fetched
-// packs: shared by its worktrees, as its objects are.
+// packs: shared by its worktrees, as its objects are. An object store other
+// than the common dir's own (GIT_OBJECT_DIRECTORY) has a record of its own,
+// <remote>@<hash of its path>, since packs seen for one are not in another.
 func (h *Helper) stateDir() (string, error) {
 	gd, err := h.Git.CommonDir()
 	if err != nil {
 		return "", err
 	}
-	d := filepath.Join(gd, "0g", safeRemote.ReplaceAllString(h.RemoteName, "_"))
+	od, err := h.Git.ObjectDir()
+	if err != nil {
+		return "", err
+	}
+	name := safeRemote.ReplaceAllString(h.RemoteName, "_")
+	if !sameDir(od, filepath.Join(gd, "objects")) {
+		sum := sha256.Sum256([]byte(od))
+		name += "@" + hex.EncodeToString(sum[:8])
+	}
+	d := filepath.Join(gd, "0g", name)
 	return d, os.MkdirAll(d, 0o755)
+}
+
+// sameDir reports whether a and b name the same directory.
+func sameDir(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	fa, errA := os.Stat(a)
+	fb, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(fa, fb)
 }
 
 // push packs what the pushed refs reach beyond the remote's refs, stores it,

@@ -326,6 +326,64 @@ func TestPackMustBeThePushers(t *testing.T) {
 	}
 }
 
+// Issue #17, follow-up: two gateway instances rotate the same
+// organization's maintenance key at once. The rotation that commits first
+// must not remove the other's staged key file: when the other commits, its
+// key is the recorded one and must load.
+func TestOverlappingMaintenanceRotations(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.maintenance()
+	if _, err := r.wallet(r.aliceK).SetupMaintenance(ctx, "alice", "p-maint", "mk-test"); err != nil {
+		t.Fatal(err)
+	}
+	// A second instance, sharing the store and the key folder.
+	second := &Server{Streams: r.s, Registry: r.gw.Registry, Principal: r.gw.Principal, Blobs: r.s, Ledger: r.s, Key: r.gw.Key,
+		CacheDir: r.gw.CacheDir, Register: r.gw.Register, As: r.gw.As, Grace: r.gw.Grace}
+	alice := caller{Signer: addrOf(r.aliceK), User: addrOf(r.aliceK)}
+	req := MaintenanceRequest{Principal: "p-maint", MgmtKey: "mk-test"}
+	var mtB *org.Maint
+	// The first instance's rotation (A) has staged its key; just before
+	// it commits, the second instance's rotation (B) runs to the end.
+	r.gw.Streams = &hookUpdates{Streams: r.s, before: func() {
+		var err error
+		if mtB, err = second.doSetupMaintenance(ctx, alice, "alice", req); err != nil {
+			t.Errorf("rotation B: %v", err)
+		}
+	}}
+	mtA, err := r.gw.doSetupMaintenance(ctx, alice, "alice", req)
+	r.gw.Streams = r.s
+	if err != nil || mtB == nil || mtA.Address == mtB.Address {
+		t.Fatalf("rotations: A %+v B %+v %v", mtA, mtB, err)
+	}
+	rec := mustOrg(t, r, "alice")
+	if cur, _ := org.GetMaint(ctx, r.s, *rec); cur == nil || cur.Address != mtA.Address {
+		t.Fatalf("recorded %+v, want A's %s", cur, mtA.Address)
+	}
+	a, mt, err := r.gw.agent(ctx, rec)
+	if err != nil || a == nil || mt.Address != mtA.Address {
+		t.Fatalf("the recorded key does not load: %v %+v %v", a, mt, err)
+	}
+	// B's key, which A's commit replaced, is obsolete: its file is gone.
+	if _, err := os.Stat(r.gw.maintKeyPath("alice", mtB.Address)); err == nil {
+		t.Fatal("the replaced key's file is still there")
+	}
+}
+
+// hookUpdates runs before once, ahead of its first transaction.
+type hookUpdates struct {
+	store.Streams
+	before func()
+}
+
+func (h *hookUpdates) Update(ctx context.Context, fn func(store.MultiTx) error) error {
+	if b := h.before; b != nil {
+		h.before = nil
+		b()
+	}
+	return h.Streams.Update(ctx, fn)
+}
+
 // failingUpdates is a KV whose transactions fail to commit.
 type failingUpdates struct{ store.Streams }
 
@@ -663,8 +721,22 @@ func TestMaintenanceKey(t *testing.T) {
 	if mt, err = r.wallet(r.aliceK).SetupMaintenance(ctx, "alice", "p-maint", "mk-test"); err != nil || mt.Address == old.Address {
 		t.Fatalf("rotation: %+v %v", mt, err)
 	}
+	// The replaced key's file is gone. The failed rotation's is young: it
+	// could be a concurrent rotation's, about to commit, so it stays...
+	files, _ := filepath.Glob(filepath.Join(r.gw.maintDir(), "alice-*.key"))
+	if len(files) != 2 || !slices.Contains(files, r.gw.maintKeyPath("alice", mt.Address)) || slices.Contains(files, r.gw.maintKeyPath("alice", old.Address)) {
+		t.Fatalf("key files after a rotation: %v", files)
+	}
+	// ...until it is old enough to be known abandoned.
+	for _, f := range files {
+		os.Chtimes(f, time.Now().Add(-2*staleKeyAge), time.Now().Add(-2*staleKeyAge))
+	}
+	old = mt
+	if mt, err = r.wallet(r.aliceK).SetupMaintenance(ctx, "alice", "p-maint", "mk-test"); err != nil {
+		t.Fatal(err)
+	}
 	if files, _ := filepath.Glob(filepath.Join(r.gw.maintDir(), "alice-*.key")); len(files) != 1 || files[0] != r.gw.maintKeyPath("alice", mt.Address) {
-		t.Fatalf("key files after a rotation (the replaced key's and the failed rotation's are gone): %v", files)
+		t.Fatalf("key files after a rotation (the replaced key's and the abandoned one are gone): %v", files)
 	}
 	if a, _, err := r.gw.agent(ctx, mustOrg(t, r, "alice")); err != nil || a == nil {
 		t.Fatalf("after a rotation: %v %v", a, err)

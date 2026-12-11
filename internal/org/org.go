@@ -186,21 +186,16 @@ func getJSON(ctx context.Context, tx store.MultiTx, s store.StreamID, key string
 	return true, nil
 }
 
-// Read reads one key outside a transaction: a prefix scan filtered to it.
+// Read reads one key outside a transaction.
 func Read(ctx context.Context, m store.Streams, s store.StreamID, key string, v any) (bool, error) {
-	kvs, err := m.Scan(ctx, s, []byte(key))
-	if err != nil {
+	b, found, err := m.Read(ctx, s, []byte(key))
+	if err != nil || !found {
 		return false, err
 	}
-	for _, kv := range kvs {
-		if string(kv.Key) == key {
-			if err := json.Unmarshal(kv.Value, v); err != nil {
-				return false, fmt.Errorf("org: %s: %w", key, err)
-			}
-			return true, nil
-		}
+	if err := json.Unmarshal(b, v); err != nil {
+		return false, fmt.Errorf("org: %s: %w", key, err)
 	}
-	return false, nil
+	return true, nil
 }
 
 // Registry is the registry stream of a deployment.

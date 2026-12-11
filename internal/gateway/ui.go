@@ -1034,7 +1034,7 @@ func (s *Server) uiSettingsPost(w http.ResponseWriter, r *http.Request, action s
 		return
 	}
 	c := caller{Signer: user, User: user}
-	t, err := s.readable(r.Context(), c, r.PathValue("ns"), r.PathValue("name"))
+	t, err := s.writable(r.Context(), c, r.PathValue("ns"), r.PathValue("name"))
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -1196,15 +1196,30 @@ func (s *Server) installScript(w http.ResponseWriter, r *http.Request) {
 	site := scheme + "://" + host
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=300")
+	// The installer is downloaded whole before it runs: piped into sh, a
+	// failed download would run nothing and still exit 0. The function
+	// keeps a truncated copy of this script from running at all.
 	fmt.Fprintf(w, `#!/bin/sh
 # Installs 0git and git-remote-0g, 0github's command-line tools, for %s.
 # The installer itself: https://github.com/0gfoundation/0github/blob/main/install.sh
 set -eu
-ZEROGIT_GATEWAY='%s'
-export ZEROGIT_GATEWAY
-curl -fsSL https://raw.githubusercontent.com/0gfoundation/0github/main/install.sh | sh
-`, safeSite(site), safeSite(site))
+install_0git() {
+	ZEROGIT_GATEWAY='%s'
+	export ZEROGIT_GATEWAY
+	script=$(mktemp "${TMPDIR:-/tmp}/0git-install.XXXXXX")
+	trap 'rm -f "$script"' EXIT
+	if ! curl -fsSL %s -o "$script"; then
+		echo "0git: could not download the installer from %s" >&2
+		exit 1
+	fi
+	sh "$script"
 }
+install_0git
+`, safeSite(site), safeSite(site), installerURL, installerURL)
+}
+
+// installerURL is the repository's install.sh, which installScript runs.
+const installerURL = "https://raw.githubusercontent.com/0gfoundation/0github/main/install.sh"
 
 // safeSite keeps a site URL to the characters a URL of it needs, so the
 // request's Host cannot write shell into the script.

@@ -1,0 +1,204 @@
+// Package installer_test runs the repository's install.sh, and the wrapper a
+// gateway serves, against fake curl, uname and sudo commands: no network,
+// no root.
+package installer_test
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+const version = "v9.9.9"
+
+// fixture is a release (archive and SHA256SUMS) in a directory, and a bin
+// directory of fake commands for the installer to run.
+type fixture struct {
+	t        *testing.T
+	release  string // what the fake curl serves, by file name
+	bin      string
+	home     string
+	unusable string // a directory nothing can create (below a file)
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	root := t.TempDir()
+	f := &fixture{t: t, release: filepath.Join(root, "release"), bin: filepath.Join(root, "bin"), home: filepath.Join(root, "home")}
+	for _, d := range []string{f.release, f.bin, f.home} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	blocker := filepath.Join(root, "blocker")
+	os.WriteFile(blocker, nil, 0o644)
+	f.unusable = filepath.Join(blocker, "bin")
+
+	name := "0git-" + version + "-linux-amd64"
+	archive := filepath.Join(f.release, name+".tar.gz")
+	out, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(out)
+	tw := tar.NewWriter(gz)
+	for _, p := range []string{"0git", "git-remote-0g"} {
+		body := "#!/bin/sh\necho " + p + "\n"
+		tw.WriteHeader(&tar.Header{Name: name + "/" + p, Mode: 0o755, Size: int64(len(body))})
+		tw.Write([]byte(body))
+	}
+	tw.Close()
+	gz.Close()
+	out.Close()
+	b, _ := os.ReadFile(archive)
+	sum := sha256.Sum256(b)
+	os.WriteFile(filepath.Join(f.release, "SHA256SUMS"), []byte(hex.EncodeToString(sum[:])+"  "+name+".tar.gz\n"), 0o644)
+
+	// curl: the latest release's URL for -w, else the named file, or 22
+	// (HTTP error) for one the release lacks.
+	f.script("curl", `out=""; url=""; w=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-o) out="$2"; shift ;;
+	-w) w="$2"; shift ;;
+	-*) ;;
+	*) url="$1" ;;
+	esac
+	shift
+done
+[ -n "${CURL_FAIL:-}" ] && exit 22
+if [ -n "$w" ]; then printf 'https://github.com/0gfoundation/0github/releases/tag/`+version+`'; exit 0; fi
+src="`+f.release+`/${url##*/}"
+[ -f "$src" ] || exit 22
+if [ -n "$out" ] && [ "$out" != /dev/null ]; then cp "$src" "$out"; else cat "$src"; fi`)
+	f.script("uname", `case "$1" in -s) echo Linux ;; -m) echo x86_64 ;; esac`)
+	return f
+}
+
+func (f *fixture) script(name, body string) {
+	f.t.Helper()
+	if err := os.WriteFile(filepath.Join(f.bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// run runs script with sh, the fake commands first on PATH, and env.
+func (f *fixture) run(script string, env ...string) (string, error) {
+	c := exec.Command("sh", script)
+	c.Env = append([]string{"PATH=" + f.bin + ":/usr/bin:/bin", "HOME=" + f.home, "TMPDIR=" + f.t.TempDir()}, env...)
+	c.Stdin = nil                                      // no terminal: sudo cannot prompt
+	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // nor through /dev/tty
+	out, err := c.CombinedOutput()
+	return string(out), err
+}
+
+func installSh(t *testing.T) string {
+	p, err := filepath.Abs("../../install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func installed(t *testing.T, dir string) {
+	t.Helper()
+	for _, p := range []string{"0git", "git-remote-0g"} {
+		fi, err := os.Stat(filepath.Join(dir, p))
+		if err != nil || fi.Mode().Perm()&0o111 == 0 {
+			t.Fatalf("%s not installed in %s: %v", p, dir, err)
+		}
+	}
+}
+
+func TestInstallToInstallDir(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(t.TempDir(), "mine")
+	out, err := f.run(installSh(t), "INSTALL_DIR="+dir)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	installed(t, dir)
+	if !strings.Contains(out, "Installed 0git and git-remote-0g "+version+" in "+dir) {
+		t.Fatalf("output:\n%s", out)
+	}
+}
+
+// An explicit INSTALL_DIR that cannot be written fails: it is not swapped
+// for another folder.
+func TestInstallDirUnwritableFails(t *testing.T) {
+	f := newFixture(t)
+	out, err := f.run(installSh(t), "INSTALL_DIR="+f.unusable)
+	if err == nil || !strings.Contains(out, "could not write to "+f.unusable) {
+		t.Fatalf("err %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(f.home, ".local/bin/0git")); err == nil {
+		t.Fatal("installed in ~/.local/bin although INSTALL_DIR was set")
+	}
+}
+
+// Issue #33: the system folder cannot be written and sudo cannot help (no
+// sudo at all; sudo refusing; sudo allowed but failing): the programs go
+// in ~/.local/bin, and the installer succeeds.
+func TestInstallFallsBackToHome(t *testing.T) {
+	for _, tc := range []struct{ name, sudo string }{
+		{"no sudo", ""},
+		{"sudo refuses", `exit 1`},
+		{"sudo runs but fails", `[ "$1" = -n ] && shift && shift && exit 0; "$@"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			if tc.sudo != "" {
+				f.script("sudo", tc.sudo)
+			}
+			out, err := f.run(installSh(t), "ZEROGIT_SYSTEM_DIR="+f.unusable)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			installed(t, filepath.Join(f.home, ".local/bin"))
+		})
+	}
+}
+
+func TestInstallSystemDirWithSudo(t *testing.T) {
+	f := newFixture(t)
+	sys := filepath.Join(t.TempDir(), "sys")
+	os.MkdirAll(sys, 0o555)
+	t.Cleanup(func() { os.Chmod(sys, 0o755) })
+	log := filepath.Join(t.TempDir(), "sudo.log")
+	// A sudo that may run without a password: it lifts the folder's
+	// read-only bit for what it runs.
+	f.script("sudo", `[ "$1" = -n ] && shift
+[ "$1" = true ] && exit 0
+echo "$@" >> `+log+`
+chmod 755 `+sys+`; "$@"; s=$?; chmod 555 `+sys+`; exit $s`)
+	out, err := f.run(installSh(t), "ZEROGIT_SYSTEM_DIR="+sys)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if os.Geteuid() != 0 { // root writes the folder without sudo
+		if b, _ := os.ReadFile(log); !strings.Contains(string(b), "install") {
+			t.Fatalf("sudo not used: %q\n%s", b, out)
+		}
+	}
+	installed(t, sys)
+}
+
+func TestInstallRefusesBadChecksum(t *testing.T) {
+	f := newFixture(t)
+	os.WriteFile(filepath.Join(f.release, "SHA256SUMS"), []byte(strings.Repeat("0", 64)+"  0git-"+version+"-linux-amd64.tar.gz\n"), 0o644)
+	dir := filepath.Join(t.TempDir(), "mine")
+	out, err := f.run(installSh(t), "INSTALL_DIR="+dir)
+	if err == nil || !strings.Contains(out, "checksum mismatch") {
+		t.Fatalf("err %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "0git")); err == nil {
+		t.Fatal("installed despite a bad checksum")
+	}
+}

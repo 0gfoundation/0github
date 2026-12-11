@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -72,7 +73,7 @@ func (s *Server) doPush(r *http.Request) (result *PushResponse, _ error) {
 	if err != nil {
 		return nil, err
 	}
-	t, err := s.readable(ctx, c, r.PathValue("org"), r.PathValue("name"))
+	t, err := s.writable(ctx, c, r.PathValue("org"), r.PathValue("name"))
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +135,14 @@ func (s *Server) doPush(r *http.Request) (result *PushResponse, _ error) {
 
 	var pack *repo.PackEntry
 	packPath := ""
+	var fence []byte
 	if stored != "" {
+		// Read before the upload is checked: if maintenance deletes this
+		// content after the check, the push's transaction sees the fence
+		// changed (deletedFence) and refuses to record it.
+		if fence, _, err = s.Streams.Read(ctx, t.org.Stream, []byte(deletedPrefix+strings.TrimPrefix(req.Pack, "0x"))); err != nil {
+			return nil, err
+		}
 		if pack, packPath, err = s.checkPack(ctx, t, c, req.Pack, stored, storedSHA); err != nil {
 			return nil, err
 		}
@@ -189,17 +197,26 @@ func (s *Server) doPush(r *http.Request) (result *PushResponse, _ error) {
 		if err != nil {
 			return "cannot read your membership"
 		}
+		if t.private() && orgRole == "" {
+			return "permission denied" // removed from the organization meanwhile
+		}
 		r := effective(acl, orgRole, c.User)
 		if r < repo.RoleWriter {
 			return "permission denied"
 		}
 		if pack != nil {
 			// The same content may be a pack maintenance is deleting
-			// (claim): recording it would leave a live pack deleted.
+			// (claim), or deleted since the upload was checked (the
+			// fence moved): recording it would leave a live pack deleted.
 			if d, err := s.deleting(ctx, tx, pack.ID); err != nil {
 				return "cannot check the pack"
 			} else if d {
 				return "its pack is being cleaned up: push again in a minute"
+			}
+			if now, _, err := tx.Get(ctx, []byte(deletedPrefix+pack.ID)); err != nil {
+				return "cannot check the pack"
+			} else if !bytes.Equal(now, fence) {
+				return "its pack was cleaned up while you pushed: push again"
 			}
 		}
 		if acl.IsProtected(u.Name) && r < repo.RoleAdmin {

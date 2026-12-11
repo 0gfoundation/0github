@@ -78,21 +78,28 @@ func (g *Git) PackDir() (string, error) { return g.gitPath("--git-path", "object
 // CommonDir is the git directory a repository's worktrees share.
 func (g *Git) CommonDir() (string, error) { return g.gitPath("--git-common-dir") }
 
-// HasAll reports whether every object exists locally, with one git run.
-func (g *Git) HasAll(oids []string) bool {
-	if len(oids) == 0 {
-		return true
+// ObjectDir is the object store packs are installed in: objects of the
+// common dir, or GIT_OBJECT_DIRECTORY.
+func (g *Git) ObjectDir() (string, error) { return g.gitPath("--git-path", "objects") }
+
+// ConnectedTo fails unless every object the tips reach is present, short of
+// what the repository's refs reach (which git keeps complete): the check
+// git makes after a fetch. A present tip is not enough, since its history
+// may be in a pack that was never fetched.
+func (g *Git) ConnectedTo(tips []string) error {
+	if len(tips) == 0 {
+		return nil
 	}
-	var in, out bytes.Buffer
-	for _, o := range oids {
-		fmt.Fprintln(&in, o)
+	var in, errb bytes.Buffer
+	for _, t := range tips {
+		fmt.Fprintln(&in, t)
 	}
-	c := g.cmd("cat-file", "--batch-check")
-	c.Stdin, c.Stdout, c.Stderr = &in, &out, nil
-	if c.Run() != nil {
-		return false
+	c := g.cmd("rev-list", "--objects", "--quiet", "--stdin", "--not", "--all")
+	c.Stdin, c.Stderr = &in, &errb
+	if err := c.Run(); err != nil {
+		return fmt.Errorf("objects are missing: %s", strings.TrimSpace(errb.String()))
 	}
-	return !strings.Contains(out.String(), " missing")
+	return nil
 }
 
 // Has reports whether the object exists locally.
@@ -178,8 +185,9 @@ func (g *Git) IndexPack(path string) error {
 	if err := os.MkdirAll(packDir, 0o755); err != nil {
 		return err
 	}
-	// Beside the object store, so the moves below are renames.
-	scratch, err := os.MkdirTemp(filepath.Dir(filepath.Dir(packDir)), "0g-index-")
+	// Inside the object store (as git's own incoming-* quarantine), so the
+	// moves below are renames and only the store need be writable.
+	scratch, err := os.MkdirTemp(filepath.Dir(packDir), "0g-index-")
 	if err != nil {
 		return err
 	}
@@ -218,36 +226,55 @@ func (g *Git) IndexPack(path string) error {
 }
 
 // moveInto renames from to to, or, across file systems, copies it to a
-// temporary name beside to and renames that, so to appears whole or not
-// at all.
+// temporary file of this call's own beside to and renames that, so to
+// appears whole or not at all, and concurrent installs of the same pack
+// (identical bytes) never touch each other's copies.
 func moveInto(from, to string) error {
 	if os.Rename(from, to) == nil {
 		return nil
 	}
-	tmp := filepath.Join(filepath.Dir(to), ".0g-"+filepath.Base(to))
-	os.Remove(tmp) // left by a crash
-	if err := copyFile(from, tmp); err != nil {
-		os.Remove(tmp)
+	return copyIn(from, to)
+}
+
+// copyIn copies from to a temporary file of its own beside to, and renames
+// that to to.
+func copyIn(from, to string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(to), ".0g-"+filepath.Base(to)+"-*")
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, to); err != nil {
-		os.Remove(tmp)
+	if err := copyInto(from, tmp); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	if err := os.Rename(tmp.Name(), to); err != nil {
+		os.Remove(tmp.Name())
 		return err
 	}
 	return nil
 }
 
 func copyFile(from, to string) error {
-	in, err := os.Open(from)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
 	out, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
+	return copyInto(from, out)
+}
+
+// copyInto copies from into out, and closes out.
+func copyInto(from string, out *os.File) error {
+	in, err := os.Open(from)
+	if err != nil {
+		out.Close()
+		return err
+	}
+	defer in.Close()
 	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Chmod(0o444); err != nil {
 		out.Close()
 		return err
 	}

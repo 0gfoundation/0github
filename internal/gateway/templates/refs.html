@@ -6,9 +6,10 @@
     {{range .Data}}
     <tr>
       <td><span class="badge">{{if eq .Kind "tag"}}{{template "i-tag"}}{{else}}{{template "i-branch"}}{{end}}{{.Kind}}</span>
-        <a href="/{{$r.Name}}/-/tree/{{if eq .Kind "tag"}}refs/tags/{{else if hasPrefix .Name "refs/"}}refs/heads/{{end}}{{pe .Name}}"><b>{{.Name}}</b></a>
+        {{if .Link}}<a href="/{{$r.Name}}/-/tree/{{pe .Link}}"><b>{{.Name}}</b></a>{{else}}<b>{{.Name}}</b>{{end}}
         {{if .Default}}<span class="badge">default</span>{{end}}
         {{if .Protected}}<span class="badge warn">protected</span>{{end}}
+        {{if .Type}}<div class="small muted">{{.Type}} <span class="sha">{{short .OID}}</span></div>{{end}}
         {{with .Commit}}<div class="small muted"><a class="sha" href="/{{$r.Name}}/-/commit/{{.OID}}">{{short .OID}}</a> {{.Subject}} · {{ago .Time}}</div>{{end}}</td>
       <td class="right small">
         {{if .HasStatement}}

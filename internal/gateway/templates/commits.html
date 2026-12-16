@@ -2,7 +2,7 @@
 {{$r := .Repo}}{{$d := .Data}}
 <div class="toolbar">
   <select data-nav aria-label="Branch">
-    {{range $r.Branches}}<option value="/{{$r.Name}}/-/commits/{{pe .}}" {{if eq . $r.Ref}}selected{{end}}>{{.}}</option>{{end}}
+    {{range $r.Branches}}<option value="/{{$r.Name}}/-/commits/{{pe .Link}}" {{if eq .Link $r.Ref}}selected{{end}}>{{.Label}}</option>{{end}}
     {{if not (inBranches $r)}}<option selected>{{$r.Ref}}</option>{{end}}
   </select>
   <span class="crumbs">Commits{{if $d.Path}} to <span class="mono">{{$d.Path}}</span>{{end}}</span>

@@ -89,7 +89,7 @@ func init() {
 		},
 		"inBranches": func(rv *repoView) bool {
 			for _, b := range rv.Branches {
-				if b == rv.Ref {
+				if b.Link == rv.Ref {
 					return true
 				}
 			}
@@ -311,8 +311,8 @@ type repoView struct {
 	Private         bool
 	OrgRole         org.Role // the signed-in user's, in the repository's organization
 	Ref             string   // the ref being browsed, "" if none
-	Head            string   // the default branch's short name
-	Branches        []string
+	Head            string   // the revision the repository opens on, as linked (linkRef)
+	Branches        []refLink
 	ACL             *repo.ACL
 	Empty           bool
 	IssuesOn        bool // the repository has issues (made through a gateway, not turned off)
@@ -347,6 +347,68 @@ type browse struct {
 	st *repo.State
 	g  *gitx.Git
 	rv *repoView
+
+	names map[string]int // every branch's and tag's short and full name, counted (linkRef)
+	order []string       // the same names, sorted
+}
+
+// refLink is a branch as listed: Link names it in URLs, Label as shown.
+type refLink struct{ Link, Label string }
+
+// shortName is the name a branch or tag is shown by.
+func shortName(full string) string {
+	if s, ok := strings.CutPrefix(full, "refs/heads/"); ok {
+		return s
+	}
+	return strings.TrimPrefix(full, "refs/tags/")
+}
+
+// shadowed reports whether full is a tag whose short name a branch has:
+// the short name opens the branch.
+func (b *browse) shadowed(full string) bool {
+	short, ok := strings.CutPrefix(full, "refs/tags/")
+	if !ok {
+		return false
+	}
+	_, isBranch := b.st.Refs["refs/heads/"+short]
+	return isBranch
+}
+
+// linkRef is how the pages link to a branch or tag (full is its full
+// name): by its short name only when that cannot read as anything else in
+// a URL, else by its full name. A short name another ref shares or
+// extends (a tag main/docs over branch main's docs folder, #63; a branch
+// named refs/tags/v1 beside tag v1, #68), one that starts like a commit
+// id (#67) or like a full name is not used.
+func (b *browse) linkRef(full string) string {
+	if b.names == nil {
+		b.names = map[string]int{}
+		for name := range b.st.Refs {
+			if strings.HasPrefix(name, "refs/heads/") || strings.HasPrefix(name, "refs/tags/") {
+				b.names[name]++
+				if !b.shadowed(name) {
+					b.names[shortName(name)]++
+				}
+			}
+		}
+		for name := range b.names {
+			b.order = append(b.order, name)
+		}
+		sort.Strings(b.order)
+	}
+	short := shortName(full)
+	if short == full {
+		return full
+	}
+	first, _, _ := strings.Cut(short, "/")
+	if b.shadowed(full) || strings.HasPrefix(short, "refs/") || gitx.SHARE.MatchString(first) || b.names[short] > 1 {
+		return full
+	}
+	i := sort.SearchStrings(b.order, short+"/")
+	if i < len(b.order) && strings.HasPrefix(b.order[i], short+"/") {
+		return full
+	}
+	return short
 }
 
 // open resolves the page's repository for the signed-in user: a private
@@ -382,23 +444,26 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request) (*browse, bool) {
 	rp := t.rp
 	ns, short, _ := strings.Cut(rp.Name, "/")
 	rv := &repoView{Name: rp.Name, NS: ns, Short: short, Private: t.private(), OrgRole: orgRole, ACL: st.ACL, Empty: len(st.Refs) == 0}
+	b := &browse{rp: rp, t: t, st: st, g: g, rv: rv}
 	for name := range st.Refs {
-		if b, ok := strings.CutPrefix(name, "refs/heads/"); ok {
-			rv.Branches = append(rv.Branches, b)
+		if s, ok := strings.CutPrefix(name, "refs/heads/"); ok {
+			rv.Branches = append(rv.Branches, refLink{Link: b.linkRef(name), Label: s})
 		}
 	}
-	sort.Strings(rv.Branches)
+	sort.Slice(rv.Branches, func(i, j int) bool { return rv.Branches[i].Label < rv.Branches[j].Label })
 	if st.ACL != nil && !st.ACL.NoIssues {
 		rv.IssuesOn = true
 		if ix, err := rp.IssueCounts(r.Context()); err == nil {
 			rv.OpenIssues = ix.Open
 		}
 	}
-	rv.Head = strings.TrimPrefix(st.Head, "refs/heads/")
-	if _, ok := st.Refs[st.Head]; !ok {
-		rv.Head = ""
+	// The default branch is linked by a name that opens it, not an
+	// equal-named tag (#68).
+	if _, ok := st.Refs[st.Head]; ok && strings.HasPrefix(st.Head, "refs/heads/") {
+		rv.Head = b.linkRef(st.Head)
+	} else {
 		if len(rv.Branches) > 0 {
-			rv.Head = rv.Branches[0]
+			rv.Head = rv.Branches[0].Link
 		} else {
 			// No branch: a repository of tags only opens on its last
 			// tag by name that is a commit (a tag may name a file),
@@ -412,13 +477,13 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request) (*browse, bool) {
 			sort.Sort(sort.Reverse(sort.StringSlice(tags)))
 			for _, tag := range tags {
 				if _, err := g.Peel(st.Refs["refs/tags/"+tag].OID); err == nil {
-					rv.Head = "refs/tags/" + tag
+					rv.Head = b.linkRef("refs/tags/" + tag)
 					break
 				}
 			}
 		}
 	}
-	return &browse{rp: rp, t: t, st: st, g: g, rv: rv}, true
+	return b, true
 }
 
 func (s *Server) uiError(w http.ResponseWriter, err error) {
@@ -427,52 +492,61 @@ func (s *Server) uiError(w http.ResponseWriter, err error) {
 }
 
 // resolve splits rest into a ref (branch, tag or full commit id), the commit
-// it names, and a path within it.
+// it names, and a path within it. ref is returned as the pages link it
+// (linkRef), so links from the page keep to the same revision.
+//
+// A full commit id first is that commit, though a branch be named so
+// (refs/heads/<id> reaches the branch) (#67). A full ref name first is
+// matched among full names only, so no short name reaches into it. Else
+// the longest branch or tag name, short or full, that rest starts with.
 func (b *browse) resolve(rest string) (ref, commit, p string, ok bool) {
 	rest = strings.Trim(rest, "/")
-	best := ""
-	var bestOID string
-	for full, e := range b.st.Refs {
-		var short string
-		switch {
-		case strings.HasPrefix(full, "refs/heads/"):
-			short = strings.TrimPrefix(full, "refs/heads/")
-		case strings.HasPrefix(full, "refs/tags/"):
-			short = strings.TrimPrefix(full, "refs/tags/")
-			if _, isBranch := b.st.Refs["refs/heads/"+short]; isBranch {
-				short = "" // a branch wins over a tag of the same name...
-			}
-		default:
-			continue
+	first, _, _ := strings.Cut(rest, "/")
+	if gitx.SHARE.MatchString(first) {
+		if c, err := b.g.Peel(first); err == nil {
+			return finish(first, first, c, rest)
 		}
-		// ...which its full name still reaches: refs/tags/v1 (#68). A
-		// full name wins over a short one of the same length (a branch
+	}
+	var matched, full string
+	match := func(name, refName string) {
+		if name == "" || (rest != name && !strings.HasPrefix(rest, name+"/")) {
+			return
+		}
+		// A full name wins over a short one of the same length (a branch
 		// named refs/tags/v1), whatever order the refs come in.
-		for _, name := range []string{short, full} {
-			if name == "" || (rest != name && !strings.HasPrefix(rest, name+"/")) {
-				continue
-			}
-			if len(name) > len(best) || (len(name) == len(best) && name == full) {
-				best, bestOID = name, e.OID
+		if len(name) > len(matched) || (len(name) == len(matched) && name == refName) {
+			matched, full = name, refName
+		}
+	}
+	for name := range b.st.Refs {
+		if strings.HasPrefix(name, "refs/heads/") || strings.HasPrefix(name, "refs/tags/") {
+			match(name, name)
+		}
+	}
+	if matched == "" || !strings.HasPrefix(rest, "refs/") {
+		for name := range b.st.Refs {
+			if (strings.HasPrefix(name, "refs/heads/") || strings.HasPrefix(name, "refs/tags/")) && !b.shadowed(name) {
+				match(shortName(name), name) // a branch wins over a tag of the same name
 			}
 		}
 	}
-	if best == "" {
-		first, _, _ := strings.Cut(rest, "/")
-		if !gitx.SHARE.MatchString(first) {
-			return "", "", "", false
-		}
-		best, bestOID = first, first
+	if matched == "" {
+		return "", "", "", false
 	}
-	c, err := b.g.Peel(bestOID)
+	c, err := b.g.Peel(b.st.Refs[full].OID)
 	if err != nil {
 		return "", "", "", false
 	}
-	p = strings.Trim(strings.TrimPrefix(rest, best), "/")
+	return finish(b.linkRef(full), matched, c, rest)
+}
+
+// finish is resolve's answer: the path is what follows the matched name.
+func finish(ref, matched, commit, rest string) (string, string, string, bool) {
+	p := strings.Trim(strings.TrimPrefix(rest, matched), "/")
 	if !validPath(p) {
 		return "", "", "", false
 	}
-	return best, c, p, true
+	return ref, commit, p, true
 }
 
 // pathEscape escapes each segment of a ref or path for a URL's path: a
@@ -1040,6 +1114,8 @@ func parseDiff(raw string, changes []gitx.Change, oid, parent string) (string, [
 
 type refRow struct {
 	Name, Kind, OID string
+	Link            string // the revision as linked, "" if it names no commit (#69)
+	Type            string // what it names, if not a commit
 	Commit          *gitx.Commit
 	Signer          string
 	Signed          time.Time
@@ -1066,9 +1142,16 @@ func (s *Server) uiRefs(w http.ResponseWriter, r *http.Request) {
 			row.Name, row.Kind = full, "other"
 		}
 		if c, err := b.g.Peel(e.OID); err == nil {
+			if row.Kind != "other" {
+				row.Link = b.linkRef(full)
+			}
 			if ci, err := b.g.CommitInfo(c); err == nil {
 				row.Commit = &ci
 			}
+		} else {
+			// A tag of a file or tree: listed as what it is, with
+			// nothing to browse (#69).
+			row.Type = b.g.ObjectType(e.OID + "^{}")
 		}
 		if e.Update != nil {
 			row.HasStatement = true

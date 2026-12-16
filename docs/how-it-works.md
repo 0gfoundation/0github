@@ -327,9 +327,8 @@ uploaded itself.
 
 In direct mode, all repositories share one stream. Behind a gateway, each
 namespace has its own stream with the same per-repository keys (under the
-repository's id, or `<id>.<n>` once a private repository was re-sealed into
-its nth key space), plus its members, keys and repository records, and
-issues under `i/<repo>/`; see the
+repository's id), plus its members, keys and repository records, and issues
+under `i/<repo>/`; see the
 [design](design/accounts-orgs-private-repos.md#4-the-kv-layout).
 
 | Key | Value |
@@ -404,12 +403,7 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
   before. What is written afterwards is sealed from them: the first write
   to a repository after a removal (a push, an issue, a settings change)
   re-seals its values under the new key first, with or without a
-  maintenance key. The re-seal writes them into the repository's next key
-  space in bounded transactions (`-reseal-batch-keys`, `-reseal-batch-bytes`;
-  0G documents no per-commit limit), switches to it in one small
-  transaction, and then deletes the old space; one cut short is redone or
-  finished by the next write or maintenance pass. Each write's transaction
-  checks that the key it
+  maintenance key, and each write's transaction checks that the key it
   seals with is still the current one, so a write that raced a removal is
   refused ("try again"). The removed member's writes are refused in the
   same transaction. The next maintenance pass, or an admin's repack,
@@ -469,6 +463,11 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
 - **Who pays.** Behind a gateway, each namespace's account pays for its
   packs and its stream's commits; the operator's account pays for the
   registry. In direct mode, whoever uploads pays.
+- **A re-seal is one transaction.** Re-sealing a private repository after
+  a removal rewrites all its KV keys (refs, issues, comments, events) in
+  one commit, so it is atomic, but a repository with more keys than the KV
+  instance takes in a commit (`max_commit_keys`, 10000 by default) cannot
+  be re-sealed, and stays unwritable after a removal (#46).
 - **Cost of each commit.** Each KV commit is billed as one 1 MiB chunk until
   the stream is dropped (transactional-kv-design §8), so every push adds
   about 1 MiB of rent that never goes away.

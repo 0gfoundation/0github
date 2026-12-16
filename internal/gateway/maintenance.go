@@ -864,19 +864,9 @@ func (s *Server) sweep(ctx context.Context, t *target, agent Agent) (repack.Swee
 
 // --- re-sealing a private repository's KV values ---
 
-// reseal re-seals a private repository's KV values (its issues too) and
-// name under the current epoch, once a member was removed: from then on
-// only the current members' keys open them.
-//
-// It does so in bounded transactions, not one (#46): a large repository's
-// keys may be more than a KV commit takes. Writes to the repository are
-// refused meanwhile (its record names the old epoch, keyCurrent), so its
-// values hold still. They are written, re-sealed, into the repository's
-// next key space in batches; one small transaction then switches the
-// record to the new epoch and space, and the old space is deleted in
-// batches. A re-seal cut short before the switch is redone from the start
-// (the next space is cleared first); one cut short after it is finished by
-// retire.
+// reseal re-seals a private repository's KV values (its issues too) and name under the
+// current epoch, in one transaction, once a member was removed: from then
+// on only the current members' keys open them.
 func (s *Server) reseal(ctx context.Context, t *target) error {
 	epochs := t.ring.Epochs()
 	if !t.private() || len(epochs) == 0 || t.rr.Epoch >= epochs[0] {
@@ -884,117 +874,70 @@ func (s *Server) reseal(ctx context.Context, t *target) error {
 	}
 	unlock := s.lock(t.org.Name + "/" + t.rr.ID)
 	defer unlock()
-	stored, err := s.repoRec(ctx, t)
-	if err != nil {
-		return err
-	}
-	if stored.Epoch != t.rr.Epoch || stored.Space != t.rr.Space {
-		return nil // re-sealed already
-	}
 	_, short, _ := strings.Cut(t.name, "/")
-	next := stored
-	next.Epoch, next.Space, next.Retire = epochs[0], stored.Space+1, stored.KVKey()
+	next := *t.rr
+	next.Epoch = epochs[0]
 	if err := t.ring.SealName(&next, short); err != nil {
 		return err
 	}
 	oldCodec, newCodec := t.rp.Codec, mustCodec(t.ring, next)
-	oldH, err := t.ring.NameHMAC(stored.Epoch)
+	oldH, err := t.ring.NameHMAC(t.rr.Epoch)
 	if err != nil {
 		return err
 	}
 	newH, _ := t.ring.NameHMAC(next.Epoch)
-	oldR, oldI := "r/"+stored.KVKey()+"/", "i/"+stored.KVKey()+"/"
-	newR, newI := "r/"+next.KVKey()+"/", "i/"+next.KVKey()+"/"
-
-	// Each batch checks that the record is still the one re-sealed from:
-	// another instance's switch conflicts with it, and stops this one.
-	still := func(tx store.MultiTx) error {
+	prefix := "r/" + t.rr.ID + "/"
+	return s.Streams.Update(ctx, func(tx store.MultiTx) error {
+		// Another re-seal may have run since t was resolved: its values
+		// would not open with the old codec.
 		b, found, err := tx.Get(ctx, t.org.Stream, []byte("repo/"+t.rr.ID))
 		if err != nil {
 			return err
 		}
-		var rr org.RepoRec
+		var stored org.RepoRec
 		if !found {
 			return repo.ErrNoRepo
 		}
-		if err := json.Unmarshal(b, &rr); err != nil {
+		if err := json.Unmarshal(b, &stored); err != nil {
 			return err
 		}
-		if rr.Epoch != stored.Epoch || rr.Space != stored.Space {
-			return errResealed
+		if stored.Epoch != t.rr.Epoch {
+			return nil // re-sealed already
 		}
-		return nil
-	}
-	// Leftovers of a re-seal cut short (perhaps under another epoch,
-	// whose ref keys would differ) go first.
-	if err := s.deletePrefixes(ctx, t, still, newR, newI); err != nil {
-		return resealErr(err)
-	}
-	var kvs []store.KeyValue
-	for _, p := range []string{oldR, oldI} {
-		got, err := s.Streams.Scan(ctx, t.org.Stream, []byte(p))
+		kvs, err := tx.Scan(ctx, t.org.Stream, []byte(prefix))
 		if err != nil {
 			return err
 		}
-		kvs = append(kvs, got...)
-	}
-	var batch []store.KeyValue
-	size := 0
-	flush := func() error {
-		if len(batch) == 0 {
-			return nil
+		issues, err := tx.Scan(ctx, t.org.Stream, []byte(t.rp.IssuePrefix())) // their keys stay
+		if err != nil {
+			return err
 		}
-		err := s.Streams.Update(ctx, func(tx store.MultiTx) error {
-			if err := still(tx); err != nil {
+		for _, kv := range append(kvs, issues...) {
+			k := string(kv.Key)
+			v, err := oldCodec.Open(k, kv.Value)
+			if err != nil {
 				return err
 			}
-			for _, kv := range batch {
-				if err := tx.Put(t.org.Stream, kv.Key, kv.Value); err != nil {
+			nk := k
+			if strings.HasPrefix(k, prefix+"ref/") {
+				var e repo.RefEntry
+				if err := json.Unmarshal(v, &e); err != nil {
+					return err
+				}
+				nk = prefix + "ref/" + newCodec.Name(e.Name)
+			}
+			sealed, err := newCodec.Seal(nk, v)
+			if err != nil {
+				return err
+			}
+			if nk != k {
+				if err := tx.Delete(t.org.Stream, kv.Key); err != nil {
 					return err
 				}
 			}
-			return nil
-		})
-		batch, size = batch[:0], 0
-		return err
-	}
-	for _, kv := range kvs {
-		k := string(kv.Key)
-		v, err := oldCodec.Open(k, kv.Value)
-		if err != nil {
-			return err
-		}
-		var nk string
-		switch {
-		case strings.HasPrefix(k, oldR+"ref/"):
-			var e repo.RefEntry
-			if err := json.Unmarshal(v, &e); err != nil {
+			if err := tx.Put(t.org.Stream, []byte(nk), sealed); err != nil {
 				return err
 			}
-			nk = newR + "ref/" + newCodec.Name(e.Name)
-		case strings.HasPrefix(k, oldR):
-			nk = newR + strings.TrimPrefix(k, oldR)
-		default:
-			nk = newI + strings.TrimPrefix(k, oldI)
-		}
-		sealed, err := newCodec.Seal(nk, v)
-		if err != nil {
-			return err
-		}
-		if len(batch) >= s.resealBatchKeys() || (len(batch) > 0 && size+len(nk)+len(sealed) > s.resealBatchBytes()) {
-			if err := flush(); err != nil {
-				return resealErr(err)
-			}
-		}
-		batch = append(batch, store.KeyValue{Key: []byte(nk), Value: sealed})
-		size += len(nk) + len(sealed)
-	}
-	if err := flush(); err != nil {
-		return resealErr(err)
-	}
-	err = s.Streams.Update(ctx, func(tx store.MultiTx) error {
-		if err := still(tx); err != nil {
-			return err
 		}
 		if err := tx.Delete(t.org.Stream, []byte(org.RepoName(short, true, oldH))); err != nil {
 			return err
@@ -1006,125 +949,6 @@ func (s *Server) reseal(ctx context.Context, t *target) error {
 		rec.Name = ""
 		return tx.Put(t.org.Stream, []byte("repo/"+next.ID), jsonBytes(rec))
 	})
-	if err != nil {
-		return resealErr(err)
-	}
-	moved := *t
-	moved.rr = &next
-	if err := s.retireLocked(ctx, &moved); err != nil {
-		s.logf("re-seal %s: deleting the old values: %v", t.name, err)
-	}
-	return nil
-}
-
-// errResealed stops a re-seal whose repository another one switched.
-var errResealed = errors.New("re-sealed meanwhile")
-
-func resealErr(err error) error {
-	if errors.Is(err, errResealed) {
-		return nil
-	}
-	return err
-}
-
-// repoRec reads t's repository record as committed.
-func (s *Server) repoRec(ctx context.Context, t *target) (org.RepoRec, error) {
-	var rr org.RepoRec
-	b, found, err := s.Streams.Read(ctx, t.org.Stream, []byte("repo/"+t.rr.ID))
-	if err != nil {
-		return rr, err
-	}
-	if !found {
-		return rr, repo.ErrNoRepo
-	}
-	return rr, json.Unmarshal(b, &rr)
-}
-
-// retire deletes the values of the key space t's last re-seal switched
-// away from, in batches, and then clears the record's mark of it.
-func (s *Server) retire(ctx context.Context, t *target) error {
-	unlock := s.lock(t.org.Name + "/" + t.rr.ID)
-	defer unlock()
-	return s.retireLocked(ctx, t)
-}
-
-func (s *Server) retireLocked(ctx context.Context, t *target) error {
-	old := t.rr.Retire
-	if old == "" || old == t.rr.KVKey() {
-		return nil
-	}
-	if err := s.deletePrefixes(ctx, t, nil, "r/"+old+"/", "i/"+old+"/"); err != nil {
-		return err
-	}
-	return s.Streams.Update(ctx, func(tx store.MultiTx) error {
-		b, found, err := tx.Get(ctx, t.org.Stream, []byte("repo/"+t.rr.ID))
-		if err != nil || !found {
-			return err
-		}
-		var rr org.RepoRec
-		if err := json.Unmarshal(b, &rr); err != nil {
-			return err
-		}
-		if rr.Retire != old {
-			return nil
-		}
-		rr.Retire = ""
-		return tx.Put(t.org.Stream, []byte("repo/"+t.rr.ID), jsonBytes(rr))
-	})
-}
-
-// deletePrefixes deletes every key under prefixes in t's organization's
-// stream, in batches, each checking check (if set) first.
-func (s *Server) deletePrefixes(ctx context.Context, t *target, check func(store.MultiTx) error, prefixes ...string) error {
-	for _, p := range prefixes {
-		kvs, err := s.Streams.Scan(ctx, t.org.Stream, []byte(p))
-		if err != nil {
-			return err
-		}
-		for len(kvs) > 0 {
-			n := min(len(kvs), s.resealBatchKeys())
-			err := s.Streams.Update(ctx, func(tx store.MultiTx) error {
-				if check != nil {
-					if err := check(tx); err != nil {
-						return err
-					}
-				}
-				for _, kv := range kvs[:n] {
-					if err := tx.Delete(t.org.Stream, kv.Key); err != nil {
-						return err
-					}
-				}
-				return nil
-			})
-			if err != nil {
-				return err
-			}
-			kvs = kvs[n:]
-		}
-	}
-	return nil
-}
-
-// Default re-seal batch bounds: well under what a KV commit is expected to
-// take. 0G documents no per-commit limit, so they are kept small and can be
-// tuned (Server.ResealBatchKeys, ResealBatchBytes).
-const (
-	defaultResealBatchKeys  = 256
-	defaultResealBatchBytes = 512 << 10
-)
-
-func (s *Server) resealBatchKeys() int {
-	if s.ResealBatchKeys > 0 {
-		return s.ResealBatchKeys
-	}
-	return defaultResealBatchKeys
-}
-
-func (s *Server) resealBatchBytes() int {
-	if s.ResealBatchBytes > 0 {
-		return s.ResealBatchBytes
-	}
-	return defaultResealBatchBytes
 }
 
 func mustCodec(ring *org.Keyring, rr org.RepoRec) repo.Codec {

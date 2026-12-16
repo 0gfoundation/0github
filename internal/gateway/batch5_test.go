@@ -229,3 +229,35 @@ func TestSetUpRetryReusesStream(t *testing.T) {
 		t.Fatalf("after the retry: %+v, %d streams made", rec, made.Load())
 	}
 }
+
+// Review of #52: a preparation renewed after a sweep found it expired,
+// before the sweep acted on that, is kept: it still downloads.
+func TestRenewedPreparationSurvivesSweep(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.alice.Create(ctx, "public")
+	r.pushes(r.alice, 2)
+	first, err := r.alice.Repack(ctx, false)
+	if err != nil || first.Prepared == nil {
+		t.Fatalf("prepare: %+v %v", first, err)
+	}
+	id := first.Prepared.ID
+	tg, _ := r.gw.resolve(ctx, "alice", "app")
+	dir := r.gw.preparedPath(tg, id)
+	old := time.Now().Add(-preparedTTL - time.Hour)
+	os.Chtimes(dir, old, old)
+	r.gw.preparedExpiring = func(got string) {
+		again, err := r.alice.Repack(ctx, false) // renewed, same id
+		if err != nil || again.Prepared == nil || again.Prepared.ID != got {
+			t.Errorf("prepared again: %+v %v", again, err)
+		}
+	}
+	r.gw.sweepPrepared(ctx)
+	r.gw.preparedExpiring = nil
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("a renewed preparation was swept: %v", err)
+	}
+	if err := r.alice.do(ctx, "GET", r.alice.repoPath("/repack/"+id), nil, "", false, nil, io.Discard); err != nil {
+		t.Fatalf("download after the sweep: %v", err)
+	}
+}

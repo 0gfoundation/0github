@@ -98,7 +98,13 @@ type layoutData struct {
 }
 
 func (s *Store) layout(fn func(*layoutData) (bool, error)) error {
-	return s.locked("layout.json", func(b []byte) ([]byte, error) {
+	return s.layoutUndo(fn, nil)
+}
+
+// layoutUndo is layout, and runs undo (still under the lock) if fn's
+// changes are not written.
+func (s *Store) layoutUndo(fn func(*layoutData) (bool, error), undo func()) error {
+	return s.lockedUndo("layout.json", func(b []byte) ([]byte, error) {
 		d := &layoutData{}
 		if b != nil {
 			if err := json.Unmarshal(b, d); err != nil {
@@ -121,7 +127,7 @@ func (s *Store) layout(fn func(*layoutData) (bool, error)) error {
 			return nil, err
 		}
 		return json.MarshalIndent(d, "", "  ")
-	})
+	}, undo)
 }
 
 // RegisterKey records addr as a key of account, acting as principal: what
@@ -304,10 +310,14 @@ func (s *Store) Put(ctx context.Context, path string) (string, error) {
 	// takes it out: a Delete between the two could otherwise remove the
 	// file this Put records (#49).
 	caller := s.caller()
-	err = s.layout(func(d *layoutData) (bool, error) {
+	placed := false // the file is new: this Put put it there
+	err = s.layoutUndo(func(d *layoutData) (bool, error) {
+		_, err := os.Stat(s.blobPath(id))
+		existed := err == nil
 		if err := os.Rename(tmp.Name(), s.blobPath(id)); err != nil {
 			return false, err
 		}
+		placed = !existed
 		if s.putPlaced != nil {
 			s.putPlaced()
 		}
@@ -316,6 +326,13 @@ func (s *Store) Put(ctx context.Context, path string) (string, error) {
 		}
 		d.Uploads[id] = append(d.Uploads[id], caller)
 		return true, nil
+	}, func() {
+		// The record was not written: a file new with it would be
+		// readable with no uploader to delete it (review of #49). One
+		// there before is another upload's, and stays.
+		if placed {
+			os.Remove(s.blobPath(id))
+		}
 	})
 	return id, err
 }
@@ -411,6 +428,12 @@ func (s *Store) blobPath(id string) string { return filepath.Join(s.dir, "blobs"
 // locked runs fn on the named file's content (nil if absent) under the
 // directory's lock, and writes what it returns, unless nil.
 func (s *Store) locked(name string, fn func([]byte) ([]byte, error)) error {
+	return s.lockedUndo(name, fn, nil)
+}
+
+// lockedUndo is locked, and runs undo (if set, still under the lock) when
+// fn's output is not written: fn or the write failed.
+func (s *Store) lockedUndo(name string, fn func([]byte) ([]byte, error), undo func()) (err error) {
 	lock, err := os.OpenFile(filepath.Join(s.dir, "lock"), os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return err
@@ -420,6 +443,13 @@ func (s *Store) locked(name string, fn func([]byte) ([]byte, error)) error {
 		return err
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	if undo != nil {
+		defer func() { // before the unlock above
+			if err != nil {
+				undo()
+			}
+		}()
+	}
 
 	path := filepath.Join(s.dir, name)
 	b, err := os.ReadFile(path)

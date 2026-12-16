@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -66,11 +67,17 @@ func TestConcurrentIssueEdits(t *testing.T) {
 	wantIn(t, page, `name="was_title" value="Title"`, `name="was_body" value="`+textHash("Body")+`"`)
 	shown := url.Values{"was_title": {"Title"}, "was_body": {textHash("Body")}}
 	edit := func(title, body string) string {
-		v := url.Values{"title": {title}, "body": {body}}
+		v := url.Values{"title": {title}, "body": {body}, "csrf": {alice.csrf("/")}}
 		for k, x := range shown {
 			v[k] = x
 		}
-		post(t, alice, "/alice/app/-/issues/1/edit", v)
+		code, page, _ := alice.form("/alice/app/-/issues/1/edit", v)
+		if code == http.StatusConflict {
+			return page // the editor again, for review
+		}
+		if code != http.StatusSeeOther {
+			t.Fatalf("edit: %d %s", code, page)
+		}
 		return flashOf(t, alice, "/alice/app/-/issues/1")
 	}
 	edit("New title", "Body") // the first form: a new title
@@ -85,8 +92,18 @@ func TestConcurrentIssueEdits(t *testing.T) {
 	if is, _, _ := w.issue(t, 1); is.Title != "New title" {
 		t.Fatalf("the newer title was reverted: %q", is.Title)
 	}
-	post(t, alice, "/alice/app/-/issues/1/edit", url.Values{"title": {"Old form"}, "body": {"Old body"}})
+	// A form without what it showed (an older page) is not written
+	// blind: it comes back for review, and saving that applies it.
+	code, page, _ := alice.form("/alice/app/-/issues/1/edit", url.Values{"title": {"Old form"}, "body": {"Old body"}, "csrf": {alice.csrf("/")}})
+	if code != http.StatusConflict || !strings.Contains(page, "Old form") || !strings.Contains(page, "Old body") {
+		t.Fatalf("an older form's edit: %d", code)
+	}
+	if is, _, _ := w.issue(t, 1); is.Title != "New title" {
+		t.Fatalf("an older form's edit was written blind: %q", is.Title)
+	}
+	post(t, alice, "/alice/app/-/issues/1/edit", url.Values{"title": {"Old form"}, "body": {"Old body"},
+		"was_title": {"New title"}, "was_body": {textHash("New body")}})
 	if is, _, _ := w.issue(t, 1); is.Title != "Old form" || is.Body != "Old body" {
-		t.Fatalf("an older form's edit: %q %q", is.Title, is.Body)
+		t.Fatalf("the reviewed edit: %q %q", is.Title, is.Body)
 	}
 }

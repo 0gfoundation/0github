@@ -107,6 +107,11 @@ type Record struct {
 	// created, so a set-up that never got to create it is told apart from
 	// one still under way by its age.
 	MadeAt int64 `json:"madeAt,omitempty"`
+	// Superseded are streams set-ups recorded (Made) and another set-up
+	// replaced: one taken for gone may still be created later, by a
+	// set-up that was only slow, and the account would hold it untracked.
+	// Kept, also once the name is set up, for reconciliation (#56).
+	Superseded []store.StreamID `json:"superseded,omitempty"`
 }
 
 // Meta is an organization's own description, in its stream.
@@ -382,6 +387,11 @@ func (g Registry) SetUp(ctx context.Context, name string, stream store.StreamID,
 		if !rec.Pending() {
 			return fmt.Errorf("%w: %s is set up already", ErrTaken, name)
 		}
+		// The stream must be the one recorded: a set-up whose record
+		// was replaced (taken for gone) does not bind its own.
+		if !rec.Made.IsZero() && rec.Made != stream {
+			return fmt.Errorf("%w: %s is being set up with another stream", ErrMadeChanged, name)
+		}
 		owner := MemberRec{User: rec.Owner, Role: Owner, Added: now, By: rec.Owner}
 		rec.Stream, rec.Made, rec.MadeAt = stream, store.StreamID{}, 0
 		if err := tx.Put(g.ID, []byte("org/"+name), jsonOf(rec)); err != nil {
@@ -415,6 +425,9 @@ func (g Registry) Made(ctx context.Context, name string, stream, expect store.St
 		}
 		if rec.Made != expect {
 			return ErrMadeChanged
+		}
+		if !rec.Made.IsZero() && rec.Made != stream && !slices.Contains(rec.Superseded, rec.Made) {
+			rec.Superseded = append(rec.Superseded, rec.Made)
 		}
 		rec.Made, rec.MadeAt = stream, now
 		return tx.Put(g.ID, []byte("org/"+name), jsonOf(rec))

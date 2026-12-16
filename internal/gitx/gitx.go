@@ -146,7 +146,9 @@ const connectedPrefix = "refs/0g/connected/"
 const connectedPacks = "0g-connected-packs"
 
 // dropStaleMarks clears the marks of complete tips if a pack present when
-// they were made is gone: what they vouched for may be missing now.
+// they were made is gone, or its index is (or is not an index): what they
+// vouched for may be unreadable now. Marks without the list of their packs
+// say nothing either, and go too.
 func (g *Git) dropStaleMarks() {
 	dir, err := g.GitDir()
 	if err != nil {
@@ -154,6 +156,9 @@ func (g *Git) dropStaleMarks() {
 	}
 	b, err := os.ReadFile(filepath.Join(dir, connectedPacks))
 	if err != nil {
+		if marks, _ := g.Output("for-each-ref", "--count=1", "--format=%(refname)", connectedPrefix); marks != "" {
+			g.MarkConnected(nil)
+		}
 		return
 	}
 	packDir, err := g.PackDir()
@@ -161,11 +166,26 @@ func (g *Git) dropStaleMarks() {
 		return
 	}
 	for _, name := range strings.Fields(string(b)) {
-		if _, err := os.Stat(filepath.Join(packDir, name)); err != nil {
+		pack := filepath.Join(packDir, name)
+		if _, err := os.Stat(pack); err != nil || !isIndex(strings.TrimSuffix(pack, ".pack")+".idx") {
 			g.MarkConnected(nil)
 			return
 		}
 	}
+}
+
+// isIndex reports whether path starts as a pack index (version 2) does.
+func isIndex(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var h [8]byte
+	if _, err := io.ReadFull(f, h[:]); err != nil {
+		return false
+	}
+	return bytes.Equal(h[:], []byte{0xff, 't', 'O', 'c', 0, 0, 0, 2})
 }
 
 // MarkConnected records tips as complete, as refs under connectedPrefix
@@ -354,31 +374,68 @@ func (g *Git) IndexPack(path string) error {
 	return nil
 }
 
-// packMode is the mode git gives a pack's files in this repository: read
-// only, for everyone unless core.sharedRepository is an octal mode, whose
-// read bits it keeps (0640: 0440).
+// packMode is the mode git gives a pack's files in this repository, as
+// its adjust_shared_perm does: created read only under the umask, then,
+// for core.sharedRepository, group (or everybody) read added, or an octal
+// mode's read bits in place of the user's (0640: 0440).
 func (g *Git) packMode() fs.FileMode {
-	v := strings.TrimSpace(g.Config("core.sharedRepository"))
-	if len(v) > 1 && v[0] == '0' {
+	base := 0o444 &^ umask()
+	switch v := strings.ToLower(strings.TrimSpace(g.Config("core.sharedRepository"))); v {
+	case "", "umask", "false", "no", "off", "0":
+		return base
+	case "group", "true", "yes", "on", "1":
+		return base | 0o440
+	case "all", "world", "everybody", "2":
+		return base | 0o444
+	default:
 		if n, err := strconv.ParseUint(v, 8, 32); err == nil {
 			return fs.FileMode(n) & 0o444
 		}
+		return base
 	}
-	return 0o444
 }
 
 // installed reports whether pack name is in packDir whole: its .pack and
-// .idx the sizes of the ones just indexed in scratch (in.pack, in.idx),
-// the same pack's.
+// .idx the same bytes as the ones just indexed in scratch (in.pack,
+// in.idx). Equal sizes are not enough: an index zeroed in place, say,
+// would be kept, and the pack unreadable (#47).
 func installed(packDir, name, scratch string) bool {
 	for _, ext := range []string{".pack", ".idx"} {
-		have, err := os.Stat(filepath.Join(packDir, name+ext))
-		want, err2 := os.Stat(filepath.Join(scratch, "in"+ext))
-		if err != nil || err2 != nil || have.Size() != want.Size() {
+		if !sameFile(filepath.Join(packDir, name+ext), filepath.Join(scratch, "in"+ext)) {
 			return false
 		}
 	}
 	return true
+}
+
+// sameFile reports whether files a and b hold the same bytes.
+func sameFile(a, b string) bool {
+	fa, err := os.Open(a)
+	if err != nil {
+		return false
+	}
+	defer fa.Close()
+	fb, err := os.Open(b)
+	if err != nil {
+		return false
+	}
+	defer fb.Close()
+	if sa, err := fa.Stat(); err != nil {
+		return false
+	} else if sb, err := fb.Stat(); err != nil || sa.Size() != sb.Size() {
+		return false
+	}
+	ba, bb := make([]byte, 64<<10), make([]byte, 64<<10)
+	for {
+		na, ea := io.ReadFull(fa, ba)
+		nb, eb := io.ReadFull(fb, bb)
+		if na != nb || !bytes.Equal(ba[:na], bb[:nb]) {
+			return false
+		}
+		if ea != nil || eb != nil {
+			return (ea == io.EOF || ea == io.ErrUnexpectedEOF) && (eb == io.EOF || eb == io.ErrUnexpectedEOF)
+		}
+	}
 }
 
 // moveInto renames from to to, or, across file systems, copies it to a

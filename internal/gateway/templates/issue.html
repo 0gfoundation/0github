@@ -7,9 +7,11 @@
     <input type="hidden" name="was_title" value="{{$is.Title}}">
     <input type="hidden" name="was_body" value="{{textHash $is.Body}}">
     {{with $d.Draft}}
-    <div class="field"><label for="title">Title (your edit)</label><input class="title" type="text" id="title" name="title" value="{{.Title}}" required maxlength="256"></div>
-    <div class="field"><label for="body">Description (your edit)</label><textarea id="body" name="body" maxlength="65536">{{.Body}}</textarea></div>
-    <div class="field"><label>Current description</label><pre class="current">{{$is.Body}}</pre></div>
+    <div class="flash err" role="alert">{{.Notice}}</div>
+    <div class="field"><label for="title">Title{{if .TitleMine}} (your edit){{end}}</label><input class="title" type="text" id="title" name="title" value="{{.Title}}" required maxlength="256"></div>
+    {{if and .TitleMine (ne .Title $is.Title)}}<div class="field"><label>Current title</label><pre class="current">{{$is.Title}}</pre></div>{{end}}
+    <div class="field"><label for="body">Description{{if .BodyMine}} (your edit){{end}}</label><textarea id="body" name="body" maxlength="65536">{{.Body}}</textarea></div>
+    {{if and .BodyMine (ne .Body $is.Body)}}<div class="field"><label>Current description</label><pre class="current">{{$is.Body}}</pre></div>{{end}}
     {{else}}
     <div class="field"><label for="title">Title</label><input class="title" type="text" id="title" name="title" value="{{$is.Title}}" required maxlength="256"></div>
     <div class="field"><label for="body">Description</label><textarea id="body" name="body" maxlength="65536">{{$is.Body}}</textarea></div>

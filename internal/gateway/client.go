@@ -456,6 +456,31 @@ func (c *Client) Push(ctx context.Context, gen uint64, pack *helper.PackFile, up
 	}
 	req := PushRequest{Gen: gen}
 	stored, storedSHA := "", ""
+	// A lease goes only to a gateway that enforces it: an older one would
+	// take Force alone, and rewrite whatever the ref holds (#43). Checked
+	// before the upload: a push refused whole uploads nothing, which no
+	// gateway would hear of to record as an orphan.
+	var refused []repo.Result
+	if hasLease(updates) {
+		if c.state == nil {
+			if _, err := c.Load(ctx); err != nil {
+				return nil, nil, err
+			}
+		}
+		if c.state == nil || !slices.Contains(c.state.Features, FeatureLease) {
+			var keep []repo.RefUpdate
+			for _, u := range updates {
+				if u.Lease {
+					refused = append(refused, repo.Result{Name: u.Name, Err: "this gateway cannot enforce --force-with-lease: update it, or push with --force"})
+				} else {
+					keep = append(keep, u)
+				}
+			}
+			if updates = keep; len(updates) == 0 {
+				return refused, nil, nil
+			}
+		}
+	}
 	if pack != nil {
 		if c.Uploads == nil {
 			return nil, nil, errors.New("no store to upload the pack to")
@@ -482,29 +507,6 @@ func (c *Client) Push(ctx context.Context, gen uint64, pack *helper.PackFile, up
 			return nil, nil, fmt.Errorf("upload the pack with your storage key: %w", err)
 		}
 		req.Pack = id
-	}
-	// A lease goes only to a gateway that enforces it: an older one would
-	// take Force alone, and rewrite whatever the ref holds (#43).
-	var refused []repo.Result
-	if hasLease(updates) {
-		if c.state == nil {
-			if _, err := c.Load(ctx); err != nil {
-				return nil, nil, err
-			}
-		}
-		if c.state == nil || !slices.Contains(c.state.Features, FeatureLease) {
-			var keep []repo.RefUpdate
-			for _, u := range updates {
-				if u.Lease {
-					refused = append(refused, repo.Result{Name: u.Name, Err: "this gateway cannot enforce --force-with-lease: update it, or push with --force"})
-				} else {
-					keep = append(keep, u)
-				}
-			}
-			if updates = keep; len(updates) == 0 {
-				return refused, nil, nil
-			}
-		}
 	}
 	signer := repo.NewSigner(c.key)
 	for _, u := range updates {

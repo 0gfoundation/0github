@@ -333,6 +333,10 @@ func (s *Server) preparedPath(t *target, id string) string {
 	return filepath.Join(s.preparedDir(), t.rr.ID, id)
 }
 
+// lockPrepared serializes making, serving and expiring the preparation at
+// dir (#52): a sweep cannot remove one renewed after it looked.
+func (s *Server) lockPrepared(dir string) func() { return s.lock("prepared:" + dir) }
+
 // repackRepo merges a repository's packs: stored and swapped in with the
 // maintenance key when the organization gave one, else prepared for an
 // admin to store. minPacks 0 uses the default (2); a private repository
@@ -430,6 +434,7 @@ func (s *Server) prepare(ctx context.Context, t *target, st *repo.State, b *repa
 	entry.SHA256, entry.Size, entry.Sealed, entry.Epoch = sum, size, sealed, epoch
 	p := prepared{Repo: t.name, Gen: st.Gen, Pushes: st.Pushes, Merged: st.Packs, Entry: *entry, Prune: prune}
 	dir := s.preparedPath(t, id)
+	defer s.lockPrepared(dir)()
 	// Other preparations of the repository are left be: one whose merged
 	// packs are still live can still commit (#52). Abandoned ones expire.
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -483,16 +488,27 @@ func (s *Server) getPrepared(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		t, err = s.repackAuth(r.Context(), c, r.PathValue("org"), r.PathValue("name"))
 	}
-	var path string
+	var f *os.File
 	if err == nil {
-		_, path, err = s.loadPrepared(t, r.PathValue("id"))
+		// Opened under the preparation's lock: a sweep removing it
+		// after leaves this download whole.
+		var path string
+		unlock := s.lockPrepared(s.preparedPath(t, r.PathValue("id")))
+		if _, path, err = s.loadPrepared(t, r.PathValue("id")); err == nil {
+			if f, err = os.Open(path); err != nil {
+				err = fail(http.StatusNotFound, "no prepared pack %s: repack again", r.PathValue("id"))
+			}
+		}
+		unlock()
 	}
 	if err != nil {
 		s.reply(w, nil, err)
 		return
 	}
+	defer f.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
-	http.ServeFile(w, r, path)
+	fi, _ := f.Stat()
+	http.ServeContent(w, r, "pack", fi.ModTime(), f)
 }
 
 // commitPrepared swaps in a prepared pack an admin stored: it must be a
@@ -1316,16 +1332,19 @@ func (s *Server) sweepPrepared(ctx context.Context) {
 		ids, _ := os.ReadDir(dir)
 		left := len(ids)
 		for _, id := range ids {
+			if strings.Contains(id.Name(), ".expired-") {
+				os.RemoveAll(filepath.Join(dir, id.Name())) // a sweep's cut short
+				left--
+				continue
+			}
 			fi, err := id.Info()
 			if err != nil || s.now().Sub(fi.ModTime()) <= preparedTTL {
 				continue
 			}
-			p := filepath.Join(dir, id.Name())
-			if err := s.orphanPrepared(ctx, p, id.Name()); err != nil {
-				s.logf("prepared %s: recording it as an orphan: %v", id.Name(), err)
-				continue // kept, and tried again at the next pass
+			if s.preparedExpiring != nil {
+				s.preparedExpiring(id.Name())
 			}
-			if os.RemoveAll(p) == nil {
+			if s.expirePrepared(ctx, filepath.Join(dir, id.Name()), id.Name()) {
 				left--
 			}
 		}
@@ -1333,6 +1352,33 @@ func (s *Server) sweepPrepared(ctx context.Context) {
 			os.Remove(dir)
 		}
 	}
+}
+
+// expirePrepared removes the preparation at dir if it is still expired,
+// checked again under its lock (a renewal may have come since it was
+// listed). Its pack is recorded as an orphan first, and the directory moved
+// aside before it is removed: a renewal after never reuses the path being
+// deleted.
+func (s *Server) expirePrepared(ctx context.Context, dir, id string) bool {
+	unlock := s.lockPrepared(dir)
+	fi, err := os.Stat(dir)
+	if err != nil || s.now().Sub(fi.ModTime()) <= preparedTTL {
+		unlock()
+		return false
+	}
+	if err := s.orphanPrepared(ctx, dir, id); err != nil {
+		unlock()
+		s.logf("prepared %s: recording it as an orphan: %v", id, err)
+		return false // kept, and tried again at the next pass
+	}
+	aside := dir + ".expired-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	err = os.Rename(dir, aside)
+	unlock()
+	if err != nil {
+		return false
+	}
+	os.RemoveAll(aside)
+	return true
 }
 
 // orphanPrepared records the pack of the preparation at dir as an orphan of

@@ -3,6 +3,7 @@ package repack
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/0gfoundation/0github/internal/gitx"
 	"github.com/0gfoundation/0github/internal/repo"
+	"github.com/0gfoundation/0github/internal/store"
 	"github.com/0gfoundation/0github/internal/store/local"
 )
 
@@ -114,5 +116,78 @@ func TestRepackTempDirWithMetacharacters(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// Issue #45: the caller's shell exports another repository's object
+// directory. The scratch repository ignores it: the merged pack holds the
+// repository's 6 objects only, and the other directory keeps its unrelated
+// object, pruning or not.
+func TestRepackIgnoresCallersObjectDirectory(t *testing.T) {
+	for _, prune := range []bool{false, true} {
+		t.Run(fmt.Sprintf("prune=%v", prune), func(t *testing.T) {
+			ctx := context.Background()
+			r, _ := twoPushes(t)
+			ext := t.TempDir()
+			other := t.TempDir()
+			git(t, other, "init", "-q")
+			c := exec.Command("git", "hash-object", "-w", "--stdin")
+			c.Dir, c.Stdin = other, strings.NewReader("unrelated\n")
+			c.Env = append(os.Environ(), "GIT_OBJECT_DIRECTORY="+ext)
+			out, err := c.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			oid := strings.TrimSpace(string(out))
+			loose := filepath.Join(ext, oid[:2], oid[2:])
+			t.Setenv("GIT_OBJECT_DIRECTORY", ext)
+			t.Setenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", ext)
+			res, err := Repack(ctx, r, Options{Prune: prune, Log: io.Discard})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Pack == nil || res.Pack.Objects != 6 {
+				t.Fatalf("merged pack: %+v", res.Pack)
+			}
+			if _, err := os.Stat(loose); err != nil {
+				t.Fatalf("the unrelated object is gone from the caller's object directory: %v", err)
+			}
+			if packs, _ := filepath.Glob(filepath.Join(ext, "pack", "*")); len(packs) != 0 {
+				t.Fatalf("packs left in the caller's object directory: %v", packs)
+			}
+		})
+	}
+}
+
+// Issue #41: a repository that already holds refs/heads/topic beside
+// refs/heads/topic/sub (pushed before they were refused) still repacks.
+func TestRepackConflictingRefNames(t *testing.T) {
+	ctx := context.Background()
+	r, tip := twoPushes(t)
+	kvs, _ := r.KV.Scan(ctx, nil)
+	var mainKey []byte
+	for _, kv := range kvs {
+		if strings.HasSuffix(string(kv.Key), "ref/refs/heads/main") {
+			mainKey = kv.Key
+		}
+	}
+	if mainKey == nil {
+		t.Fatal("no main ref key")
+	}
+	base := strings.TrimSuffix(string(mainKey), "refs/heads/main")
+	err := r.KV.Update(ctx, func(tx store.Tx) error {
+		v, _ := json.Marshal(repo.RefEntry{OID: tip})
+		tx.Put([]byte(base+"refs/heads/topic"), v)
+		return tx.Put([]byte(base+"refs/heads/topic/sub"), v)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Repack(ctx, r, Options{Log: io.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := r.Load(ctx); res.Pack == nil || len(st.Packs) != 1 || len(st.Refs) != 3 {
+		t.Fatalf("after repack: %+v %+v", res, st)
 	}
 }

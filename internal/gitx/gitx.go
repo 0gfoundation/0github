@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -21,13 +22,44 @@ type Git struct {
 	// Dir, when set, is the git directory every command runs in (GIT_DIR);
 	// otherwise the environment's or the working directory's repository.
 	Dir string
+	// Isolated drops the environment's repository settings (another object
+	// directory, alternates, work tree, index): a repository of 0git's own,
+	// such as a repack's scratch repository or the gateway's mirror, holds
+	// only its own objects, whatever the caller's shell exports (#45).
+	Isolated bool
+}
+
+// repoEnv are the variables that point git at another repository's
+// objects, index or work tree.
+var repoEnv = []string{
+	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR",
+	"GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_NAMESPACE", "GIT_QUARANTINE_PATH",
+	"GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE", "GIT_GRAFT_FILE", "GIT_NO_REPLACE_OBJECTS",
+}
+
+// isolatedEnv is the environment without repoEnv.
+func isolatedEnv() []string {
+	var out []string
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		if !slices.Contains(repoEnv, k) {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 func (g *Git) cmd(args ...string) *exec.Cmd {
 	c := exec.Command("git", args...)
 	c.Stderr = g.Stderr
+	env := os.Environ
+	if g.Isolated {
+		env = isolatedEnv
+	}
 	if g.Dir != "" {
-		c.Env = append(os.Environ(), "GIT_DIR="+g.Dir)
+		c.Env = append(env(), "GIT_DIR="+g.Dir)
+	} else if g.Isolated {
+		c.Env = env()
 	}
 	return c
 }
@@ -100,6 +132,40 @@ func (g *Git) ConnectedTo(tips []string) error {
 	c.Stdin, c.Stderr = &in, &errb
 	if err := c.Run(); err != nil {
 		return fmt.Errorf("objects are missing: %s", strings.TrimSpace(errb.String()))
+	}
+	return nil
+}
+
+// connectedPrefix holds refs to tips ConnectedTo found complete.
+const connectedPrefix = "refs/0g/connected/"
+
+// MarkConnected records tips as complete, as refs under connectedPrefix
+// (replacing those of earlier tips): ConnectedTo then walks only what is
+// new since (#55). Only for a repository whose packs are never deleted,
+// such as the gateway's mirror, and only after ConnectedTo(tips) passed.
+func (g *Git) MarkConnected(tips []string) error {
+	old, err := g.Output("for-each-ref", "--format=%(refname)", connectedPrefix)
+	if err != nil {
+		return err
+	}
+	keep := map[string]bool{}
+	var in bytes.Buffer
+	for _, t := range tips {
+		if !keep[connectedPrefix+t] {
+			keep[connectedPrefix+t] = true
+			fmt.Fprintf(&in, "update %s%s %s\n", connectedPrefix, t, t)
+		}
+	}
+	for _, r := range strings.Fields(old) {
+		if !keep[r] {
+			fmt.Fprintf(&in, "delete %s\n", r)
+		}
+	}
+	var errb bytes.Buffer
+	c := g.cmd("update-ref", "--stdin")
+	c.Stdin, c.Stderr = &in, &errb
+	if err := c.Run(); err != nil {
+		return fmt.Errorf("git update-ref: %w: %s", err, strings.TrimSpace(errb.String()))
 	}
 	return nil
 }
@@ -285,13 +351,14 @@ func copyInto(from string, out *os.File) error {
 
 // InitBare creates an empty bare repository at dir and returns a Git that
 // runs in it.
+// It is Isolated: its objects are its own.
 func InitBare(dir string, stderr io.Writer) (*Git, error) {
 	c := exec.Command("git", "init", "-q", "--bare", dir)
-	c.Stderr = stderr
+	c.Stderr, c.Env = stderr, isolatedEnv()
 	if err := c.Run(); err != nil {
 		return nil, fmt.Errorf("git init --bare %s: %w", dir, err)
 	}
-	return &Git{Stderr: stderr, Dir: dir}, nil
+	return &Git{Stderr: stderr, Dir: dir, Isolated: true}, nil
 }
 
 // SetRefs creates each ref at its object, in one update-ref transaction.

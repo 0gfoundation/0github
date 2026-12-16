@@ -93,7 +93,9 @@ func (g *Git) LsTree(rev, path string) ([]TreeEntry, error) {
 	return append(trees, blobs...), nil
 }
 
-// ReadBlob reads up to limit bytes of the blob at rev:path, and its size.
+// ReadBlob reads the blob at rev:path, and its size. A blob larger than
+// limit is not read at all (nil bytes): reading only its start would
+// still have git inflate all of it, at every view (#73).
 func (g *Git) ReadBlob(rev, path string, limit int64) ([]byte, int64, error) {
 	spec := rev + ":" + path
 	s, err := g.Output("cat-file", "-s", spec)
@@ -101,6 +103,9 @@ func (g *Git) ReadBlob(rev, path string, limit int64) ([]byte, int64, error) {
 		return nil, 0, err
 	}
 	size, _ := strconv.ParseInt(s, 10, 64)
+	if size > limit {
+		return nil, size, nil
+	}
 	b, _, err := g.Bytes(limit, "cat-file", "blob", spec)
 	return b, size, err
 }

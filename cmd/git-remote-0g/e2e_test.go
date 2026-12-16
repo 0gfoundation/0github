@@ -40,6 +40,12 @@ func newHarness(t *testing.T) *harness {
 		"GIT_0G_LOCAL_DIR="+filepath.Join(root, "store"),
 		"GIT_0G_KEY_FILE="+keyFile,
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		// No automatic maintenance: newer git runs it detached after a
+		// fetch, and a background repack can remove a pack while a
+		// test's fsck reads it ("index not opened").
+		"GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=maintenance.auto", "GIT_CONFIG_VALUE_0=false",
+		"GIT_CONFIG_KEY_1=gc.auto", "GIT_CONFIG_VALUE_1=0",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
 		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com",
 	)

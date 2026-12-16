@@ -67,8 +67,6 @@ func run() error {
 	principal := flag.String("principal", "", "the gateway's KV instance principal, which must write every organization's stream")
 	maintainEvery := flag.Duration("maintain-every", time.Hour, "run maintenance (repack, re-seal, delete) for organizations that gave a maintenance key this often; 0: never")
 	maintainMin := flag.Int("maintain-min-packs", 4, "repack a repository at maintenance once it has this many packs")
-	resealKeys := flag.Int("reseal-batch-keys", 0, "most keys in one re-seal transaction (0: 256)")
-	resealBytes := flag.Int("reseal-batch-bytes", 0, "most bytes in one re-seal transaction (0: 512 KiB)")
 	grace := flag.Duration("grace", time.Hour, "keep replaced and orphaned packs this long before deleting them")
 	maintDir := flag.String("maint-dir", "", "where organizations' maintenance keys are kept (default <cache>/maint)")
 	accountService := flag.String("account-service", "", "0G's account service, for signing in with a 0G account and funding it (default: GIT_0G_ACCOUNT_SERVICE, or the testnet's; none with the local backend); \"off\" turns it off")
@@ -123,7 +121,7 @@ func run() error {
 	}
 	s := &gateway.Server{Streams: b.Streams, Registry: reg, Principal: *principal, Blobs: b.Blobs, Ledger: b.Ledger, Key: b.Key,
 		Register: config.Registrar(g), As: as, MaintDir: *maintDir, Grace: *grace,
-		CacheDir: *cache, MaxPush: *maxPush, Log: os.Stderr, ResealBatchKeys: *resealKeys, ResealBatchBytes: *resealBytes,
+		CacheDir: *cache, MaxPush: *maxPush, Log: os.Stderr,
 		SessionKey: sessionKey, PublicURL: *publicURL, ChainID: *chainID}
 	if svc := config.AccountService(g, *accountService); svc != "" {
 		s.Accounts = &account.Client{Base: svc}

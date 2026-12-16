@@ -451,7 +451,7 @@ func (s *Store) CreateStream(ctx context.Context, name string) (store.StreamID, 
 	if s.cfg.Key == nil {
 		return id, errors.New("zerog: a storage key is needed")
 	}
-	copy(id[:], crypto.Keccak256(common.HexToAddress(s.callerAddr()).Bytes(), []byte(name)))
+	id = store.StreamIDFor(s.callerAddr(), name)
 	conn, err := s.dialLayout(true)
 	if err != nil {
 		return id, err

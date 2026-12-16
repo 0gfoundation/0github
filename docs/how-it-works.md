@@ -432,7 +432,11 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
   that completed in between is caught too. A repack makes the same checks
   in the transaction that swaps its merged pack in, so it never records a
   pack being deleted. A mark older than the grace period is ignored (and
-  may be taken over), in case its deleter went away; in direct mode there
+  may be taken over), in case its deleter went away; so a sweep deletes
+  only on a mark under half the grace period old, leaving the rest for a
+  later pass. Deleting by content id cannot be made conditional on 0G, so
+  a deleter stalled for longer than that between its check and the delete
+  could still remove content a push published again. In direct mode there
   is no fence.
 - **Orphaned packs.** A push uploads its pack before the refs are decided.
   When nothing is recorded, the gateway records the pack as an orphan, and

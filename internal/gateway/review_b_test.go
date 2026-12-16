@@ -1,0 +1,231 @@
+package gateway
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/0gfoundation/0github/internal/org"
+	"github.com/0gfoundation/0github/internal/store"
+)
+
+// Follow-ups on the review of #74-#80, part 2.
+
+// #69: a tag-only repository opens on its last tag that is a commit, past
+// a tag of a file; with tags of files only, it lists its refs.
+func TestTagOnlySkipsFileTags(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.alice.Create(ctx, "public")
+	v1 := r.file("f", "1\n", "one")
+	blob := r.git("rev-parse", v1+":f")
+	r.pushRefs(map[string]string{"refs/tags/v1": v1, "refs/tags/z-blob": blob})
+	b := newBrowser(t, r.srv.URL)
+	wantIn(t, get(t, b, "/alice/app", 200), `href="/alice/app/-/blob/refs/tags/v1/f"`)
+
+	r2 := newRig(t)
+	r2.alice.Create(ctx, "public")
+	c := r2.file("f", "1\n", "one")
+	r2.pushRefs(map[string]string{"refs/tags/only-blob": r2.git("rev-parse", c+":f")})
+	code, _, h := newBrowser(t, r2.srv.URL).do("GET", "/alice/app", "", nil, nil)
+	if code != 303 || h.Get("Location") != "/alice/app/-/refs" {
+		t.Fatalf("tags of files only: %d %s", code, h.Get("Location"))
+	}
+}
+
+// #68: a branch whose name is a tag's full name (refs/tags/v1) and that
+// tag each open their own revision.
+func TestBranchNamedLikeTagRef(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.alice.Create(ctx, "public")
+	tagged := r.file("f", "tag\n", "tag")
+	branch := r.file("f", "branch\n", "branch")
+	r.pushRefs(map[string]string{"refs/heads/main": branch, "refs/tags/v1": tagged, "refs/heads/refs/tags/v1": branch})
+	b := newBrowser(t, r.srv.URL)
+	refs := get(t, b, "/alice/app/-/refs", 200)
+	wantIn(t, refs, `href="/alice/app/-/tree/refs/tags/v1"`, `href="/alice/app/-/tree/refs/heads/refs/tags/v1"`)
+	for range 5 { // whatever order the refs come in
+		if got := get(t, b, "/alice/app/-/raw/refs/tags/v1/f", 200); got != "tag\n" {
+			t.Fatalf("the tag's file: %q", got)
+		}
+		if got := get(t, b, "/alice/app/-/raw/refs/heads/refs/tags/v1/f", 200); got != "branch\n" {
+			t.Fatalf("the branch's file: %q", got)
+		}
+	}
+}
+
+// #66, #67: a type change of a file whose name git quotes, beside a
+// deletion: each section keeps its file, and the deletion links to the
+// parent.
+func TestQuotedTypeChange(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.alice.Create(ctx, "public")
+	r.file(`a"q.txt`, "plain\n", "plain")
+	r.file("target.txt", "t\n", "target")
+	r.file("z.txt", "z\n", "z")
+	os.Remove(filepath.Join(r.src, `a"q.txt`))
+	os.Symlink("target.txt", filepath.Join(r.src, `a"q.txt`))
+	r.git("rm", "-q", "z.txt")
+	r.git("add", "-A")
+	r.git("commit", "-qm", "type change")
+	tip := r.git("rev-parse", "HEAD")
+	parent := r.git("rev-parse", tip+"^")
+	r.pushRefs(map[string]string{"refs/heads/main": tip})
+	page := get(t, newBrowser(t, r.srv.URL), "/alice/app/-/commit/"+tip, 200)
+	wantIn(t, page, `href="/alice/app/-/blob/`+parent+`/z.txt"`, `href="/alice/app/-/blob/`+tip+`/a%22q.txt"`)
+	if n := strings.Count(page, `>z.txt<`); n != 1 {
+		t.Fatalf("z.txt labels %d sections", n)
+	}
+}
+
+// #60: an edit refused for a conflict keeps its text: the editor opens
+// again with it, beside the current version, and saving it applies it.
+func TestConflictingEditKeepsDraft(t *testing.T) {
+	w := newWebRig(t)
+	w.alice.Create(context.Background(), "public")
+	alice := newBrowser(t, w.srv.URL)
+	alice.signIn(w.aliceK)
+	post(t, alice, "/alice/app/-/issues", url.Values{"title": {"T"}, "body": {"B"}})
+	shown := url.Values{"was_title": {"T"}, "was_body": {textHash("B")}}
+	first := url.Values{"title": {"T"}, "body": {"first edit"}}
+	for k, v := range shown {
+		first[k] = v
+	}
+	post(t, alice, "/alice/app/-/issues/1/edit", first)
+	second := url.Values{"title": {"T"}, "body": {"my long second draft"}}
+	for k, v := range shown {
+		second[k] = v
+	}
+	if loc := post(t, alice, "/alice/app/-/issues/1/edit", second); loc != "/alice/app/-/issues/1?edit=issue" {
+		t.Fatalf("after a conflicting edit: %s", loc)
+	}
+	_, page := alice.get("/alice/app/-/issues/1?edit=issue")
+	wantIn(t, page, "my long second draft", "Current description", "first edit", `name="was_body" value="`+textHash("first edit")+`"`)
+	post(t, alice, "/alice/app/-/issues/1/edit", url.Values{"title": {"T"}, "body": {"my long second draft"},
+		"was_title": {"T"}, "was_body": {textHash("first edit")}})
+	if is, _, _ := w.issue(t, 1); is.Body != "my long second draft" {
+		t.Fatalf("the kept draft saved: %q", is.Body)
+	}
+}
+
+// oldClaims answers every deletion mark as made long ago: a sweep slowed
+// past half the grace period since it claimed.
+type oldClaims struct {
+	store.Streams
+	age time.Duration
+}
+
+func (o oldClaims) Read(ctx context.Context, s store.StreamID, key []byte) ([]byte, bool, error) {
+	v, found, err := o.Streams.Read(ctx, s, key)
+	if found && strings.HasPrefix(string(key), deletingPrefix) {
+		return []byte(strconv.FormatInt(time.Now().Add(-o.age).Unix(), 10)), true, err
+	}
+	return v, found, err
+}
+
+// #15: a sweep deletes only on a claim well within its time; one aged
+// past half the grace period (a push may soon publish the content again)
+// leaves the pack for a later pass.
+func TestSweepSkipsAgedClaim(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.maintenance()
+	r.gw.Grace = time.Hour
+	r.alice.Create(ctx, "public")
+	if _, err := r.wallet(r.aliceK).SetupMaintenance(ctx, "alice", "p-maint", "mk-test"); err != nil {
+		t.Fatal(err)
+	}
+	c1 := r.commit("f", "1\n")
+	p := r.pack([]string{c1}, nil)
+	id, _ := r.s.As(r.aliceS).Put(ctx, p.Path)
+	rec := mustOrg(t, r, "alice")
+	r.s.Update(ctx, func(tx store.MultiTx) error { return org.Orphan(tx, *rec, id, time.Now().Add(-2*time.Hour).Unix()) })
+	tg, _ := r.gw.resolve(ctx, "alice", "app")
+	agent, _, _ := r.gw.agent(ctx, rec)
+	r.gw.Streams = oldClaims{r.s, 40 * time.Minute}
+	res, err := r.gw.sweep(ctx, tg, agent)
+	if err != nil || res.Deleted != 0 {
+		t.Fatalf("sweep on an aged claim: %+v %v", res, err)
+	}
+	if up, _ := r.s.Uploaders(ctx, id); len(up) == 0 {
+		t.Fatal("deleted on an aged claim")
+	}
+	r.gw.Streams = r.s
+	if res, err := r.gw.sweep(ctx, tg, agent); err != nil || res.Deleted != 1 {
+		t.Fatalf("sweep on a fresh claim: %+v %v", res, err)
+	}
+}
+
+// #56: set-up records the stream's id before creating it. A record that
+// fails leaves nothing created; one recorded by another set-up still under
+// way is waited for; one recorded long ago and never created is replaced.
+func TestSetUpRecordsStreamFirst(t *testing.T) {
+	z := newZGRig(t)
+	ctx := context.Background()
+	var made atomic.Int32
+	as := z.gw.As
+	granted := &atomic.Bool{}
+	granted.Store(true) // its grants do not fail: it only counts streams
+	z.gw.As = func(k *ecdsa.PrivateKey) (Agent, error) {
+		a, err := as(k)
+		return failGrantOnce{a, granted, &made}, err
+	}
+	reg := z.gw.registry()
+	// A first set-up 0G refuses (the key is unknown to it): nothing is
+	// made, and nothing is left recorded to wait for.
+	carol := newBrowser(t, z.srv.URL)
+	zgSignIn(t, carol, z.f, "carol@example.com")
+	z.noSetUp.Store(true)
+	choose(t, carol, "carol")
+	z.noSetUp.Store(false)
+	if c, _ := reg.Lookup(ctx, "carol"); !c.Pending() || !c.Made.IsZero() {
+		t.Fatalf("after a refused set-up: %+v", c)
+	}
+	// The record of the stream fails: it is not created.
+	z.gw.Streams = failingUpdates{z.s}
+	carol.form("/carol/-/setup", url.Values{"csrf": {carol.csrf("/")}})
+	z.gw.Streams = z.s
+	if made.Load() != 0 {
+		t.Fatalf("%d streams made though the record of it failed", made.Load())
+	}
+	carol.form("/carol/-/setup", url.Values{"csrf": {carol.csrf("/")}})
+	if c, _ := reg.Lookup(ctx, "carol"); c.Pending() || made.Load() != 1 {
+		t.Fatalf("set-up: %+v, %d made", c, made.Load())
+	}
+
+	// Another set-up's record, recent, of a stream not created yet.
+	dave := newBrowser(t, z.srv.URL)
+	zgSignIn(t, dave, z.f, "dave@example.com")
+	z.noSetUp.Store(true)
+	choose(t, dave, "dave")
+	z.noSetUp.Store(false)
+	foreign := store.StreamIDFor("0x000000000000000000000000000000000000dEaD", "0github/dave")
+	if err := reg.Made(ctx, "dave", foreign, store.StreamID{}, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	before := made.Load()
+	dave.form("/dave/-/setup", url.Values{"csrf": {dave.csrf("/")}})
+	if d, _ := reg.Lookup(ctx, "dave"); !d.Pending() || d.Made != foreign || made.Load() != before {
+		t.Fatalf("set up over another set-up under way: %+v", d)
+	}
+	// Long ago: that set-up went away; this one makes and records its own.
+	z.gw.Now = func() time.Time { return time.Now().Add(madeSetUpWait + time.Minute) }
+	dave.form("/dave/-/setup", url.Values{"csrf": {dave.csrf("/")}})
+	z.gw.Now = nil
+	d, _ := reg.Lookup(ctx, "dave")
+	if d.Pending() || d.Stream == foreign || made.Load() != before+1 {
+		t.Fatalf("after the other set-up went away: %+v, %d made", d, made.Load()-before)
+	}
+	if _, err := z.s.Stream(ctx, d.Stream); err != nil {
+		t.Fatalf("the recorded stream: %v", err)
+	}
+}

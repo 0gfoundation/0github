@@ -65,6 +65,7 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	gw := &Server{Streams: s, Registry: reg, Principal: "gw", Blobs: s, Ledger: s, Key: gk, CacheDir: t.TempDir()}
+	t.Cleanup(gw.WaitBackground) // background re-seals finish before the store goes
 	srv := httptest.NewServer(gw.Handler())
 	t.Cleanup(srv.Close)
 	r := &rig{t: t, s: s, gw: gw, srv: srv, src: t.TempDir()}
@@ -898,9 +899,20 @@ func TestResealAfterRemoval(t *testing.T) {
 		t.Fatalf("issue after re-seal: %+v %v", is, err)
 	}
 	for _, kv := range append(kvs, issues...) {
-		if _, err := seal.OpenValue(k1, string(kv.Key), kv.Value); err == nil {
+		if opensWith(k1, kv) {
 			t.Fatalf("%s still opens with epoch 1's key", kv.Key)
 		}
 	}
 	r.pushes(r.alice, 1)
+}
+
+// opensWith reports whether the sealed value kv opens with key: tagged
+// with its epoch, or untagged (sealed before tags).
+func opensWith(key []byte, kv store.KeyValue) bool {
+	v := kv.Value
+	if _, inner, ok := seal.ValueEpoch(v); ok {
+		v = inner
+	}
+	_, err := seal.OpenValue(key, string(kv.Key), v)
+	return err == nil
 }

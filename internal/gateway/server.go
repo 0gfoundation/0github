@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -79,8 +78,16 @@ type Server struct {
 	// and seeing and funding its balance (zg.go); nil turns that off.
 	Accounts *account.Client
 
-	locks  sync.Map // repository → *sync.Mutex
-	drafts sync.Map // user|repo|n → issueDraft: edits refused for a conflict
+	locks     sync.Map // repository → *sync.Mutex
+	drafts    sync.Map // user|repo|n → issueDraft: edits refused for a conflict
+	rewriting sync.Map // org/id → true: a background re-seal running here
+	// background counts the background re-seals running (WaitBackground).
+	background sync.WaitGroup
+	// rewriteKeys and rewriteBytes bound each re-seal transaction (0: the
+	// defaults); tests set them.
+	rewriteKeys, rewriteBytes int
+	// noBackground, for tests, starts no background re-seal.
+	noBackground bool
 	// olderGateway, for tests, answers as a gateway before leases did.
 	olderGateway bool
 	sess         sessions
@@ -259,6 +266,9 @@ type target struct {
 	name string // org/name
 	rp   *repo.Repo
 	ring *org.Keyring
+	// epoch is the content key epoch a private repository's writes seal
+	// under: the organization's current one when t was resolved.
+	epoch uint32
 }
 
 func (t *target) private() bool { return t.rr.Visibility == org.Private }
@@ -295,15 +305,18 @@ func (s *Server) resolve(ctx context.Context, orgName, repoName string) (*target
 	if err != nil {
 		return nil, err
 	}
-	codec, err := ring.Codec(*rr)
-	if err != nil {
-		return nil, err
-	}
 	name := orgName + "/" + repoName
 	t := &target{org: rec, rr: rr, name: name, ring: ring, rp: &repo.Repo{
-		Name: name, Key: rr.ID, Codec: codec, KV: store.On(s.Streams, rec.Stream), Blobs: s.Blobs, Now: s.Now,
+		Name: name, Key: rr.ID, KV: store.On(s.Streams, rec.Stream), Blobs: s.Blobs, Now: s.Now,
 	}}
 	if t.private() {
+		// Sealing under the current epoch, opening any: values not yet
+		// re-sealed after a removal read alongside new ones (#87).
+		codec, err := ring.EpochCodec(*rr)
+		if err != nil {
+			return nil, err
+		}
+		t.rp.Codec, t.epoch = codec, codec.Epoch()
 		t.rp.Guard = t.keyCurrent
 	}
 	return t, nil
@@ -328,30 +341,21 @@ func (t *target) keyCurrent(ctx context.Context, tx store.Tx) error {
 		if err != nil {
 			return err
 		}
-		if uint32(cur) != t.rr.Epoch {
+		if uint32(cur) != t.epoch {
 			return errKeyChanged
 		}
 	}
-	b, found, err = tx.Get(ctx, []byte("repo/"+t.rr.ID))
-	if err != nil {
+	if _, found, err = tx.Get(ctx, []byte("repo/"+t.rr.ID)); err != nil {
 		return err
-	}
-	if !found {
+	} else if !found {
 		return repo.ErrNoRepo
-	}
-	var rr org.RepoRec
-	if err := json.Unmarshal(b, &rr); err != nil {
-		return err
-	}
-	if rr.Epoch != t.rr.Epoch {
-		return errKeyChanged
 	}
 	return nil
 }
 
-// writable is readable, for a write: a private repository still sealed
-// under an older key (a member was removed) is re-sealed under the current
-// one first, so what is written next is sealed from the removed member.
+// writable is readable, for a write. Writes seal under the current key at
+// once; a private repository still holding values sealed under an older
+// one (a member was removed) has them re-sealed in the background.
 func (s *Server) writable(ctx context.Context, c caller, orgName, repoName string) (*target, error) {
 	t, err := s.readable(ctx, c, orgName, repoName)
 	if err != nil {
@@ -360,21 +364,12 @@ func (s *Server) writable(ctx context.Context, c caller, orgName, repoName strin
 	return s.current(ctx, t)
 }
 
-// current re-seals t if its key is not the current one, and resolves it
-// again.
+// current starts re-sealing t in the background if it holds values sealed
+// under an older key, and answers t at once: its writes seal under the
+// current key whatever the rewrite has reached (#87).
 func (s *Server) current(ctx context.Context, t *target) (*target, error) {
-	for range 3 {
-		if e := t.ring.Epochs(); !t.private() || len(e) == 0 || t.rr.Epoch >= e[0] {
-			return t, nil
-		}
-		if err := s.reseal(ctx, t); err != nil {
-			return nil, fmt.Errorf("re-sealing %s under the current key: %w", t.name, err)
-		}
-		orgName, short, _ := strings.Cut(t.name, "/")
-		var err error
-		if t, err = s.resolve(ctx, orgName, short); err != nil {
-			return nil, err
-		}
+	if t.private() && t.rr.Epoch < t.epoch {
+		s.rewriteLater(t)
 	}
 	return t, nil
 }
@@ -659,7 +654,7 @@ func (s *Server) doCreateRepo(ctx context.Context, c caller, orgName, name, visi
 		if err := ring.SealName(&rr, name); err != nil {
 			return err
 		}
-		if rp.Codec, err = ring.Codec(rr); err != nil {
+		if rp.Codec, err = ring.EpochCodec(rr); err != nil {
 			return err
 		}
 	}

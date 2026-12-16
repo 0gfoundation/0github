@@ -16,7 +16,6 @@ import (
 	"github.com/0gfoundation/0github/internal/helper"
 	"github.com/0gfoundation/0github/internal/org"
 	"github.com/0gfoundation/0github/internal/repo"
-	"github.com/0gfoundation/0github/internal/seal"
 	"github.com/0gfoundation/0github/internal/store"
 )
 
@@ -164,7 +163,7 @@ func TestRemovalDuringPrivatePush(t *testing.T) {
 	k1, _ := tg.ring.RepoKey(1, tg.rr.ID)
 	kvs, _ := r.s.Scan(ctx, mustOrg(t, r, "alice").Stream, []byte("r/"+tg.rr.ID+"/"))
 	for _, kv := range kvs {
-		if _, err := seal.OpenValue(k1, string(kv.Key), kv.Value); err == nil {
+		if opensWith(k1, kv) {
 			t.Fatalf("%s opens with the removed member's key", kv.Key)
 		}
 	}

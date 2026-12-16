@@ -110,7 +110,8 @@ ways:
   does three things for every repository:
   - repacks it once it has `-maintain-min-packs` packs;
   - re-seals a private one after a member was removed: its packs under the
-    new content key, its KV values and name too;
+    new content key, its KV values and name too (in bounded transactions,
+    carrying on from wherever an earlier re-seal stopped);
   - deletes replaced packs, and packs that refused pushes left behind,
     once the grace period (`-grace`) has passed.
 - **Repack as an admin:** `0git repack 0g://acme/app`. The gateway builds
@@ -400,15 +401,23 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
   repository's packs, values and names are encrypted, but anyone reading its
   organization's stream sees that it exists, how many refs and packs it
   has, and when they change. A removed member keeps what they downloaded
-  before. What is written afterwards is sealed from them: the first write
-  to a repository after a removal (a push, an issue, a settings change)
-  re-seals its values under the new key first, with or without a
-  maintenance key, and each write's transaction checks that the key it
-  seals with is still the current one, so a write that raced a removal is
-  refused ("try again"). The removed member's writes are refused in the
-  same transaction. The next maintenance pass, or an admin's repack,
-  replaces the old sealed packs and deletes them from 0G. The gateway can
-  read private repositories.
+  before. What is written afterwards is sealed from them: every write
+  after a removal (a push, an issue, a settings change) seals under the new
+  key at once, and its transaction checks that this key is still the
+  current one, so a write that raced a removal is refused ("try again").
+  The values sealed before stay readable to the gateway (it holds every
+  epoch's key, and new values name theirs), and are re-sealed under the new
+  key in the background, a few at a time in transactions of their own,
+  each value replaced only if it is unchanged: by the first write's
+  gateway, and by each maintenance pass. A repository reads whole whatever
+  that has reached, and a re-seal cut short is carried on by the next.
+  Until a value is re-sealed, a removed member who copied the old key
+  could still read it, as they could before the removal. The removed
+  member's writes are refused in the same transaction. The next
+  maintenance pass, or an admin's repack, replaces the old sealed packs and
+  deletes them from 0G. The gateway can read private repositories. Values
+  sealed by this version name their epoch; an older gateway cannot read
+  them, so upgrade every gateway of a site together.
 - **Fetch downloads every pack the clone hasn't seen.** Between repacks,
   that is one pack per push. A clone holding only some of a repacked pack's
   covered packs downloads the whole repacked pack.
@@ -467,11 +476,6 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
 - **Who pays.** Behind a gateway, each namespace's account pays for its
   packs and its stream's commits; the operator's account pays for the
   registry. In direct mode, whoever uploads pays.
-- **A re-seal is one transaction.** Re-sealing a private repository after
-  a removal rewrites all its KV keys (refs, issues, comments, events) in
-  one commit, so it is atomic, but a repository with more keys than the KV
-  instance takes in a commit (`max_commit_keys`, 10000 by default) cannot
-  be re-sealed, and stays unwritable after a removal (#46).
 - **Cost of each commit.** Each KV commit is billed as one 1 MiB chunk until
   the stream is dropped (transactional-kv-design §8), so every push adds
   about 1 MiB of rent that never goes away.

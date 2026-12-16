@@ -16,7 +16,6 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/0gfoundation/0github/internal/repo"
-	"github.com/0gfoundation/0github/internal/seal"
 	"github.com/0gfoundation/0github/internal/store"
 )
 
@@ -279,12 +278,13 @@ func TestIssueWritesAfterRemoval(t *testing.T) {
 		t.Fatalf("a comment under the old key: %v", err)
 	}
 
-	// Alice comments on the web: the repository is re-sealed first, and
-	// her comment is sealed under epoch 2 only.
+	// Alice comments on the web: her comment is sealed under epoch 2 at
+	// once, and the repository is re-sealed in the background (#87).
 	post(t, alice, "/alice/secret/-/issues/1/comment", url.Values{"body": {"after removal"}})
 	if fl := flashOf(t, alice, "/alice/secret/-/issues/1"); fl != "" {
 		t.Fatalf("comment refused: %q", fl)
 	}
+	w.gw.WaitBackground()
 	tg, err := w.gw.resolve(ctx, "alice", "secret")
 	if err != nil || tg.rr.Epoch != 2 {
 		t.Fatalf("not re-sealed: %+v %v", tg.rr, err)
@@ -294,11 +294,11 @@ func TestIssueWritesAfterRemoval(t *testing.T) {
 	rec := mustOrg(t, w.rig, "alice")
 	kvs, _ := w.s.Scan(ctx, rec.Stream, []byte(tg.rp.IssuePrefix()))
 	for _, kv := range kvs {
-		if _, err := seal.OpenValue(k1, string(kv.Key), kv.Value); err == nil {
+		if opensWith(k1, kv) {
 			t.Fatalf("%s opens with the removed member's key", kv.Key)
 		}
-		if _, err := seal.OpenValue(k2, string(kv.Key), kv.Value); err != nil {
-			t.Fatalf("%s does not open with the current key: %v", kv.Key, err)
+		if !opensWith(k2, kv) {
+			t.Fatalf("%s does not open with the current key", kv.Key)
 		}
 	}
 	if _, evs, err := tg.rp.Issue(ctx, 1); err != nil || len(evs) != 1 || evs[0].Body != "after removal" {

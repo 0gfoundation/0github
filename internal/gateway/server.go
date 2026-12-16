@@ -78,8 +78,8 @@ type Server struct {
 	// and seeing and funding its balance (zg.go); nil turns that off.
 	Accounts *account.Client
 
-	locks     sync.Map // repository → *sync.Mutex
-	drafts    sync.Map // user|repo|n → issueDraft: edits refused for a conflict
+	locks  sync.Map // repository → *sync.Mutex
+	drafts sync.Map // user|repo|n → issueDraft: edits refused for a conflict
 	// bgMu guards rewrites, stopping and bgCtx: the background re-seals
 	// running here (org/id → asked again while running), whether
 	// StopBackground has been called, and their context (which it ends).

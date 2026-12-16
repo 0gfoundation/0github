@@ -159,6 +159,22 @@ type RepoRec struct {
 	// under (private only); its packs name their own.
 	Epoch   uint32 `json:"epoch,omitempty"`
 	Created int64  `json:"created"`
+	// Space numbers the key space the repository's KV values are in
+	// (KVKey): a re-seal writes them into the next one, in batches, and
+	// switches to it in one small transaction (#46).
+	Space uint32 `json:"space,omitempty"`
+	// Retire is the key a re-seal switched away from, whose values are
+	// still being deleted.
+	Retire string `json:"retire,omitempty"`
+}
+
+// KVKey is the key the repository's KV values are under: r/<KVKey>/ and
+// i/<KVKey>/ (repo.Repo's Key).
+func (rr RepoRec) KVKey() string {
+	if rr.Space == 0 {
+		return rr.ID
+	}
+	return rr.ID + "." + strconv.FormatUint(uint64(rr.Space), 10)
 }
 
 // Errors.

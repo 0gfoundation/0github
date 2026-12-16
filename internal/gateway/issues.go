@@ -238,6 +238,11 @@ func (s *Server) uiIssue(w http.ResponseWriter, r *http.Request, b *browse, pg p
 		s.notFound(w, r, pg, fmt.Sprintf("No issue #%d in %s.", n, b.rp.Name))
 		return
 	}
+	if errors.Is(err, repo.ErrIssueBusy) {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "This issue is changing right now: reload in a moment.", http.StatusServiceUnavailable)
+		return
+	}
 	if err != nil {
 		s.uiError(w, err)
 		return

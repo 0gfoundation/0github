@@ -195,8 +195,14 @@ var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 // key segments repo.ValidName reserves (pack, ref, HEAD...), which
 // git-remote-0g refuses (#57).
 func ValidName(s string) bool {
-	return nameRE.MatchString(s) && !strings.HasSuffix(s, ".git") && repo.ValidName(s)
+	return LookupName(s) && repo.ValidName(s)
 }
+
+// LookupName reports whether s may name an existing organization or
+// repository: ValidName's rule before #57, which names made then (pack,
+// ref...) still meet, so that they stay reachable on the web. New names
+// must meet ValidName.
+func LookupName(s string) bool { return nameRE.MatchString(s) && !strings.HasSuffix(s, ".git") }
 
 func jsonOf(v any) []byte { b, _ := json.Marshal(v); return b }
 

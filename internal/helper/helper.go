@@ -125,6 +125,9 @@ func (h *Helper) option(arg string) string {
 		if !ok || !strings.HasPrefix(ref, "refs/") {
 			return "error bad cas option " + val
 		}
+		if strings.Trim(oid, "0") == "" {
+			oid = "" // git's null id: the ref must not exist yet
+		}
 		if h.leases == nil {
 			h.leases = map[string]string{}
 		}

@@ -117,7 +117,15 @@ type RepoState struct {
 	Epoch uint32 `json:"epoch,omitempty"`
 	// Account is the organization's account: packs must be uploaded into it.
 	Account string `json:"account"`
+	// Features are what this gateway enforces beyond the first protocol:
+	// "lease" (a forced update kept to its Old, git push
+	// --force-with-lease). A client sends a lease only to a gateway that
+	// lists it, since an older one would take it as a plain force.
+	Features []string `json:"features,omitempty"`
 }
+
+// FeatureLease is RepoState.Features' mark of lease support.
+const FeatureLease = "lease"
 
 // KeyResponse is the current content key, wrapped to the caller's key.
 type KeyResponse struct {

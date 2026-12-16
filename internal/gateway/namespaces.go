@@ -331,7 +331,7 @@ func (s *Server) resolveUser(ctx context.Context, v string) string {
 	if id := repo.UserID(v); id != "" {
 		return id
 	}
-	if !org.ValidName(v) {
+	if !org.LookupName(v) {
 		return ""
 	}
 	rec, err := s.registry().Lookup(ctx, v)

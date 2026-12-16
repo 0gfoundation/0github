@@ -183,8 +183,13 @@ chmod 755 `+sys+`; "$@"; s=$?; chmod 555 `+sys+`; exit $s`)
 		t.Fatalf("%v\n%s", err, out)
 	}
 	if os.Geteuid() != 0 { // root writes the folder without sudo
-		if b, _ := os.ReadFile(log); !strings.Contains(string(b), "install") {
-			t.Fatalf("sudo not used: %q\n%s", b, out)
+		// Both programs went in through sudo: staged, then renamed
+		// into place.
+		b, _ := os.ReadFile(log)
+		for _, p := range []string{"0git", "git-remote-0g"} {
+			if !strings.Contains(string(b), "mv -f "+filepath.Join(sys, "."+p+".new")+" "+filepath.Join(sys, p)) {
+				t.Fatalf("%s not installed with sudo: %q\n%s", p, b, out)
+			}
 		}
 	}
 	installed(t, sys)

@@ -324,3 +324,30 @@ func TestDropMaintKeysOnlyOwnFiles(t *testing.T) {
 		}
 	}
 }
+
+// Issue #55: the mirror records the tips it found complete, so a page
+// view walks only what is new, not the whole history; a push moves the
+// record to the new tip.
+func TestMirrorRecordsCompleteTips(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.alice.Create(ctx, "public")
+	oids := r.pushes(r.alice, 2)
+	marked := func() string {
+		tg, _ := r.gw.resolve(ctx, "alice", "app")
+		st, _ := tg.rp.Load(ctx)
+		g, _, err := r.gw.mirror(ctx, tg, st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, _ := g.Output("for-each-ref", "--format=%(objectname)", "refs/0g/connected/")
+		return out
+	}
+	if got := marked(); got != oids[1] {
+		t.Fatalf("marked %q, want %s", got, oids[1])
+	}
+	more := r.pushes(r.alice, 1)
+	if got := marked(); got != more[0] {
+		t.Fatalf("after a push, marked %q, want %s", got, more[0])
+	}
+}

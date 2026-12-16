@@ -787,20 +787,27 @@ func (s *Server) seenFile(t *target) string {
 
 // complete reports whether the mirror holds everything each ref reaches,
 // history included: a present tip whose parent is in a pack the seen file
-// wrongly skipped is not complete.
+// wrongly skipped is not complete. Tips found complete are recorded in the
+// mirror (whose packs are never deleted), so the next check walks only
+// what is new rather than the whole history at every page view (#55).
 func complete(g *gitx.Git, st *repo.State) bool {
 	oids := make([]string, 0, len(st.Refs))
 	for _, e := range st.Refs {
 		oids = append(oids, e.OID)
 	}
-	return g.ConnectedTo(oids) == nil
+	if g.ConnectedTo(oids) != nil {
+		g.MarkConnected(nil) // the next check walks everything again
+		return false
+	}
+	g.MarkConnected(oids) // best effort: the next check is only slower
+	return true
 }
 
 // mirror brings the repository's mirror up to date with st (listing again
 // if a pack was retired meanwhile) and returns it with the state it holds.
 func (s *Server) mirror(ctx context.Context, t *target, st *repo.State) (*gitx.Git, *repo.State, error) {
 	dir := s.mirrorDir(t)
-	g := &gitx.Git{Dir: dir}
+	g := &gitx.Git{Dir: dir, Isolated: true}
 	if _, err := os.Stat(filepath.Join(dir, "HEAD")); err != nil {
 		if g, err = gitx.InitBare(dir, nil); err != nil {
 			return nil, nil, err

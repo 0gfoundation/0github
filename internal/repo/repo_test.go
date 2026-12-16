@@ -2,6 +2,8 @@ package repo
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -220,5 +222,64 @@ func TestNamesAndPackInUse(t *testing.T) {
 	}
 	if in, _ := PackInUse(ctx, r.KV, "other"); in {
 		t.Fatal("unknown pack in use")
+	}
+}
+
+// hashCodec hides ref names behind a hash, as a private repository's
+// codec does; it does not seal values.
+type hashCodec struct{}
+
+func (hashCodec) Seal(_ string, v []byte) ([]byte, error) { return v, nil }
+func (hashCodec) Open(_ string, v []byte) ([]byte, error) { return v, nil }
+func (hashCodec) Name(ref string) string                  { return fmt.Sprintf("%x", sha256.Sum256([]byte(ref))) }
+
+// Issue #41: a ref cannot sit beside its own name's parent, as in git
+// (refs/heads/topic and refs/heads/topic/sub): either order, in one push or
+// two, with names in the clear or hidden. Deleting the other one first, in
+// the same push, makes room.
+func TestRefNameConflicts(t *testing.T) {
+	for _, codec := range []Codec{nil, hashCodec{}} {
+		t.Run(fmt.Sprintf("codec=%v", codec != nil), func(t *testing.T) {
+			ctx := context.Background()
+			r := newRepo(t)
+			r.Codec = codec
+			push := func(us ...RefUpdate) []Result {
+				t.Helper()
+				res, err := r.Push(ctx, 0, nil, us)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return res
+			}
+			if res := push(RefUpdate{Name: "refs/heads/topic", New: a}); res[0].Err != "" {
+				t.Fatal(res)
+			}
+			if res := push(RefUpdate{Name: "refs/heads/topic/sub", New: a}); res[0].Err != "ref conflicts with refs/heads/topic" {
+				t.Fatalf("below an existing ref: %v", res)
+			}
+			if res := push(RefUpdate{Name: "refs/heads/x/y/z", New: a}); res[0].Err != "" {
+				t.Fatal(res)
+			}
+			if res := push(RefUpdate{Name: "refs/heads/x", New: a}); res[0].Err != "ref conflicts with refs/heads/x/y/z" {
+				t.Fatalf("above an existing ref: %v", res)
+			}
+			if res := push(RefUpdate{Name: "refs/heads/x/y", New: a}); res[0].Err != "ref conflicts with refs/heads/x/y/z" {
+				t.Fatalf("between: %v", res)
+			}
+			if res := push(RefUpdate{Name: "refs/heads/n", New: a}, RefUpdate{Name: "refs/heads/n/m", New: a}); res[0].Err != "" || res[1].Err != "ref conflicts with refs/heads/n" {
+				t.Fatalf("in one push: %v", res)
+			}
+			if res := push(RefUpdate{Name: "refs/heads/topic", Old: a}, RefUpdate{Name: "refs/heads/topic/sub", New: b}); res[0].Err != "" || res[1].Err != "" {
+				t.Fatalf("delete then create: %v", res)
+			}
+			// Names that only share a prefix do not conflict.
+			if res := push(RefUpdate{Name: "refs/heads/topical", New: a}, RefUpdate{Name: "refs/tags/topic", New: a}); res[0].Err != "" || res[1].Err != "" {
+				t.Fatalf("shared prefixes: %v", res)
+			}
+			st, _ := r.Load(ctx)
+			if _, ok := st.Refs["refs/heads/topic"]; ok || st.Refs["refs/heads/topic/sub"].OID != b {
+				t.Fatalf("refs: %v", st.Refs)
+			}
+		})
 	}
 }

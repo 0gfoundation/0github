@@ -28,6 +28,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -198,6 +199,74 @@ func (r *Repo) refKey(name string) []byte {
 	return []byte(r.refPrefix() + name)
 }
 
+// creates reports whether any update may create a ref.
+func creates(updates []RefUpdate) bool {
+	for _, u := range updates {
+		if u.New != "" && (u.Old == "" || u.Force) {
+			return true
+		}
+	}
+	return false
+}
+
+// refNames lists the repository's ref names as of the latest commit.
+func (r *Repo) refNames(ctx context.Context) (map[string]bool, error) {
+	kvs, err := r.KV.Scan(ctx, []byte(r.refPrefix()))
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]bool{}
+	for _, kv := range kvs {
+		name := strings.TrimPrefix(string(kv.Key), r.refPrefix())
+		if r.Codec != nil {
+			v, err := r.open(kv.Key, kv.Value)
+			if err != nil {
+				return nil, err
+			}
+			var e RefEntry
+			if err := json.Unmarshal(v, &e); err != nil {
+				return nil, fmt.Errorf("repo: %s: %w", kv.Key, err)
+			}
+			name = e.Name
+		}
+		names[name] = true
+	}
+	return names, nil
+}
+
+// refConflict names a ref that name cannot sit beside, as in git, where a
+// ref is a file and its name's parents are directories: an existing ref
+// that is a parent of name (refs/heads/topic for refs/heads/topic/sub),
+// read in tx, or one of have below name. Git clients could not fetch both,
+// and a repack's scratch repository could not hold them (#41).
+func (r *Repo) refConflict(ctx context.Context, tx store.Tx, name string, have map[string]bool) (string, error) {
+	for i := len("refs/"); i < len(name); i++ {
+		if name[i] != '/' {
+			continue
+		}
+		parent := name[:i]
+		if have[parent] {
+			return parent, nil
+		}
+		if _, found, err := r.get(ctx, tx, r.refKey(parent)); err != nil {
+			return "", err
+		} else if found {
+			return parent, nil
+		}
+	}
+	var below []string
+	for n := range have {
+		if strings.HasPrefix(n, name+"/") {
+			below = append(below, n)
+		}
+	}
+	if len(below) > 0 {
+		slices.Sort(below)
+		return below[0], nil
+	}
+	return "", nil
+}
+
 // get reads key in tx, opened.
 func (r *Repo) get(ctx context.Context, tx store.Tx, key []byte) ([]byte, bool, error) {
 	v, found, err := tx.Get(ctx, key)
@@ -338,9 +407,19 @@ func (r *Repo) PushChecked(ctx context.Context, gen uint64, pack *PackEntry, upd
 	if pack != nil && r.Signer != nil {
 		pack.Pusher = r.Signer.Address()
 	}
+	// The refs as of now, for the conflict check below (a ref created
+	// meanwhile under the new one's name is past it; repack copes).
+	var names map[string]bool
+	if creates(updates) {
+		var err error
+		if names, err = r.refNames(ctx); err != nil {
+			return nil, err
+		}
+	}
 	var results []Result
 	err := r.Update(ctx, func(tx store.Tx) error {
 		results = results[:0]
+		have := maps.Clone(names)
 		cur, err := r.count(ctx, tx, r.genKey())
 		if err != nil {
 			return err
@@ -365,13 +444,18 @@ func (r *Repo) PushChecked(ctx context.Context, gen uint64, pack *PackEntry, upd
 					continue
 				}
 			}
-			res, err := r.applyRef(ctx, tx, pack, u)
+			res, err := r.applyRef(ctx, tx, pack, u, have)
 			if err != nil {
 				return err
 			}
 			results = append(results, res)
 			if res.Err == "" {
 				applied++
+				if u.New == "" {
+					delete(have, u.Name)
+				} else if have != nil {
+					have[u.Name] = true
+				}
 			}
 		}
 		if applied == 0 {
@@ -399,7 +483,7 @@ func (r *Repo) PushChecked(ctx context.Context, gen uint64, pack *PackEntry, upd
 	return results, err
 }
 
-func (r *Repo) applyRef(ctx context.Context, tx store.Tx, pack *PackEntry, u RefUpdate) (Result, error) {
+func (r *Repo) applyRef(ctx context.Context, tx store.Tx, pack *PackEntry, u RefUpdate, have map[string]bool) (Result, error) {
 	key := r.refKey(u.Name)
 	cur, found, err := r.get(ctx, tx, key)
 	if err != nil {
@@ -415,6 +499,13 @@ func (r *Repo) applyRef(ctx context.Context, tx store.Tx, pack *PackEntry, u Ref
 	}
 	if !u.Force && curOID != u.Old {
 		return Result{u.Name, "fetch first"}, nil
+	}
+	if !found && u.New != "" {
+		if other, err := r.refConflict(ctx, tx, u.Name, have); err != nil {
+			return Result{}, err
+		} else if other != "" {
+			return Result{u.Name, "ref conflicts with " + other}, nil
+		}
 	}
 	if u.New == "" {
 		if !found {

@@ -180,7 +180,10 @@ func TestIndexPackObjectDirWithReadOnlyParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("GIT_OBJECT_DIRECTORY", objects)
-	if err := bare.IndexPack(pack); err != nil {
+	// A user's repository, as the fetch helper sees it: not Isolated, so
+	// the environment's object directory is the one written.
+	user := &Git{Dir: bare.Dir}
+	if err := user.IndexPack(pack); err != nil {
 		t.Fatal(err)
 	}
 	if idx, _ := filepath.Glob(filepath.Join(objects, "pack", "*.idx")); len(idx) != 1 {
@@ -222,5 +225,91 @@ func TestPacksLiteralPath(t *testing.T) {
 		if err != nil || len(packs) != 1 || !strings.HasPrefix(packs[0], filepath.Join(bare.Dir, "objects", "pack")+string(filepath.Separator)) {
 			t.Fatalf("%s: %v %v", name, packs, err)
 		}
+	}
+}
+
+// Issue #73: a blob over the limit is not read, so git does not inflate
+// it: ReadBlob gives its size and no bytes, and runs no cat-file blob.
+func TestReadBlobSkipsOversized(t *testing.T) {
+	dir, oids := repoWith(t, 1)
+	g := &Git{Dir: filepath.Join(dir, ".git")}
+	trace := filepath.Join(t.TempDir(), "trace")
+	t.Setenv("GIT_TRACE", trace)
+	b, size, err := g.ReadBlob(oids[0], "f", 1)
+	if err != nil || b != nil || size != 2 {
+		t.Fatalf("over the limit: %q %d %v", b, size, err)
+	}
+	if tr, _ := os.ReadFile(trace); strings.Contains(string(tr), "cat-file blob") {
+		t.Fatalf("read an oversized blob:\n%s", tr)
+	}
+	if b, size, err := g.ReadBlob(oids[0], "f", 2); err != nil || string(b) != "0\n" || size != 2 {
+		t.Fatalf("within the limit: %q %d %v", b, size, err)
+	}
+}
+
+// Issue #55: tips marked connected are refs, so ConnectedTo does not walk
+// them again; marking anew replaces them, and marking nothing clears them.
+func TestMarkConnected(t *testing.T) {
+	src, oids := repoWith(t, 3)
+	bare, err := InitBare(filepath.Join(t.TempDir(), "m.git"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bare.IndexPack(packOf(t, src, oids[2:], nil)); err != nil {
+		t.Fatal(err)
+	}
+	refs := func() string {
+		out, _ := bare.Output("for-each-ref", "--format=%(refname)", "refs/0g/")
+		return out
+	}
+	if err := bare.MarkConnected(oids[1:2]); err != nil {
+		t.Fatal(err)
+	}
+	if err := bare.MarkConnected(oids[2:]); err != nil || refs() != connectedPrefix+oids[2] {
+		t.Fatalf("after marking anew: %q %v", refs(), err)
+	}
+	// Pack reads by a check: the whole history unmarked, fewer (the tip
+	// itself) when it is marked.
+	reads := func() int {
+		trace := filepath.Join(t.TempDir(), "trace")
+		t.Setenv("GIT_TRACE_PACK_ACCESS", trace)
+		defer os.Unsetenv("GIT_TRACE_PACK_ACCESS")
+		if err := bare.ConnectedTo(oids[2:]); err != nil {
+			t.Fatal(err)
+		}
+		tr, _ := os.ReadFile(trace)
+		return strings.Count(string(tr), "\n")
+	}
+	marked := reads()
+	if err := bare.MarkConnected(nil); err != nil || refs() != "" {
+		t.Fatalf("after clearing: %q %v", refs(), err)
+	}
+	if unmarked := reads(); marked >= unmarked {
+		t.Fatalf("objects read: %d marked, %d unmarked", marked, unmarked)
+	}
+}
+
+// Issue #45: a repository of 0git's own ignores the caller's object
+// directory: what it indexes and repacks stays in its own store.
+func TestInitBareIsolated(t *testing.T) {
+	src, oids := repoWith(t, 2)
+	ext := t.TempDir()
+	t.Setenv("GIT_OBJECT_DIRECTORY", ext)
+	bare, err := InitBare(filepath.Join(t.TempDir(), "m.git"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_OBJECT_DIRECTORY", "")
+	os.Unsetenv("GIT_OBJECT_DIRECTORY")
+	pack := packOf(t, src, oids, nil)
+	t.Setenv("GIT_OBJECT_DIRECTORY", ext)
+	if err := bare.IndexPack(pack); err != nil {
+		t.Fatal(err)
+	}
+	if packs, err := bare.Packs(); err != nil || len(packs) != 1 || !strings.HasPrefix(packs[0], bare.Dir) {
+		t.Fatalf("packs: %v %v", packs, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(ext, "*")); len(left) != 0 {
+		t.Fatalf("written to the caller's object directory: %v", left)
 	}
 }

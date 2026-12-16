@@ -16,8 +16,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/0gfoundation/0github/internal/gitx"
@@ -164,13 +166,17 @@ func Build(ctx context.Context, name string, st *repo.State, get func(context.Co
 			return fail(err)
 		}
 	}
+	// The scratch repository's refs are numbered, not named after the
+	// repository's: only what they reach matters, and refs/heads/topic
+	// beside refs/heads/topic/sub cannot both exist in git (#41).
 	refs := map[string]string{}
-	for n, e := range st.Refs {
-		refs[n] = e.OID
+	names := slices.Sorted(maps.Keys(st.Refs))
+	for i, n := range names {
+		refs[fmt.Sprintf("refs/0g/%d", i)] = st.Refs[n].OID
 	}
 	if len(refs) > 0 {
-		for n, oid := range refs {
-			if !g.Has(oid) {
+		for _, n := range names {
+			if oid := st.Refs[n].OID; !g.Has(oid) {
 				return fail(fmt.Errorf("repack %s: %s names %s, which is in no pack", name, n, oid))
 			}
 		}

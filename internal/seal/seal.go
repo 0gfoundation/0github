@@ -87,6 +87,32 @@ func Value(key []byte, ad string, v []byte) ([]byte, error) {
 	return a.Seal(nonce, nonce, v, []byte(ad)), nil
 }
 
+// tagMagic starts a value sealed with ValueTagged: the epoch of the key
+// follows, so a reader holding several epochs' keys knows which opens it.
+var tagMagic = []byte{0x00, 'g', 'V', '1'}
+
+// ValueTagged is Value, prefixed with the epoch of key: values sealed
+// under several epochs then open without trying each key.
+func ValueTagged(key []byte, epoch uint32, ad string, v []byte) ([]byte, error) {
+	sealed, err := Value(key, ad, v)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, 0, len(tagMagic)+4+len(sealed))
+	out = append(out, tagMagic...)
+	out = binary.BigEndian.AppendUint32(out, epoch)
+	return append(out, sealed...), nil
+}
+
+// ValueEpoch reads the epoch a ValueTagged value names, and the sealed
+// value after it; ok is false for a value sealed with Value alone.
+func ValueEpoch(sealed []byte) (epoch uint32, inner []byte, ok bool) {
+	if len(sealed) < len(tagMagic)+4 || string(sealed[:len(tagMagic)]) != string(tagMagic) {
+		return 0, nil, false
+	}
+	return binary.BigEndian.Uint32(sealed[len(tagMagic):]), sealed[len(tagMagic)+4:], true
+}
+
 // OpenValue opens what Value sealed under the same key and ad.
 func OpenValue(key []byte, ad string, sealed []byte) ([]byte, error) {
 	a, err := gcm(key)

@@ -195,6 +195,34 @@ func (r *Repo) prefix() string {
 	return "r/" + r.Name + "/"
 }
 
+// MultiNamer is a Codec whose ref names change with its key (a private
+// repository's, per epoch): Names are a ref's key segments under every key
+// it may still be under, the current one (Name) first.
+type MultiNamer interface {
+	Names(ref string) []string
+}
+
+// findRef reads ref name in tx under its current key, or under an older
+// one a re-seal has not moved it from yet: the key it is under, and its
+// value, opened.
+func (r *Repo) findRef(ctx context.Context, tx store.Tx, name string) (key, v []byte, found bool, err error) {
+	key = r.refKey(name)
+	if v, found, err = r.get(ctx, tx, key); err != nil || found {
+		return key, v, found, err
+	}
+	mn, ok := r.Codec.(MultiNamer)
+	if !ok {
+		return key, nil, false, nil
+	}
+	for _, seg := range mn.Names(name)[1:] {
+		k := []byte(r.refPrefix() + seg)
+		if v, found, err = r.get(ctx, tx, k); err != nil || found {
+			return k, v, found, err
+		}
+	}
+	return r.refKey(name), nil, false, nil
+}
+
 func (r *Repo) refKey(name string) []byte {
 	if r.Codec != nil {
 		name = r.Codec.Name(name)
@@ -259,7 +287,7 @@ func (r *Repo) refConflict(ctx context.Context, tx store.Tx, name string, have m
 		if have[parent] {
 			return parent, nil
 		}
-		if _, found, err := r.get(ctx, tx, r.refKey(parent)); err != nil {
+		if _, _, found, err := r.findRef(ctx, tx, parent); err != nil {
 			return "", err
 		} else if found {
 			return parent, nil
@@ -496,10 +524,11 @@ func (r *Repo) PushChecked(ctx context.Context, gen uint64, pack *PackEntry, upd
 
 func (r *Repo) applyRef(ctx context.Context, tx store.Tx, pack *PackEntry, u RefUpdate, have map[string]bool) (Result, error) {
 	key := r.refKey(u.Name)
-	cur, found, err := r.get(ctx, tx, key)
+	at, cur, found, err := r.findRef(ctx, tx, u.Name)
 	if err != nil {
 		return Result{}, err
 	}
+
 	var curOID string
 	if found {
 		var e RefEntry
@@ -525,7 +554,7 @@ func (r *Repo) applyRef(ctx context.Context, tx store.Tx, pack *PackEntry, u Ref
 		if !found {
 			return Result{u.Name, "no such ref"}, nil
 		}
-		return Result{Name: u.Name}, tx.Delete(key)
+		return Result{Name: u.Name}, tx.Delete(at)
 	}
 	e := RefEntry{OID: u.New, Update: u.Signed}
 	if e.Update == nil && r.Signer != nil {
@@ -544,6 +573,13 @@ func (r *Repo) applyRef(ctx context.Context, tx store.Tx, pack *PackEntry, u Ref
 	}
 	if r.Codec != nil {
 		e.Name = u.Name
+	}
+	// A ref still under an older key's name moves to the current one in
+	// this write: it never exists under both.
+	if found && string(at) != string(key) {
+		if err := tx.Delete(at); err != nil {
+			return Result{}, err
+		}
 	}
 	v, _ := json.Marshal(e)
 	return Result{Name: u.Name}, r.put(tx, key, v)
@@ -639,7 +675,7 @@ func (r *Repo) setHead(ctx context.Context, tx store.Tx, updates []RefUpdate) er
 		return err
 	}
 	if found {
-		_, alive, err := tx.Get(ctx, r.refKey(string(cur)))
+		_, _, alive, err := r.findRef(ctx, tx, string(cur))
 		if err != nil || alive {
 			return err
 		}
@@ -665,7 +701,7 @@ func (r *Repo) setHead(ctx context.Context, tx store.Tx, updates []RefUpdate) er
 	}
 	for _, b := range order {
 		// Read in the transaction: a branch listed outside it may be gone.
-		if _, alive, err := tx.Get(ctx, r.refKey(b)); err != nil {
+		if _, _, alive, err := r.findRef(ctx, tx, b); err != nil {
 			return err
 		} else if alive {
 			return r.put(tx, r.headKey(), []byte(b))

@@ -69,3 +69,27 @@ func TestStream(t *testing.T) {
 		}
 	}
 }
+
+// #87: a tagged value names its epoch and opens with that key; an untagged
+// one is not mistaken for tagged.
+func TestValueTagged(t *testing.T) {
+	k, _ := NewKey()
+	v, err := ValueTagged(k, 7, "ad", []byte("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, inner, ok := ValueEpoch(v)
+	if !ok || e != 7 {
+		t.Fatalf("epoch %d %v", e, ok)
+	}
+	if got, err := OpenValue(k, "ad", inner); err != nil || string(got) != "hello" {
+		t.Fatalf("open: %q %v", got, err)
+	}
+	if _, err := OpenValue(k, "other", inner); err == nil {
+		t.Fatal("opened under another key name")
+	}
+	plain, _ := Value(k, "ad", []byte("hello"))
+	if _, _, ok := ValueEpoch(plain); ok {
+		t.Fatal("an untagged value read as tagged")
+	}
+}

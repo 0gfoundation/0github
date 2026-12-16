@@ -889,96 +889,230 @@ func (s *Server) sweep(ctx context.Context, t *target, agent Agent) (repack.Swee
 
 // --- re-sealing a private repository's KV values ---
 
-// reseal re-seals a private repository's KV values (its issues too) and name under the
-// current epoch, in one transaction, once a member was removed: from then
-// on only the current members' keys open them.
-func (s *Server) reseal(ctx context.Context, t *target) error {
-	epochs := t.ring.Epochs()
-	if !t.private() || len(epochs) == 0 || t.rr.Epoch >= epochs[0] {
+// A removal starts a new epoch. Writes seal under it at once (the codec
+// opens every epoch the gateway holds), and the values still sealed under
+// an older one are rewritten in the background, a few at a time (#87):
+// each batch is its own transaction, each value in it replaced only if it
+// is still what was read. There is no switch to make, so a rewrite cut
+// short is simply carried on by the next one, two at once (two gateways)
+// only repeat each other's work, and a reader always sees every value,
+// old or new. Once none is left under an older epoch, the record's epoch
+// and sealed name follow, in one small transaction.
+
+// Bounds on one rewrite transaction; 0 in the fields is the default.
+const (
+	defaultRewriteKeys  = 256
+	defaultRewriteBytes = 512 << 10
+)
+
+func (s *Server) rewriteBounds() (keys, bytes int) {
+	keys, bytes = s.rewriteKeys, s.rewriteBytes
+	if keys <= 0 {
+		keys = defaultRewriteKeys
+	}
+	if bytes <= 0 {
+		bytes = defaultRewriteBytes
+	}
+	return keys, bytes
+}
+
+// rewriteLater re-seals t in the background, unless that is under way
+// here already.
+func (s *Server) rewriteLater(t *target) {
+	if s.noBackground {
+		return
+	}
+	key := t.org.Name + "/" + t.rr.ID
+	if _, busy := s.rewriting.LoadOrStore(key, true); busy {
+		return
+	}
+	s.background.Add(1)
+	go func() {
+		defer s.background.Done()
+		defer s.rewriting.Delete(key)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		if err := s.rewrite(ctx, t); err != nil {
+			s.logf("re-seal %s: %v", t.name, err)
+		}
+	}()
+}
+
+// WaitBackground waits for the background work this gateway started (the
+// re-seals) to finish.
+func (s *Server) WaitBackground() { s.background.Wait() }
+
+// rewriteItem is one value to re-seal: from where it is, as it was read,
+// to its key under the current epoch (a ref's name changes with it).
+type rewriteItem struct {
+	from, to   []byte
+	was, value []byte
+}
+
+// errNewerEpoch stops a rewrite whose epoch another removal superseded:
+// the next rewrite seals under the newer one.
+var errNewerEpoch = errors.New("a newer content key was made meanwhile")
+
+// rewrite re-seals t's KV values (its issues too) still sealed under an
+// older epoch, then its record and name.
+func (s *Server) rewrite(ctx context.Context, t *target) error {
+	codec, ok := t.rp.Codec.(*org.EpochCodec)
+	if !t.private() || !ok || t.rr.Epoch >= t.epoch {
 		return nil
 	}
-	unlock := s.lock(t.org.Name + "/" + t.rr.ID)
-	defer unlock()
-	_, short, _ := strings.Cut(t.name, "/")
-	next := *t.rr
-	next.Epoch = epochs[0]
-	if err := t.ring.SealName(&next, short); err != nil {
-		return err
+	repoP, issueP := "r/"+t.rr.ID+"/", t.rp.IssuePrefix()
+	refP := repoP + "ref/"
+	maxKeys, maxBytes := s.rewriteBounds()
+	for range 3 {
+		var items []rewriteItem
+		for _, p := range []string{repoP, issueP} {
+			kvs, err := s.Streams.Scan(ctx, t.org.Stream, []byte(p))
+			if err != nil {
+				return err
+			}
+			for _, kv := range kvs {
+				k := string(kv.Key)
+				if codec.Current(k, kv.Value) {
+					continue
+				}
+				plain, err := codec.Open(k, kv.Value)
+				if err != nil {
+					return fmt.Errorf("%s: %w", k, err)
+				}
+				to := k
+				if strings.HasPrefix(k, refP) {
+					var e repo.RefEntry
+					if err := json.Unmarshal(plain, &e); err != nil {
+						return fmt.Errorf("%s: %w", k, err)
+					}
+					to = refP + codec.Name(e.Name)
+				}
+				sealed, err := codec.Seal(to, plain)
+				if err != nil {
+					return err
+				}
+				items = append(items, rewriteItem{from: kv.Key, to: []byte(to), was: kv.Value, value: sealed})
+			}
+		}
+		if len(items) == 0 {
+			return s.finishRewrite(ctx, t)
+		}
+		for len(items) > 0 {
+			n, keys, size := 0, 0, 0
+			for n < len(items) {
+				it := items[n]
+				k, b := 1, len(it.to)+len(it.value)
+				if string(it.from) != string(it.to) {
+					k, b = 2, b+len(it.from)
+				}
+				// A value over the byte bound goes alone: it cannot be
+				// split, and the commit takes it as any write of it does.
+				if n > 0 && (keys+k > maxKeys || size+b > maxBytes) {
+					break
+				}
+				n, keys, size = n+1, keys+k, size+b
+			}
+			if err := s.rewriteBatch(ctx, t, items[:n]); err != nil {
+				if errors.Is(err, errNewerEpoch) {
+					return nil
+				}
+				return err
+			}
+			items = items[n:]
+		}
 	}
-	oldCodec, newCodec := t.rp.Codec, mustCodec(t.ring, next)
-	oldH, err := t.ring.NameHMAC(t.rr.Epoch)
-	if err != nil {
-		return err
-	}
-	newH, _ := t.ring.NameHMAC(next.Epoch)
-	prefix := "r/" + t.rr.ID + "/"
+	return errors.New("values are still sealed under an older key after three passes")
+}
+
+// rewriteBatch replaces each value of batch still as it was read, in one
+// transaction under the epoch t seals with.
+func (s *Server) rewriteBatch(ctx context.Context, t *target, batch []rewriteItem) error {
 	return s.Streams.Update(ctx, func(tx store.MultiTx) error {
-		// Another re-seal may have run since t was resolved: its values
-		// would not open with the old codec.
+		if err := s.epochStill(ctx, tx, t); err != nil {
+			return err
+		}
+		for _, it := range batch {
+			v, found, err := tx.Get(ctx, t.org.Stream, it.from)
+			if err != nil {
+				return err
+			}
+			if !found || !bytes.Equal(v, it.was) {
+				continue // written (under the current key) or deleted since
+			}
+			if string(it.from) != string(it.to) {
+				if err := tx.Delete(t.org.Stream, it.from); err != nil {
+					return err
+				}
+			}
+			if err := tx.Put(t.org.Stream, it.to, it.value); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// epochStill fails with errNewerEpoch if the organization's current epoch
+// is no longer the one t seals with.
+func (s *Server) epochStill(ctx context.Context, tx store.MultiTx, t *target) error {
+	b, found, err := tx.Get(ctx, t.org.Stream, []byte("crypt/current"))
+	if err != nil || !found {
+		return err
+	}
+	if cur, _ := strconv.ParseUint(string(b), 10, 32); uint32(cur) != t.epoch {
+		return errNewerEpoch
+	}
+	return nil
+}
+
+// finishRewrite records that every value of t is under its epoch: the
+// record's epoch and sealed name, and the name's index entry, follow.
+func (s *Server) finishRewrite(ctx context.Context, t *target) error {
+	_, short, _ := strings.Cut(t.name, "/")
+	err := s.Streams.Update(ctx, func(tx store.MultiTx) error {
+		if err := s.epochStill(ctx, tx, t); err != nil {
+			return err
+		}
 		b, found, err := tx.Get(ctx, t.org.Stream, []byte("repo/"+t.rr.ID))
 		if err != nil {
 			return err
 		}
-		var stored org.RepoRec
 		if !found {
 			return repo.ErrNoRepo
 		}
-		if err := json.Unmarshal(b, &stored); err != nil {
+		var rr org.RepoRec
+		if err := json.Unmarshal(b, &rr); err != nil {
 			return err
 		}
-		if stored.Epoch != t.rr.Epoch {
-			return nil // re-sealed already
+		if rr.Epoch >= t.epoch {
+			return nil
 		}
-		kvs, err := tx.Scan(ctx, t.org.Stream, []byte(prefix))
+		oldH, err := t.ring.NameHMAC(rr.Epoch)
 		if err != nil {
 			return err
 		}
-		issues, err := tx.Scan(ctx, t.org.Stream, []byte(t.rp.IssuePrefix())) // their keys stay
+		newH, err := t.ring.NameHMAC(t.epoch)
 		if err != nil {
 			return err
 		}
-		for _, kv := range append(kvs, issues...) {
-			k := string(kv.Key)
-			v, err := oldCodec.Open(k, kv.Value)
-			if err != nil {
-				return err
-			}
-			nk := k
-			if strings.HasPrefix(k, prefix+"ref/") {
-				var e repo.RefEntry
-				if err := json.Unmarshal(v, &e); err != nil {
-					return err
-				}
-				nk = prefix + "ref/" + newCodec.Name(e.Name)
-			}
-			sealed, err := newCodec.Seal(nk, v)
-			if err != nil {
-				return err
-			}
-			if nk != k {
-				if err := tx.Delete(t.org.Stream, kv.Key); err != nil {
-					return err
-				}
-			}
-			if err := tx.Put(t.org.Stream, []byte(nk), sealed); err != nil {
-				return err
-			}
+		next := rr
+		next.Epoch = t.epoch
+		if err := t.ring.SealName(&next, short); err != nil {
+			return err
 		}
+		next.Name = ""
 		if err := tx.Delete(t.org.Stream, []byte(org.RepoName(short, true, oldH))); err != nil {
 			return err
 		}
 		if err := tx.Put(t.org.Stream, []byte(org.RepoName(short, true, newH)), jsonBytes(next.ID)); err != nil {
 			return err
 		}
-		rec := next
-		rec.Name = ""
-		return tx.Put(t.org.Stream, []byte("repo/"+next.ID), jsonBytes(rec))
+		return tx.Put(t.org.Stream, []byte("repo/"+next.ID), jsonBytes(next))
 	})
-}
-
-func mustCodec(ring *org.Keyring, rr org.RepoRec) repo.Codec {
-	c, _ := ring.Codec(rr)
-	return c
+	if errors.Is(err, errNewerEpoch) {
+		return nil
+	}
+	return err
 }
 
 func jsonBytes(v any) []byte { b, _ := json.Marshal(v); return b }
@@ -1100,8 +1234,10 @@ func (s *Server) maintainRepo(ctx context.Context, orgName, name string, agent A
 	if err != nil {
 		return err
 	}
-	if t, err = s.current(ctx, t); err != nil {
-		return err
+	// Values still under an older key are re-sealed here, not left to a
+	// write's background run.
+	if err := s.rewrite(ctx, t); err != nil {
+		return fmt.Errorf("re-seal: %w", err)
 	}
 	if _, err := s.repackRepo(ctx, t, false, minPacks); err != nil && !errors.Is(err, repo.ErrStale) {
 		return fmt.Errorf("repack: %w", err)

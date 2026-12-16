@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"crypto/ecdsa"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -20,6 +21,9 @@ import (
 // body. The gateway accepts it within Window of its own clock. A replay
 // within the window repeats the same request: a push then fails its
 // compare-and-swap, and the permission calls are idempotent.
+
+// errClock is a request refused only for its time.
+var errClock = errors.New("out of time")
 
 // DefaultWindow is how far a request's time may be from the gateway's.
 const DefaultWindow = 5 * time.Minute
@@ -52,7 +56,7 @@ func authenticate(r *http.Request, bodySHA256 string, now time.Time, window time
 		return "", fmt.Errorf("malformed Authorization")
 	}
 	if d := now.Sub(time.Unix(unix, 0)); d > window || d < -window {
-		return "", fmt.Errorf("request signed %v away from the gateway's clock (allowed %v)", d.Round(time.Second), window)
+		return "", fmt.Errorf("%w: request signed %v away from the gateway's clock (allowed %v)", errClock, d.Round(time.Second), window)
 	}
 	got, err := repo.RecoverText(RequestMessage(r.Method, r.URL.Path, unix, bodySHA256), f[3])
 	if err != nil {

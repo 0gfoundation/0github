@@ -392,7 +392,7 @@ document.addEventListener("click", function (e) {
       var address = accounts[0];
       var c = await post("/-/auth/challenge", { address: address });
       var signature = await window.ethereum.request({ method: "personal_sign", params: [hex(c.message), address] });
-      var j = await post("/-/auth/login", { address: address, nonce: c.nonce, message: c.message, signature: signature });
+      var j = await post("/-/auth/login", { address: address, nonce: c.nonce, message: c.message, signature: signature, return: btn.getAttribute("data-return") || "" });
       if (j.next) location.href = j.next; else location.reload();
     } catch (e) {
       out.textContent = (e && e.message) || String(e);

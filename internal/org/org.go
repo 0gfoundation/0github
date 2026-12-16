@@ -170,8 +170,12 @@ var (
 var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 
 // ValidName reports whether s may name an organization, or a repository
-// inside one.
-func ValidName(s string) bool { return nameRE.MatchString(s) && !strings.HasSuffix(s, ".git") }
+// inside one. It is also a valid segment of a 0g:// URL: not one of the
+// key segments repo.ValidName reserves (pack, ref, HEAD...), which
+// git-remote-0g refuses (#57).
+func ValidName(s string) bool {
+	return nameRE.MatchString(s) && !strings.HasSuffix(s, ".git") && repo.ValidName(s)
+}
 
 func jsonOf(v any) []byte { b, _ := json.Marshal(v); return b }
 

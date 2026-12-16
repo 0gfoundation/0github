@@ -234,7 +234,7 @@ func (s *Server) zgWalletLogin(w http.ResponseWriter, r *http.Request, addr stri
 		return
 	}
 	s.logf("0G sign-in: user %s by wallet %s (new %v)", in.UserID, addr, in.Created)
-	s.reply(w, map[string]string{"next": s.afterSignIn(ctx, w, in, "")}, nil)
+	s.reply(w, map[string]string{"next": s.afterSignIn(ctx, w, in, safeReturn(req.Return))}, nil)
 }
 
 // afterSignIn is where a person goes once signed in: to choose a username
@@ -401,8 +401,9 @@ func (s *Server) uiAccount(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, http.StatusOK, "account.html", page{Title: "Your 0G accounts", Data: d})
 }
 
-// storageBalance is the account's storage balance; an account no product
-// billed yet has none, shown as nothing spent.
+// storageBalance is the account's storage balance; an account storage did
+// not bill yet has none, shown as nothing spent. Another product's balance
+// is never shown in its place (#59).
 func (s *Server) storageBalance(ctx context.Context, session, acct string) (*account.Balance, string) {
 	bs, err := s.Accounts.Balances(ctx, session, acct)
 	if err != nil {
@@ -412,9 +413,6 @@ func (s *Server) storageBalance(ctx context.Context, session, acct string) (*acc
 		if b.Product == "storage" {
 			return &b, ""
 		}
-	}
-	if len(bs) > 0 {
-		return &bs[0], ""
 	}
 	return &account.Balance{Product: "storage"}, ""
 }

@@ -7,7 +7,9 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"slices"
@@ -47,6 +49,11 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 //     transaction.
 func (s *Server) doPush(r *http.Request) (result *PushResponse, _ error) {
 	ctx := r.Context()
+	// The request's signature and its refs' statements are timed against
+	// its arrival, not against when the body finished arriving or the
+	// repository's lock came free: a large or contended push is not
+	// refused as too old for the time it took here (#50).
+	arrival := s.now()
 	maxPush := s.MaxPush
 	if maxPush == 0 {
 		maxPush = 2 << 30
@@ -65,8 +72,12 @@ func (s *Server) doPush(r *http.Request) (result *PushResponse, _ error) {
 	if n > maxPush {
 		return nil, fail(http.StatusRequestEntityTooLarge, "push larger than %d bytes", maxPush)
 	}
-	signer, err := authenticate(r, hex.EncodeToString(h.Sum(nil)), s.now(), s.window())
+	bodySHA := hex.EncodeToString(h.Sum(nil))
+	signer, err := authenticate(r, bodySHA, arrival, s.window())
 	if err != nil {
+		if errors.Is(err, errClock) {
+			s.orphanMistimed(ctx, r, bodySHA, body, n)
+		}
 		return nil, fail(http.StatusUnauthorized, "%v", err)
 	}
 	c, err := s.identify(ctx, signer)
@@ -102,16 +113,7 @@ func (s *Server) doPush(r *http.Request) (result *PushResponse, _ error) {
 			if result != nil && result.Pack != nil {
 				return
 			}
-			id, err := s.Blobs.ID(ctx, stored)
-			if err != nil || id != strings.TrimPrefix(req.Pack, "0x") {
-				return // not the bytes it names: nothing of ours to clean
-			}
-			err = s.Streams.Update(context.WithoutCancel(ctx), func(tx store.MultiTx) error {
-				return org.Orphan(tx, *t.org, id, s.now().Unix())
-			})
-			if err != nil {
-				s.logf("push %s: recording orphan %.12s: %v", t.name, id, err)
-			}
+			s.recordOrphan(ctx, t, stored, req.Pack)
 		}()
 	}
 
@@ -176,7 +178,7 @@ func (s *Server) doPush(r *http.Request) (result *PushResponse, _ error) {
 	}
 	for i, wu := range req.Updates {
 		results[i].Ref = wu.Ref
-		u, isRewrite, reason := s.checkUpdate(g, t.name, c.Signer, storedSHA, bases, wu)
+		u, isRewrite, reason := s.checkUpdate(g, t.name, c.Signer, storedSHA, bases, wu, arrival)
 		if reason != "" {
 			results[i].Error = reason
 			continue
@@ -320,11 +322,55 @@ func (s *Server) checkPack(ctx context.Context, t *target, c caller, id, stored,
 	return pack, plain.Name(), nil
 }
 
+// recordOrphan records a push's uploaded pack, which the push did not
+// record, as an orphan of t's organization, for maintenance to delete once
+// it is past the grace period and live nowhere. The client deletes
+// nothing, since another push may have stored the same content under the
+// same id.
+func (s *Server) recordOrphan(ctx context.Context, t *target, stored, packID string) {
+	id, err := s.Blobs.ID(ctx, stored)
+	if err != nil || id != strings.TrimPrefix(packID, "0x") {
+		return // not the bytes it names: nothing of ours to clean
+	}
+	err = s.Streams.Update(context.WithoutCancel(ctx), func(tx store.MultiTx) error {
+		return org.Orphan(tx, *t.org, id, s.now().Unix())
+	})
+	if err != nil {
+		s.logf("push %s: recording orphan %.12s: %v", t.name, id, err)
+	}
+}
+
+// orphanMistimed records the pack of a push refused only for its time (a
+// clock off by more than the window): its signature is good, and when the
+// signer's key is linked to the repository's organization, the pack it
+// uploaded is the organization's file, which nothing would record or
+// delete otherwise (#50).
+func (s *Server) orphanMistimed(ctx context.Context, r *http.Request, bodySHA string, body *os.File, n int64) {
+	signer, err := authenticate(r, bodySHA, s.now(), time.Duration(math.MaxInt64))
+	if err != nil {
+		return
+	}
+	c, err := s.identify(ctx, signer)
+	if err != nil {
+		return
+	}
+	t, err := s.resolve(ctx, r.PathValue("org"), r.PathValue("name"))
+	if err != nil || c.KeyOrg != t.org.Name {
+		return
+	}
+	req, stored, _, err := s.unframe(body, n)
+	if err != nil || stored == "" {
+		return
+	}
+	defer os.Remove(stored)
+	s.recordOrphan(ctx, t, stored, req.Pack)
+}
+
 // checkUpdate checks one ref of a push against the mirror: its statement,
 // its objects, and whether it rewrites. Force is honoured only for a
 // rewrite: a fast-forward keeps its compare-and-swap, so it can never land
 // on a ref that moved since the pusher listed it.
-func (s *Server) checkUpdate(g *gitx.Git, name, signer, packSHA string, bases []string, wu WireUpdate) (repo.RefUpdate, bool, string) {
+func (s *Server) checkUpdate(g *gitx.Git, name, signer, packSHA string, bases []string, wu WireUpdate, arrival time.Time) (repo.RefUpdate, bool, string) {
 	u := repo.RefUpdate{Name: wu.Ref, Old: wu.Old, New: wu.New, Force: wu.Force, Signed: wu.Signed}
 	if !strings.HasPrefix(u.Name, "refs/") {
 		return u, false, "bad ref name"
@@ -339,7 +385,7 @@ func (s *Server) checkUpdate(g *gitx.Git, name, signer, packSHA string, bases []
 		return u, false, "statement signed by another key"
 	case sig.Old != u.Old || sig.Pack != packSHA:
 		return u, false, "statement does not match the push"
-	case absDuration(s.now().Sub(time.Unix(sig.Time, 0))) > s.window():
+	case absDuration(arrival.Sub(time.Unix(sig.Time, 0))) > s.window():
 		return u, false, "statement too old"
 	}
 	if u.New != "" {

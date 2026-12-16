@@ -175,6 +175,6 @@ func TestTagOnlyRepository(t *testing.T) {
 	if strings.Contains(home, "This repository is empty") {
 		t.Fatalf("a tag-only repository shows as empty:\n%s", home)
 	}
-	wantIn(t, home, `href="/alice/app/-/blob/v2.0/f"`, `href="/alice/app/-/commits/v2.0"`)
-	wantIn(t, get(t, b, "/alice/app/-/commits/v2.0", 200), "two", "one")
+	wantIn(t, home, `href="/alice/app/-/blob/refs/tags/v2.0/f"`, `href="/alice/app/-/commits/refs/tags/v2.0"`)
+	wantIn(t, get(t, b, "/alice/app/-/commits/refs/tags/v2.0", 200), "two", "one")
 }

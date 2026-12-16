@@ -79,7 +79,8 @@ type Server struct {
 	// and seeing and funding its balance (zg.go); nil turns that off.
 	Accounts *account.Client
 
-	locks sync.Map // repository → *sync.Mutex
+	locks  sync.Map // repository → *sync.Mutex
+	drafts sync.Map // user|repo|n → issueDraft: edits refused for a conflict
 	// olderGateway, for tests, answers as a gateway before leases did.
 	olderGateway bool
 	sess         sessions
@@ -825,6 +826,12 @@ func (s *Server) mirror(ctx context.Context, t *target, st *repo.State) (*gitx.G
 			// before packs were marked Pruned): download every pack again.
 			s.logf("mirror %s: objects are missing; downloading every pack again", t.name)
 			err = packsync.Resync(ctx, g, s.tmpDir(), s.seenFile(t), st.Packs, s.packGetter(t, st), nil)
+			if err == nil && !complete(g, st) {
+				// Downloaded whole and still missing objects: the
+				// mirror's own files are damaged, or the store lacks
+				// them. Not reported restored (#47).
+				err = fmt.Errorf("mirror %s: objects are still missing after downloading every pack", t.name)
+			}
 		}
 		if err == nil {
 			return g, st, nil

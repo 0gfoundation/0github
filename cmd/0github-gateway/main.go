@@ -27,7 +27,6 @@ import (
 	"os"
 	"os/signal"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -150,31 +149,43 @@ func run() error {
 }
 
 // serve serves on ln, and runs background (maintenance) beside it, until
-// ctx ends. It then stops taking requests, waits up to grace for those in
-// flight, and for background to stop, before it returns: the backend
-// (closed by the caller) is not pulled from under a push still committing
-// (#53).
+// ctx ends or serving fails. Either way it then stops taking requests,
+// waits for those in flight, and asks background to stop, all within
+// grace, before it returns: the backend (closed by the caller) is not
+// pulled from under a push still committing (#53). Background still
+// running at the deadline (a git process, a lock it waits on) is logged
+// and left to the process's exit.
 func serve(ctx context.Context, srv *http.Server, ln net.Listener, background func(context.Context), grace time.Duration) error {
 	bg, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() { defer wg.Done(); background(bg) }()
+	bgDone := make(chan struct{})
+	go func() { defer close(bgDone); background(bg) }()
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	var err error
 	select {
-	case err = <-served: // failed to serve: stop the background too
-		cancel()
+	case err = <-served: // the listener failed: drain all the same
 	case <-ctx.Done():
-		sctx, cancel := context.WithTimeout(context.Background(), grace)
-		err = srv.Shutdown(sctx)
-		cancel()
-		if serr := <-served; !errors.Is(serr, http.ErrServerClosed) && err == nil {
+	}
+	cancel()
+	deadline := time.Now().Add(grace)
+	sctx, stop := context.WithDeadline(context.Background(), deadline)
+	defer stop()
+	if serr := srv.Shutdown(sctx); serr != nil && err == nil {
+		err = serr
+	}
+	select {
+	case serr := <-served:
+		if err == nil && !errors.Is(serr, http.ErrServerClosed) {
 			err = serr
 		}
+	default:
 	}
-	wg.Wait()
+	select {
+	case <-bgDone:
+	case <-sctx.Done():
+		fmt.Fprintln(os.Stderr, "0github-gateway: maintenance did not stop in time; exiting without it")
+	}
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
 	}

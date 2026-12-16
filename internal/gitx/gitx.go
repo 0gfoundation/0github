@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -124,6 +125,7 @@ func (g *Git) ConnectedTo(tips []string) error {
 	if len(tips) == 0 {
 		return nil
 	}
+	g.dropStaleMarks()
 	var in, errb bytes.Buffer
 	for _, t := range tips {
 		fmt.Fprintln(&in, t)
@@ -139,6 +141,33 @@ func (g *Git) ConnectedTo(tips []string) error {
 // connectedPrefix holds refs to tips ConnectedTo found complete.
 const connectedPrefix = "refs/0g/connected/"
 
+// connectedPacks, in the git directory, lists the packs present when the
+// marks were made.
+const connectedPacks = "0g-connected-packs"
+
+// dropStaleMarks clears the marks of complete tips if a pack present when
+// they were made is gone: what they vouched for may be missing now.
+func (g *Git) dropStaleMarks() {
+	dir, err := g.GitDir()
+	if err != nil {
+		return
+	}
+	b, err := os.ReadFile(filepath.Join(dir, connectedPacks))
+	if err != nil {
+		return
+	}
+	packDir, err := g.PackDir()
+	if err != nil {
+		return
+	}
+	for _, name := range strings.Fields(string(b)) {
+		if _, err := os.Stat(filepath.Join(packDir, name)); err != nil {
+			g.MarkConnected(nil)
+			return
+		}
+	}
+}
+
 // MarkConnected records tips as complete, as refs under connectedPrefix
 // (replacing those of earlier tips): ConnectedTo then walks only what is
 // new since (#55). Only for a repository whose packs are never deleted,
@@ -147,6 +176,22 @@ func (g *Git) MarkConnected(tips []string) error {
 	old, err := g.Output("for-each-ref", "--format=%(refname)", connectedPrefix)
 	if err != nil {
 		return err
+	}
+	// The marks stand for the packs present now: if one of them goes (a
+	// cache cleaned by hand), they no longer say anything (#55).
+	if dir, err := g.GitDir(); err == nil {
+		var names []string
+		if packs, err := g.Packs(); err == nil && len(tips) > 0 {
+			for _, p := range packs {
+				names = append(names, filepath.Base(p))
+			}
+		}
+		path := filepath.Join(dir, connectedPacks)
+		if len(names) == 0 {
+			os.Remove(path)
+		} else if err := os.WriteFile(path, []byte(strings.Join(names, "\n")+"\n"), 0o644); err != nil {
+			return err
+		}
 	}
 	keep := map[string]bool{}
 	var in bytes.Buffer
@@ -277,17 +322,23 @@ func (g *Git) IndexPack(path string) error {
 		return fmt.Errorf("git index-pack named no pack")
 	}
 	name := "pack-" + f[len(f)-1]
-	if installed(packDir, name, in) {
+	// Both files get the repository's mode for packs (its
+	// core.sharedRepository), whatever mode the download had (#48).
+	mode := g.packMode()
+	if installed(packDir, name, scratch) {
+		for _, ext := range []string{".pack", ".idx"} {
+			os.Chmod(filepath.Join(packDir, name+ext), mode)
+		}
 		return nil // already there
 	}
-	// A leftover .idx without its whole .pack (an interrupted delete) is
-	// not the pack: git would find the pack by it and fail to read it, and
-	// it would stop the pack being installed (#47). Removed first, it is
-	// replaced last, below.
+	os.Chmod(filepath.Join(scratch, "in.idx"), mode)
+	os.Chmod(filepath.Join(scratch, "in.rev"), mode)
+	// A leftover or damaged .idx (an interrupted delete, a truncated
+	// file) is not the pack: git would find the pack by it and fail to
+	// read it, and it would stop the pack being installed (#47). Removed
+	// first, it is replaced last, below.
 	os.Remove(filepath.Join(packDir, name+".idx"))
-	// Readable as the .idx git writes is, whatever mode the download had:
-	// others sharing the repository read it too (#48).
-	if err := os.Chmod(in, 0o444); err != nil {
+	if err := os.Chmod(in, mode); err != nil {
 		return err
 	}
 	// The .idx last: git finds packs by it.
@@ -303,15 +354,31 @@ func (g *Git) IndexPack(path string) error {
 	return nil
 }
 
-// installed reports whether pack name is in packDir whole: its .idx, and
-// its .pack the size of in, the same pack's bytes.
-func installed(packDir, name, in string) bool {
-	if _, err := os.Stat(filepath.Join(packDir, name+".idx")); err != nil {
-		return false
+// packMode is the mode git gives a pack's files in this repository: read
+// only, for everyone unless core.sharedRepository is an octal mode, whose
+// read bits it keeps (0640: 0440).
+func (g *Git) packMode() fs.FileMode {
+	v := strings.TrimSpace(g.Config("core.sharedRepository"))
+	if len(v) > 1 && v[0] == '0' {
+		if n, err := strconv.ParseUint(v, 8, 32); err == nil {
+			return fs.FileMode(n) & 0o444
+		}
 	}
-	have, err := os.Stat(filepath.Join(packDir, name+".pack"))
-	want, err2 := os.Stat(in)
-	return err == nil && err2 == nil && have.Size() == want.Size()
+	return 0o444
+}
+
+// installed reports whether pack name is in packDir whole: its .pack and
+// .idx the sizes of the ones just indexed in scratch (in.pack, in.idx),
+// the same pack's.
+func installed(packDir, name, scratch string) bool {
+	for _, ext := range []string{".pack", ".idx"} {
+		have, err := os.Stat(filepath.Join(packDir, name+ext))
+		want, err2 := os.Stat(filepath.Join(scratch, "in"+ext))
+		if err != nil || err2 != nil || have.Size() != want.Size() {
+			return false
+		}
+	}
+	return true
 }
 
 // moveInto renames from to to, or, across file systems, copies it to a

@@ -383,3 +383,86 @@ func TestIndexPackRepairsAndShares(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Issue #47, follow-up: a damaged .idx (truncated) beside a whole .pack is
+// not the pack: indexing a fresh copy repairs it.
+func TestIndexPackRepairsDamagedIdx(t *testing.T) {
+	src, oids := repoWith(t, 1)
+	bare, err := InitBare(filepath.Join(t.TempDir(), "m.git"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bare.IndexPack(packOf(t, src, oids, nil)); err != nil {
+		t.Fatal(err)
+	}
+	packs, _ := bare.Packs()
+	idx := strings.TrimSuffix(packs[0], ".pack") + ".idx"
+	os.Chmod(idx, 0o644)
+	os.Truncate(idx, 0)
+	if bare.Has(oids[0]) {
+		t.Fatal("setup: the object reads through an empty index")
+	}
+	if err := bare.IndexPack(packOf(t, src, oids, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if !bare.Has(oids[0]) {
+		t.Fatal("the damaged index was kept")
+	}
+}
+
+// Issue #48, follow-up: packs follow the repository's sharing mode, as
+// the .idx git writes does: freshly installed, and when an installed one
+// had another mode.
+func TestIndexPackFollowsSharedMode(t *testing.T) {
+	src, oids := repoWith(t, 1)
+	dir := filepath.Join(t.TempDir(), "s.git")
+	run(t, t.TempDir(), nil, "init", "-q", "--bare", "--shared=0640", dir)
+	g := &Git{Dir: dir, Isolated: true}
+	if err := g.IndexPack(packOf(t, src, oids, nil)); err != nil {
+		t.Fatal(err)
+	}
+	packs, _ := g.Packs()
+	idx := strings.TrimSuffix(packs[0], ".pack") + ".idx"
+	ii, _ := os.Stat(idx)
+	pi, _ := os.Stat(packs[0])
+	if pi.Mode().Perm() != ii.Mode().Perm() || ii.Mode().Perm()&0o004 != 0 {
+		t.Fatalf("pack %v, idx %v", pi.Mode(), ii.Mode())
+	}
+	os.Chmod(packs[0], 0o600)
+	if err := g.IndexPack(packOf(t, src, oids, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if pi, _ := os.Stat(packs[0]); pi.Mode().Perm() != ii.Mode().Perm() {
+		t.Fatalf("an installed pack kept mode %v", pi.Mode())
+	}
+}
+
+// Issue #55, follow-up: marks of complete tips stand for the packs present
+// when they were made. A pack gone since (a cache cleaned by hand) clears
+// them, and the check sees the history missing again.
+func TestMarksDroppedWhenAPackGoes(t *testing.T) {
+	src, oids := repoWith(t, 2)
+	bare, err := InitBare(filepath.Join(t.TempDir(), "m.git"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bare.IndexPack(packOf(t, src, oids[:1], nil)); err != nil {
+		t.Fatal(err)
+	}
+	first, _ := bare.Packs()
+	if err := bare.IndexPack(packOf(t, src, oids[1:], oids[:1])); err != nil {
+		t.Fatal(err)
+	}
+	if err := bare.ConnectedTo(oids[1:]); err != nil {
+		t.Fatal(err)
+	}
+	bare.MarkConnected(oids[1:])
+	// The parent's pack goes.
+	base := strings.TrimSuffix(first[0], ".pack")
+	for _, ext := range []string{".pack", ".idx", ".rev"} {
+		os.Remove(base + ext)
+	}
+	if err := bare.ConnectedTo(oids[1:]); err == nil {
+		t.Fatal("a mark hid the missing parent")
+	}
+}

@@ -185,8 +185,11 @@ type failGrantOnce struct {
 }
 
 func (a failGrantOnce) CreateStream(ctx context.Context, name string) (store.StreamID, error) {
-	a.made.Add(1)
-	return a.Agent.CreateStream(ctx, name)
+	id, err := a.Agent.CreateStream(ctx, name)
+	if err == nil {
+		a.made.Add(1)
+	}
+	return id, err
 }
 
 func (a failGrantOnce) GrantWriter(ctx context.Context, s store.StreamID, p string) error {

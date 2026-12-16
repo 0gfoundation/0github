@@ -187,7 +187,13 @@ chmod 755 `+sys+`; "$@"; s=$?; chmod 555 `+sys+`; exit $s`)
 		// into place.
 		b, _ := os.ReadFile(log)
 		for _, p := range []string{"0git", "git-remote-0g"} {
-			if !strings.Contains(string(b), "mv -f "+filepath.Join(sys, "."+p+".new")+" "+filepath.Join(sys, p)) {
+			moved := false
+			for _, l := range strings.Split(string(b), "\n") {
+				if strings.HasPrefix(l, "mv -f "+filepath.Join(sys, "."+p+".new.")) && strings.HasSuffix(l, " "+filepath.Join(sys, p)) {
+					moved = true
+				}
+			}
+			if !moved {
 				t.Fatalf("%s not installed with sudo: %q\n%s", p, b, out)
 			}
 		}
@@ -272,7 +278,7 @@ func TestInstallPartialSystemUpgradeKeepsPair(t *testing.T) {
 					t.Fatal(err)
 				}
 				f.script(c, `for a; do last=$a; done
-case "$last" in "`+filepath.Join(sys, "git-remote-0g")+`" | "`+filepath.Join(sys, ".git-remote-0g.new")+`") exit 1 ;; esac
+case "$last" in "`+filepath.Join(sys, "git-remote-0g")+`" | "`+filepath.Join(sys, ".git-remote-0g.new")+`"*) exit 1 ;; esac
 exec `+real+` "$@"`)
 			}
 			out, err := f.run(installSh(t), "ZEROGIT_SYSTEM_DIR="+sys, "PATH="+sys+":"+f.bin+":/usr/bin:/bin")
@@ -292,4 +298,37 @@ exec `+real+` "$@"`)
 			}
 		})
 	}
+}
+
+// Issue #33, follow-up: an install into a folder another installer holds
+// (its lock) waits for it rather than mix their files; one that cannot get
+// the lock leaves the folder's pair alone and goes to ~/.local/bin.
+func TestInstallWaitsForAnotherInstaller(t *testing.T) {
+	f := newFixture(t)
+	sys := filepath.Join(t.TempDir(), "sys")
+	oldPair(t, sys)
+	os.Mkdir(filepath.Join(sys, ".0git-install.lock"), 0o755) // held by another install
+	out, err := f.run(installSh(t), "ZEROGIT_SYSTEM_DIR="+sys, "ZEROGIT_LOCK_WAIT=2")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if !strings.Contains(out, "Another 0git install is running in "+sys) {
+		t.Fatalf("no word of the other install:\n%s", out)
+	}
+	if a, b := pair(t, sys); a != "old 0git" || b != "old git-remote-0g" {
+		t.Fatalf("the held folder was changed: %q %q", a, b)
+	}
+	if a, b := pair(t, filepath.Join(f.home, ".local/bin")); a != "0git" || b != "git-remote-0g" {
+		t.Fatalf("fallback: %q %q", a, b)
+	}
+	// Once the other install is done, an install goes in, and leaves no
+	// lock or staged files.
+	os.Remove(filepath.Join(sys, ".0git-install.lock"))
+	if out, err := f.run(installSh(t), "ZEROGIT_SYSTEM_DIR="+sys); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if a, b := pair(t, sys); a != "0git" || b != "git-remote-0g" {
+		t.Fatalf("after the lock was released: %q %q", a, b)
+	}
+	noScratch(t, sys)
 }

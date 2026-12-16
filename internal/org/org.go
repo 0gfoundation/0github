@@ -103,6 +103,10 @@ type Record struct {
 	// with it rather than make another the account would hold untracked
 	// (#56).
 	Made store.StreamID `json:"made,omitzero"`
+	// MadeAt is when Made was recorded: recorded before the stream is
+	// created, so a set-up that never got to create it is told apart from
+	// one still under way by its age.
+	MadeAt int64 `json:"madeAt,omitempty"`
 }
 
 // Meta is an organization's own description, in its stream.
@@ -379,7 +383,7 @@ func (g Registry) SetUp(ctx context.Context, name string, stream store.StreamID,
 			return fmt.Errorf("%w: %s is set up already", ErrTaken, name)
 		}
 		owner := MemberRec{User: rec.Owner, Role: Owner, Added: now, By: rec.Owner}
-		rec.Stream, rec.Made = stream, store.StreamID{}
+		rec.Stream, rec.Made, rec.MadeAt = stream, store.StreamID{}, 0
 		if err := tx.Put(g.ID, []byte("org/"+name), jsonOf(rec)); err != nil {
 			return err
 		}
@@ -389,10 +393,15 @@ func (g Registry) SetUp(ctx context.Context, name string, stream store.StreamID,
 	return &out, err
 }
 
-// Made records stream as made for the reserved name, before the set-up
-// goes on to grant and record it, so a set-up that fails after making it
-// is finished with it later.
-func (g Registry) Made(ctx context.Context, name string, stream store.StreamID) error {
+// ErrMadeChanged is a Made whose expected earlier value was not the
+// recorded one: another set-up recorded its stream first.
+var ErrMadeChanged = errors.New("another set-up is under way")
+
+// Made records stream as the reserved name's, before the set-up creates it
+// (its id is known from the creating key), if the recorded one is still
+// expect: a set-up cut short anywhere after this is finished with it, and
+// of two set-ups at once only one records its stream (#56).
+func (g Registry) Made(ctx context.Context, name string, stream, expect store.StreamID, now int64) error {
 	return g.Streams.Update(ctx, func(tx store.MultiTx) error {
 		var rec Record
 		if found, err := getJSON(ctx, tx, g.ID, "org/"+name, &rec); err != nil || !found {
@@ -404,7 +413,10 @@ func (g Registry) Made(ctx context.Context, name string, stream store.StreamID) 
 		if !rec.Pending() {
 			return fmt.Errorf("%w: %s is set up already", ErrTaken, name)
 		}
-		rec.Made = stream
+		if rec.Made != expect {
+			return ErrMadeChanged
+		}
+		rec.Made, rec.MadeAt = stream, now
 		return tx.Put(g.ID, []byte("org/"+name), jsonOf(rec))
 	})
 }

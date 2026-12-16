@@ -2,6 +2,7 @@ package local
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"errors"
 	"os"
 	"path/filepath"
@@ -140,3 +141,42 @@ func TestDeleteDuringPut(t *testing.T) {
 		t.Fatalf("recorded uploaders %v, file: %v", up, statErr)
 	}
 }
+
+// Issue #49, follow-up: a delete without a key (the blob outright) takes
+// out its uploaders too, so none comes back with a later upload; a delete
+// whose record cannot be written leaves the file, as the record stands.
+func TestDeleteKeepsFileAndRecordTogether(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, _ := Open(dir)
+	keyless, _ := Open(dir)
+	ka, _ := crypto.GenerateKey()
+	kb, _ := crypto.GenerateKey()
+	path := filepath.Join(t.TempDir(), "blob")
+	os.WriteFile(path, []byte("content"), 0o644)
+	id, _ := s.As(ka).Put(ctx, path)
+	if err := keyless.Delete(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	s.As(kb).Put(ctx, path)
+	if up, _ := s.Uploaders(ctx, id); len(up) != 1 || up[0] != addrOf(kb) {
+		t.Fatalf("uploaders after a keyless delete and a new upload: %v", up)
+	}
+
+	// The record cannot be written (its temporary file is a directory).
+	os.Mkdir(filepath.Join(dir, "layout.json.tmp"), 0o755)
+	if err := s.As(kb).Delete(ctx, id); err == nil {
+		t.Fatal("a delete whose record failed succeeded")
+	}
+	os.Remove(filepath.Join(dir, "layout.json.tmp"))
+	var up []string
+	s.layout(func(d *layoutData) (bool, error) { up = d.Uploads[id]; return false, nil })
+	if _, err := os.Stat(s.blobPath(id)); err != nil || len(up) != 1 {
+		t.Fatalf("after a failed delete: file %v, record %v", err, up)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "blobs", ".del-*")); len(left) != 0 {
+		t.Fatalf("left %v", left)
+	}
+}
+
+func addrOf(k *ecdsa.PrivateKey) string { return crypto.PubkeyToAddress(k.PublicKey).Hex() }

@@ -747,6 +747,21 @@ func (s *Server) deleting(ctx context.Context, tx store.Tx, id string) (bool, er
 	return s.claimHeld(v), nil
 }
 
+// claimFresh reports whether this pass's claim of id is young enough to
+// delete on: under half the grace period old. With no grace period there
+// is nothing to measure against.
+func (s *Server) claimFresh(ctx context.Context, t *target, id string) bool {
+	if s.grace() <= 0 {
+		return true
+	}
+	v, found, err := s.Streams.Read(ctx, t.org.Stream, []byte(deletingPrefix+id))
+	if err != nil || !found {
+		return false
+	}
+	at, _ := strconv.ParseInt(string(v), 10, 64)
+	return s.now().Sub(time.Unix(at, 0)) < s.grace()/2
+}
+
 // claimHeld reports whether a deletion mark (its unix time) still holds:
 // one older than the grace period is a deleter's that went away.
 func (s *Server) claimHeld(v []byte) bool {
@@ -843,6 +858,16 @@ func (s *Server) sweep(ctx context.Context, t *target, agent Agent) (repack.Swee
 	}
 	var done, failed []string
 	for _, id := range due {
+		// A claim lapses after the grace period, and then a push may
+		// publish the same content again: a pass slowed past that point
+		// (a stall, a long queue) must not delete it. Deleting by content
+		// id cannot be made conditional, so the claim must still be well
+		// within its time, or the pack is left for a later pass (#15).
+		if !s.claimFresh(ctx, t, id) {
+			s.logf("sweep %s: claim of %.12s too old to act on: left for a later pass", t.name, id)
+			failed = append(failed, id)
+			continue
+		}
 		err := agent.Delete(ctx, id)
 		switch {
 		case errors.Is(err, store.ErrNotFound):

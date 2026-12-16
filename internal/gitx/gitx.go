@@ -441,7 +441,7 @@ func copyInto(from string, out *os.File) error {
 // runs in it.
 // It is Isolated: its objects are its own.
 func InitBare(dir string, stderr io.Writer) (*Git, error) {
-	c := exec.Command("git", "init", "-q", "--bare", dir)
+	c := exec.Command("git", "init", "-q", "--bare", "--template=", dir)
 	c.Stderr, c.Env = stderr, isolatedEnv()
 	if err := c.Run(); err != nil {
 		return nil, fmt.Errorf("git init --bare %s: %w", dir, err)

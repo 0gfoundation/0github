@@ -212,6 +212,15 @@ type RepackResponse struct {
 	Skipped  string          `json:"skipped,omitempty"`
 	Prepared *Prepared       `json:"prepared,omitempty"`
 	Due      []string        `json:"due,omitempty"`
+	// Claim names the cleanup Due was claimed for, to give back with
+	// ForgetRequest; DeleteWithin is how long (seconds) the caller may
+	// start deleting them, after which it leaves the rest (0: no limit).
+	Claim        string `json:"claim,omitempty"`
+	DeleteWithin int64  `json:"delete_within,omitempty"`
+	// Pending are packs due that another cleanup claimed and has not
+	// finished (its delete running, failed, or abandoned): a later one
+	// takes them over after the grace period.
+	Pending []string `json:"pending,omitempty"`
 	// CleanupError says the repack is committed, but finding or claiming
 	// what is due for deletion failed (#51): nothing is lost, the next
 	// maintenance or repack retries.
@@ -229,7 +238,8 @@ type Prepared struct {
 
 // ForgetRequest names packs the caller deleted.
 type ForgetRequest struct {
-	IDs []string `json:"ids"`
+	IDs   []string `json:"ids"`
+	Claim string   `json:"claim,omitempty"` // RepackResponse.Claim
 }
 
 // ErrorResponse is every error's body.

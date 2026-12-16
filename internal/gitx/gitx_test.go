@@ -466,3 +466,28 @@ func TestMarksDroppedWhenAPackGoes(t *testing.T) {
 		t.Fatal("a mark hid the missing parent")
 	}
 }
+
+// Review of #45: a git template (GIT_TEMPLATE_DIR, or init.templateDir)
+// holding objects does not put them in an isolated repository.
+func TestInitBareIgnoresTemplate(t *testing.T) {
+	src, oids := repoWith(t, 1)
+	tmpl := t.TempDir()
+	os.MkdirAll(filepath.Join(tmpl, "objects", "pack"), 0o755)
+	run(t, src, nil, "repack", "-adq")
+	packs, _ := filepath.Glob(filepath.Join(src, ".git", "objects", "pack", "*"))
+	for _, p := range packs {
+		b, _ := os.ReadFile(p)
+		os.WriteFile(filepath.Join(tmpl, "objects", "pack", filepath.Base(p)), b, 0o644)
+	}
+	t.Setenv("GIT_TEMPLATE_DIR", tmpl)
+	bare, err := InitBare(filepath.Join(t.TempDir(), "m.git"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := filepath.Glob(filepath.Join(bare.Dir, "objects", "pack", "*")); len(got) != 0 {
+		t.Fatalf("objects from the template: %v", got)
+	}
+	if bare.Has(oids[0]) {
+		t.Fatal("the template's commit is readable in the isolated repository")
+	}
+}

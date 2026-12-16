@@ -289,7 +289,7 @@ func (c *Client) AdminRepack(ctx context.Context, prune, sweep bool, log io.Writ
 	if err != nil {
 		return nil, err
 	}
-	due := r.Due
+	claims := *r // what is due, as claimed for this cleanup
 	// From here the repack is committed (or was not needed): what fails is
 	// the cleanup, reported with the result, not instead of it (#51).
 	var problems []string
@@ -297,34 +297,52 @@ func (c *Client) AdminRepack(ctx context.Context, prune, sweep bool, log io.Writ
 		if r, err = c.storePrepared(ctx, r.Prepared, sweep, log); err != nil {
 			return nil, err
 		}
-		due = r.Due
+		claims = *r
 	} else if sweep {
 		// The gateway stored and committed the merged pack itself (its
 		// maintenance key): listing what is due is cleanup already.
-		if due, err = c.Due(ctx); err != nil {
+		if d, err := c.Due(ctx); err != nil {
 			problems = append(problems, fmt.Sprintf("list what is due: %v", err))
+		} else {
+			claims = *d
 		}
 	}
-	r.Due = nil
+	r.Due, r.Claim, r.DeleteWithin, r.Pending = nil, "", 0, nil
 	if r.CleanupError != "" {
 		problems = append(problems, r.CleanupError)
 	}
-	if sweep && c.Uploads != nil && len(due) > 0 {
+	if sweep && c.Uploads != nil && len(claims.Due) > 0 {
+		// Each delete starts while the claim is young: one started
+		// later could land after another cleanup took the claim over
+		// and the same content was pushed again (#15).
+		var deadline time.Time
+		if claims.DeleteWithin > 0 {
+			deadline = time.Now().Add(time.Duration(claims.DeleteWithin) * time.Second)
+		}
 		var deleted []string
-		for _, d := range due {
+		for i, d := range claims.Due {
+			if !deadline.IsZero() && time.Now().After(deadline) {
+				problems = append(problems, fmt.Sprintf("%d pack(s) left for a later cleanup: their claim is too old to delete on", len(claims.Due)-i))
+				break
+			}
 			if err := c.Uploads.Delete(ctx, d); err != nil && !errors.Is(err, store.ErrNotFound) {
-				problems = append(problems, fmt.Sprintf("delete %.12s: %v", d, err))
+				problems = append(problems, fmt.Sprintf("delete %.12s: %v (it stays claimed: a cleanup after the grace period retries it)", d, err))
 				continue
 			}
 			deleted = append(deleted, d)
 		}
 		if len(deleted) > 0 {
-			if err := c.postJSON(ctx, c.repoPath("/forget"), ForgetRequest{IDs: deleted}); err != nil {
+			if err := c.postJSON(ctx, c.repoPath("/forget"), ForgetRequest{IDs: deleted, Claim: claims.Claim}); err != nil {
 				problems = append(problems, fmt.Sprintf("forget the %d deleted pack(s): %v", len(deleted), err))
 			} else {
 				fmt.Fprintf(log, "repack %s: deleted %d replaced or orphaned pack(s)\n", c.name, len(deleted))
 			}
 		}
+	}
+	if sweep && len(claims.Pending) > 0 {
+		// Not done, and not this cleanup's to do yet: say so, rather
+		// than answer a cleanup that left them as complete (#51).
+		problems = append(problems, fmt.Sprintf("%d pack(s) due are claimed by an earlier cleanup that has not finished: a cleanup after the grace period takes them over", len(claims.Pending)))
 	}
 	if len(problems) > 0 {
 		return r, &CleanupError{Problems: problems}
@@ -372,10 +390,11 @@ func (c *Client) storePrepared(ctx context.Context, p *Prepared, sweep bool, log
 	return &done, c.post(ctx, c.repoPath("/repack/"+id), CommitRequest{NoSweep: !sweep}, &done)
 }
 
-// Due lists the repository's packs due for deletion.
-func (c *Client) Due(ctx context.Context) ([]string, error) {
+// Due lists the repository's packs due for deletion, claimed for the
+// caller to delete (RepackResponse.Claim).
+func (c *Client) Due(ctx context.Context) (*RepackResponse, error) {
 	var r RepackResponse
-	return r.Due, c.get(ctx, c.repoPath("/due"), &r)
+	return &r, c.get(ctx, c.repoPath("/due"), &r)
 }
 
 // seal seals a pack for a private repository under the current content

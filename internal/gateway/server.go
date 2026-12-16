@@ -80,7 +80,14 @@ type Server struct {
 
 	locks     sync.Map // repository → *sync.Mutex
 	drafts    sync.Map // user|repo|n → issueDraft: edits refused for a conflict
-	rewriting sync.Map // org/id → true: a background re-seal running here
+	// bgMu guards rewrites, stopping and bgCtx: the background re-seals
+	// running here (org/id → asked again while running), whether
+	// StopBackground has been called, and their context (which it ends).
+	bgMu     sync.Mutex
+	rewrites map[string]bool
+	stopping bool
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
 	// background counts the background re-seals running (WaitBackground).
 	background sync.WaitGroup
 	// rewriteKeys and rewriteBytes bound each re-seal transaction (0: the

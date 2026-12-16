@@ -160,8 +160,15 @@ func TestSweepSkipsAgedClaim(t *testing.T) {
 		t.Fatal("deleted on an aged claim")
 	}
 	r.gw.Streams = r.s
+	// The aged claim holds until a pass takes it over, after the grace
+	// period; that pass deletes on its own, fresh claim.
+	if res, err := r.gw.sweep(ctx, tg, agent); err != nil || res.Deleted != 0 || res.Waiting != 1 {
+		t.Fatalf("sweep while the claim holds: %+v %v", res, err)
+	}
+	later := time.Now().Add(r.gw.Grace + time.Minute)
+	r.gw.Now = func() time.Time { return later }
 	if res, err := r.gw.sweep(ctx, tg, agent); err != nil || res.Deleted != 1 {
-		t.Fatalf("sweep on a fresh claim: %+v %v", res, err)
+		t.Fatalf("sweep taking the claim over: %+v %v", res, err)
 	}
 }
 

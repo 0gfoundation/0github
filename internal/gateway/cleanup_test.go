@@ -42,7 +42,7 @@ func TestDeletionClaimIsExclusive(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ids, err := r.gw.claim(ctx, tg, []string{id})
+			ids, err := r.gw.claimIDs(ctx, tg, []string{id})
 			if err != nil {
 				t.Error(err)
 			}
@@ -65,7 +65,7 @@ func TestDeletionClaimIsExclusive(t *testing.T) {
 	if err := r.s.As(r.aliceS).Delete(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.gw.forget(ctx, tg, []string{id}); err != nil {
+	if err := r.gw.forget(ctx, tg, []string{id}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := r.push(r.alice, p, repo.RefUpdate{Name: "refs/heads/main", New: c1}); got != "" {
@@ -80,14 +80,14 @@ func TestDeletionClaimIsExclusive(t *testing.T) {
 	// away: another cleanup may take it over.
 	other := r.pack([]string{r.commit("g", "2\n")}, []string{c1})
 	oid, _ := r.s.As(r.aliceS).Put(ctx, other.Path)
-	if ids, _ := r.gw.claim(ctx, tg, []string{oid}); len(ids) != 1 {
+	if ids, _ := r.gw.claimIDs(ctx, tg, []string{oid}); len(ids) != 1 {
 		t.Fatal("first claim")
 	}
-	if ids, _ := r.gw.claim(ctx, tg, []string{oid}); len(ids) != 0 {
+	if ids, _ := r.gw.claimIDs(ctx, tg, []string{oid}); len(ids) != 0 {
 		t.Fatal("a held claim was taken")
 	}
 	r.gw.Now = func() time.Time { return time.Now().Add(2 * r.gw.grace()) }
-	if ids, _ := r.gw.claim(ctx, tg, []string{oid}); len(ids) != 1 {
+	if ids, _ := r.gw.claimIDs(ctx, tg, []string{oid}); len(ids) != 1 {
 		t.Fatal("an abandoned claim was not taken over")
 	}
 }
@@ -154,14 +154,14 @@ func TestPreparedRepackRefusesClaimedPack(t *testing.T) {
 	ctx := context.Background()
 	id, before := stagePrepared(t, r)
 	tg, _ := r.gw.resolve(ctx, "alice", "app")
-	if got, err := r.gw.claim(ctx, tg, []string{id}); err != nil || len(got) != 1 {
+	if got, err := r.gw.claimIDs(ctx, tg, []string{id}); err != nil || len(got) != 1 {
 		t.Fatalf("claim: %v %v", got, err)
 	}
 	if _, err := commitPrepared(r, id, true); err == nil || !strings.Contains(err.Error(), "being cleaned up") {
 		t.Fatalf("committed a pack being deleted: %v", err)
 	}
 	wantPacks(t, r, ids(before)...)
-	if err := r.gw.release(ctx, tg, []string{id}); err != nil {
+	if err := r.gw.unclaim(ctx, tg, []string{id}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := commitPrepared(r, id, true); err != nil {
@@ -182,13 +182,13 @@ func TestPreparedRepackFencedByDeletion(t *testing.T) {
 		if got != id {
 			t.Errorf("hooked %s", got)
 		}
-		if c, err := r.gw.claim(ctx, tg, []string{id}); err != nil || len(c) != 1 {
+		if c, err := r.gw.claimIDs(ctx, tg, []string{id}); err != nil || len(c) != 1 {
 			t.Errorf("claim: %v %v", c, err)
 		}
 		if err := r.s.As(r.aliceS).Delete(ctx, id); err != nil {
 			t.Errorf("delete: %v", err)
 		}
-		if err := r.gw.forget(ctx, tg, []string{id}); err != nil {
+		if err := r.gw.forget(ctx, tg, []string{id}, ""); err != nil {
 			t.Errorf("forget: %v", err)
 		}
 	}}
@@ -236,7 +236,7 @@ func TestMaintenanceRepackRefusesClaimedPack(t *testing.T) {
 	var merged string
 	r.gw.Blobs = &hookBlobs{Blobs: r.s, fn: func(id string) {
 		merged = id
-		if c, err := r.gw.claim(ctx, tg, []string{id}); err != nil || len(c) != 1 {
+		if c, err := r.gw.claimIDs(ctx, tg, []string{id}); err != nil || len(c) != 1 {
 			t.Errorf("claim: %v %v", c, err)
 		}
 	}}
@@ -248,7 +248,7 @@ func TestMaintenanceRepackRefusesClaimedPack(t *testing.T) {
 	}
 	wantPacks(t, r, ids(before.Packs)...)
 	r.gw.Blobs = r.s
-	if err := r.gw.release(ctx, tg, []string{merged}); err != nil {
+	if err := r.gw.unclaim(ctx, tg, []string{merged}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.gw.repackRepo(ctx, tg, false, 2); err != nil {
@@ -350,4 +350,23 @@ func TestMirrorRecordsCompleteTips(t *testing.T) {
 	if got := marked(); got != more[0] {
 		t.Fatalf("after a push, marked %q, want %s", got, more[0])
 	}
+}
+
+// claimIDs claims ids for a test's cleanup, answering those it claimed.
+func (s *Server) claimIDs(ctx context.Context, t *target, ids []string) ([]string, error) {
+	got, _, err := s.claim(ctx, t, ids, "test")
+	return got, err
+}
+
+// unclaim drops the claims of ids, as a cleanup that knows its delete did
+// not happen would.
+func (s *Server) unclaim(ctx context.Context, t *target, ids []string) error {
+	return s.Streams.Update(ctx, func(tx store.MultiTx) error {
+		for _, id := range ids {
+			if err := tx.Delete(t.org.Stream, []byte(deletingPrefix+id)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

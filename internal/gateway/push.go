@@ -213,7 +213,7 @@ func (s *Server) doPush(r *http.Request) (result *PushResponse, _ error) {
 			if d, err := s.deleting(ctx, tx, pack.ID); err != nil {
 				return "cannot check the pack"
 			} else if d {
-				return "its pack is being cleaned up: push again in a minute"
+				return "its pack is being cleaned up: push again later (an admin's 0git repack finishes the cleanup)"
 			}
 			if now, _, err := tx.Get(ctx, []byte(deletedPrefix+pack.ID)); err != nil {
 				return "cannot check the pack"

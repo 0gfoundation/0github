@@ -146,6 +146,23 @@ type Repo struct {
 	Guard func(ctx context.Context, tx store.Tx) error
 }
 
+// Also is r with check run in its write transactions too, after Guard: a
+// precondition one write needs, such as the gateway's that a repack's pack
+// is not being deleted.
+func (r *Repo) Also(check func(ctx context.Context, tx store.Tx) error) *Repo {
+	c := *r
+	guard := r.Guard
+	c.Guard = func(ctx context.Context, tx store.Tx) error {
+		if guard != nil {
+			if err := guard(ctx, tx); err != nil {
+				return err
+			}
+		}
+		return check(ctx, tx)
+	}
+	return &c
+}
+
 // Update runs fn in a transaction on the repository's stream, after Guard.
 func (r *Repo) Update(ctx context.Context, fn func(tx store.Tx) error) error {
 	return r.KV.Update(ctx, func(tx store.Tx) error {

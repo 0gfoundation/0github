@@ -5,8 +5,10 @@ package gitx
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -326,13 +328,28 @@ func (g *Git) Repack(keepUnreachable bool) error {
 	return nil
 }
 
-// Packs lists the pack files in the object store.
+// Packs lists the pack files in the object store. The directory is read,
+// not globbed: its path is taken literally, whatever it contains (a
+// TMPDIR named temp[build] matched nothing as a pattern, #40).
 func (g *Git) Packs() ([]string, error) {
 	dir, err := g.PackDir()
 	if err != nil {
 		return nil, err
 	}
-	return filepath.Glob(filepath.Join(dir, "*.pack"))
+	ents, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range ents {
+		if e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".pack") {
+			out = append(out, filepath.Join(dir, e.Name()))
+		}
+	}
+	return out, nil
 }
 
 // Connected fails unless every object tip reaches, short of what the bases

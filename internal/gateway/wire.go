@@ -184,6 +184,14 @@ type RepackRequest struct {
 	Prune bool `json:"prune,omitempty"`
 }
 
+// CommitRequest commits a prepared pack the caller stored.
+type CommitRequest struct {
+	// NoSweep says the caller deletes nothing afterwards: the packs due
+	// are not claimed for deletion (a claim would only hold off pushes of
+	// the same content, #18).
+	NoSweep bool `json:"no_sweep,omitempty"`
+}
+
 // RepackResponse is a repack's outcome: done with the maintenance key
 // (Merged, Pack), prepared for the caller to store (Prepared), or skipped.
 // Due lists packs past the grace period that may be deleted: the

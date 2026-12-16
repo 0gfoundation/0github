@@ -311,7 +311,8 @@ the result, and swaps it in with one KV transaction:
 
 Through a gateway, the gateway decides when a repack is worth it and how
 long replaced packs are kept, so `-grace` and `-min-packs` are refused
-there; `-no-sweep` repacks without deleting anything. In direct mode, the
+there; `-no-sweep` repacks without deleting anything, and without marking
+anything for deletion. In direct mode, the
 repacker's key pays for the repacked pack and can delete only packs it
 uploaded itself.
 
@@ -411,11 +412,15 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
 - **Deleting packs is fenced against pushes, per site.** Before deleting,
   maintenance (or an admin's repack) marks each pack in the transaction
   that checks it is live nowhere, and a push that would record a marked
-  pack is refused with "push again". Forgetting a deleted pack leaves a
-  fence (`deleted/<id>`) that a push reads before it checks its upload and
-  again when it commits: a deletion that completed in between is caught
-  too. A mark older than the grace period is ignored, in case its deleter
-  went away; in direct mode there is no fence.
+  pack is refused with "push again". A mark is exclusive: a pack another
+  cleanup marked is left to it, so two cleanups never both delete it.
+  Forgetting a deleted pack leaves a fence (`deleted/<id>`) that a push
+  reads before it checks its upload and again when it commits: a deletion
+  that completed in between is caught too. A repack makes the same checks
+  in the transaction that swaps its merged pack in, so it never records a
+  pack being deleted. A mark older than the grace period is ignored (and
+  may be taken over), in case its deleter went away; in direct mode there
+  is no fence.
 - **Orphaned packs.** A push uploads its pack before the refs are decided.
   When nothing is recorded, the gateway records the pack as an orphan, and
   maintenance deletes it once it is past the grace period and live in no

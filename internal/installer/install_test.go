@@ -202,3 +202,89 @@ func TestInstallRefusesBadChecksum(t *testing.T) {
 		t.Fatal("installed despite a bad checksum")
 	}
 }
+
+// oldPair puts an older release of both programs in dir.
+func oldPair(t *testing.T, dir string) {
+	t.Helper()
+	os.MkdirAll(dir, 0o755)
+	for _, p := range []string{"0git", "git-remote-0g"} {
+		os.WriteFile(filepath.Join(dir, p), []byte("#!/bin/sh\necho old "+p+"\n"), 0o755)
+	}
+}
+
+// pair reports what each program in dir prints: its release.
+func pair(t *testing.T, dir string) (string, string) {
+	t.Helper()
+	var got [2]string
+	for i, p := range []string{"0git", "git-remote-0g"} {
+		out, err := exec.Command(filepath.Join(dir, p)).Output()
+		if err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		got[i] = strings.TrimSpace(string(out))
+	}
+	return got[0], got[1]
+}
+
+func noScratch(t *testing.T, dir string) {
+	t.Helper()
+	if left, _ := filepath.Glob(filepath.Join(dir, ".*")); len(left) != 0 {
+		t.Fatalf("left in %s: %v", dir, left)
+	}
+}
+
+// An upgrade over an older pair replaces both and leaves nothing behind.
+func TestInstallUpgradesPair(t *testing.T) {
+	f := newFixture(t)
+	sys := filepath.Join(t.TempDir(), "sys")
+	oldPair(t, sys)
+	out, err := f.run(installSh(t), "ZEROGIT_SYSTEM_DIR="+sys)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if a, b := pair(t, sys); a != "0git" || b != "git-remote-0g" {
+		t.Fatalf("after the upgrade: %q %q", a, b)
+	}
+	noScratch(t, sys)
+}
+
+// Issue #33, follow-up: replacing the helper in the system folder fails
+// after 0git's copy (or rename) went through. The system folder keeps its
+// previous pair, whole; the new pair goes in ~/.local/bin, and the
+// installer says which copy comes first on PATH.
+func TestInstallPartialSystemUpgradeKeepsPair(t *testing.T) {
+	for _, cmd := range []string{"cp", "mv"} {
+		t.Run(cmd+" fails", func(t *testing.T) {
+			f := newFixture(t)
+			sys := filepath.Join(t.TempDir(), "sys")
+			oldPair(t, sys)
+			// cmd, and install (which an older installer used), fail
+			// when their last argument is the helper's path in the
+			// system folder, or its staged copy.
+			for _, c := range []string{cmd, "install"} {
+				real, err := exec.LookPath(c)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.script(c, `for a; do last=$a; done
+case "$last" in "`+filepath.Join(sys, "git-remote-0g")+`" | "`+filepath.Join(sys, ".git-remote-0g.new")+`") exit 1 ;; esac
+exec `+real+` "$@"`)
+			}
+			out, err := f.run(installSh(t), "ZEROGIT_SYSTEM_DIR="+sys, "PATH="+sys+":"+f.bin+":/usr/bin:/bin")
+			if err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			if a, b := pair(t, sys); a != "old 0git" || b != "old git-remote-0g" {
+				t.Fatalf("system folder after a failed upgrade: %q %q\n%s", a, b, out)
+			}
+			noScratch(t, sys)
+			home := filepath.Join(f.home, ".local/bin")
+			if a, b := pair(t, home); a != "0git" || b != "git-remote-0g" {
+				t.Fatalf("fallback: %q %q", a, b)
+			}
+			if !strings.Contains(out, "Another 0git comes first on your PATH: "+filepath.Join(sys, "0git")) {
+				t.Fatalf("no PATH warning:\n%s", out)
+			}
+		})
+	}
+}

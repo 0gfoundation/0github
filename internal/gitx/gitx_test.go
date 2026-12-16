@@ -201,3 +201,26 @@ func TestObjectDir(t *testing.T) {
 		t.Fatalf("with GIT_OBJECT_DIRECTORY: %q %v", od, err)
 	}
 }
+
+// Issue #40: a repository below a folder whose name has glob
+// metacharacters lists its packs: the path is taken literally.
+func TestPacksLiteralPath(t *testing.T) {
+	src, oids := repoWith(t, 1)
+	for _, name := range []string{"plain", "temp[build]", "a*b?c", `back\slash`} {
+		bare, err := InitBare(filepath.Join(t.TempDir(), name, "m.git"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if packs, err := bare.Packs(); err != nil || len(packs) != 0 {
+			t.Fatalf("%s: empty: %v %v", name, packs, err)
+		}
+		if err := bare.IndexPack(packOf(t, src, oids, nil)); err != nil {
+			t.Fatal(err)
+		}
+		os.Mkdir(filepath.Join(bare.Dir, "objects", "pack", "dir.pack"), 0o755) // not a pack file
+		packs, err := bare.Packs()
+		if err != nil || len(packs) != 1 || !strings.HasPrefix(packs[0], filepath.Join(bare.Dir, "objects", "pack")+string(filepath.Separator)) {
+			t.Fatalf("%s: %v %v", name, packs, err)
+		}
+	}
+}

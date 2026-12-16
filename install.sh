@@ -62,14 +62,38 @@ fi
 
 tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
 
-# put installs both programs in $1, with $2 (sudo or nothing) in front.
+# put installs both programs in $1, with $2 (sudo or nothing) in front. Both
+# are copied next to their targets first, then renamed into place, and the
+# previous 0git is kept until the helper is in too: a failure leaves the
+# folder's previous pair as it was, never a new 0git with an old helper.
 put() {
 	$2 mkdir -p "$1" 2>/dev/null || return 1
 	for p in 0git git-remote-0g; do
-		$2 install -m 755 "$tmp/$name/$p" "$1/$p" 2>/dev/null || {
-			$2 cp "$tmp/$name/$p" "$1/$p" && $2 chmod 755 "$1/$p"
-		} 2>/dev/null || return 1
+		if ! { $2 cp "$tmp/$name/$p" "$1/.$p.new" && $2 chmod 755 "$1/.$p.new"; } 2>/dev/null; then
+			$2 rm -f "$1/.0git.new" "$1/.git-remote-0g.new" 2>/dev/null
+			return 1
+		fi
 	done
+	had=""
+	if [ -e "$1/0git" ]; then
+		if ! $2 mv -f "$1/0git" "$1/.0git.old" 2>/dev/null; then
+			$2 rm -f "$1/.0git.new" "$1/.git-remote-0g.new" 2>/dev/null
+			return 1
+		fi
+		had=1
+	fi
+	if $2 mv -f "$1/.0git.new" "$1/0git" 2>/dev/null &&
+		$2 mv -f "$1/.git-remote-0g.new" "$1/git-remote-0g" 2>/dev/null; then
+		$2 rm -f "$1/.0git.old" 2>/dev/null
+		return 0
+	fi
+	if [ -n "$had" ]; then
+		$2 mv -f "$1/.0git.old" "$1/0git" 2>/dev/null
+	else
+		$2 rm -f "$1/0git" 2>/dev/null
+	fi
+	$2 rm -f "$1/.0git.new" "$1/.git-remote-0g.new" 2>/dev/null
+	return 1
 }
 
 dir="${INSTALL_DIR:-}"
@@ -109,6 +133,14 @@ case ":$PATH:" in
 *":$dir:"*) ;;
 *) say "" && say "$dir is not on your PATH: add it, e.g. echo 'export PATH=\"$dir:\$PATH\"' >> ~/.profile" ;;
 esac
+# Another copy earlier on PATH (an older pair in /usr/local/bin, say,
+# when this one went in ~/.local/bin) is the one git runs.
+for p in 0git git-remote-0g; do
+	found=$(command -v "$p" 2>/dev/null || true)
+	if [ -n "$found" ] && [ "$found" != "$dir/$p" ]; then
+		say "" && say "Another $p comes first on your PATH: $found. Remove it, or put $dir before it."
+	fi
+done
 if ! command -v git >/dev/null 2>&1; then
 	say ""
 	say "0git runs git: install git too."

@@ -190,6 +190,12 @@ func Build(ctx context.Context, name string, st *repo.State, get func(context.Co
 	}
 	switch len(packs) {
 	case 0:
+		// Nothing reachable is left only when no ref names anything:
+		// with refs, no pack means the pack was not found, and swapping
+		// in nothing would retire every live pack (#40).
+		if len(refs) > 0 {
+			return fail(fmt.Errorf("repack %s: git left no pack, but %d refs name objects: refusing to repack", name, len(refs)))
+		}
 		return b, nil
 	case 1:
 	default:

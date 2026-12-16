@@ -78,8 +78,7 @@ type Server struct {
 	// and seeing and funding its balance (zg.go); nil turns that off.
 	Accounts *account.Client
 
-	locks  sync.Map // repository → *sync.Mutex
-	drafts sync.Map // user|repo|n → issueDraft: edits refused for a conflict
+	locks sync.Map // repository → *sync.Mutex
 	// bgMu guards rewrites, stopping and bgCtx: the background re-seals
 	// running here (org/id → asked again while running), whether
 	// StopBackground has been called, and their context (which it ends).
@@ -95,6 +94,9 @@ type Server struct {
 	rewriteKeys, rewriteBytes int
 	// noBackground, for tests, starts no background re-seal.
 	noBackground bool
+	// preparedExpiring, for tests, runs when a sweep has found a
+	// preparation expired, before it acts on that.
+	preparedExpiring func(id string)
 	// olderGateway, for tests, answers as a gateway before leases did.
 	olderGateway bool
 	sess         sessions

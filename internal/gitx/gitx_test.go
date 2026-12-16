@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -464,6 +465,110 @@ func TestMarksDroppedWhenAPackGoes(t *testing.T) {
 	}
 	if err := bare.ConnectedTo(oids[1:]); err == nil {
 		t.Fatal("a mark hid the missing parent")
+	}
+}
+
+// Review of #47: an index damaged in place, its length kept (zeroed), is
+// not taken for the pack's: a valid download replaces it.
+func TestIndexPackRepairsZeroedIdx(t *testing.T) {
+	src, oids := repoWith(t, 1)
+	bare, err := InitBare(filepath.Join(t.TempDir(), "m.git"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bare.IndexPack(packOf(t, src, oids, nil)); err != nil {
+		t.Fatal(err)
+	}
+	packs, _ := bare.Packs()
+	idx := strings.TrimSuffix(packs[0], ".pack") + ".idx"
+	fi, _ := os.Stat(idx)
+	os.Chmod(idx, 0o644)
+	os.WriteFile(idx, make([]byte, fi.Size()), 0o644)
+	if bare.Has(oids[0]) {
+		t.Fatal("setup: the object reads through a zeroed index")
+	}
+	if err := bare.IndexPack(packOf(t, src, oids, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if !bare.Has(oids[0]) {
+		t.Fatal("the zeroed index was kept")
+	}
+}
+
+// Review of #48: under a restrictive umask, packs get the modes native git
+// gives them, for symbolic sharing modes as for octal ones.
+func TestIndexPackModesMatchGit(t *testing.T) {
+	src, oids := repoWith(t, 1)
+	pack := packOf(t, src, oids, nil)
+	old := syscall.Umask(0o077)
+	defer syscall.Umask(old)
+	for _, shared := range []string{"group", "umask", "0640", "all"} {
+		native := filepath.Join(t.TempDir(), "n.git")
+		ours := filepath.Join(t.TempDir(), "o.git")
+		run(t, t.TempDir(), nil, "init", "-q", "--bare", "--shared="+shared, native)
+		run(t, t.TempDir(), nil, "init", "-q", "--bare", "--shared="+shared, ours)
+		c := exec.Command("git", "index-pack", "--stdin")
+		c.Dir = native
+		f, _ := os.Open(pack)
+		c.Stdin = f
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("native: %v %s", err, out)
+		}
+		f.Close()
+		g := &Git{Dir: ours, Isolated: true}
+		if err := g.IndexPack(pack); err != nil {
+			t.Fatal(err)
+		}
+		for _, ext := range []string{".pack", ".idx"} {
+			n, _ := filepath.Glob(filepath.Join(native, "objects", "pack", "*"+ext))
+			o, _ := filepath.Glob(filepath.Join(ours, "objects", "pack", "*"+ext))
+			if len(n) != 1 || len(o) != 1 {
+				t.Fatalf("%s: %v %v", shared, n, o)
+			}
+			ni, _ := os.Stat(n[0])
+			oi, _ := os.Stat(o[0])
+			if ni.Mode().Perm() != oi.Mode().Perm() {
+				t.Errorf("--shared=%s %s: git %v, ours %v", shared, ext, ni.Mode().Perm(), oi.Mode().Perm())
+			}
+		}
+	}
+}
+
+// Review of #55: marks are dropped when a pack's index goes (or is
+// damaged) though the pack stays, and when their list of packs goes: the
+// check then sees the parent unreadable.
+func TestMarksDroppedWhenAnIndexGoes(t *testing.T) {
+	for _, damage := range []string{"idx removed", "idx zeroed", "list removed"} {
+		t.Run(damage, func(t *testing.T) {
+			src, oids := repoWith(t, 2)
+			bare, err := InitBare(filepath.Join(t.TempDir(), "m.git"), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bare.IndexPack(packOf(t, src, oids[:1], nil))
+			first, _ := bare.Packs()
+			bare.IndexPack(packOf(t, src, oids[1:], oids[:1]))
+			if err := bare.ConnectedTo(oids[1:]); err != nil {
+				t.Fatal(err)
+			}
+			bare.MarkConnected(oids[1:])
+			idx := strings.TrimSuffix(first[0], ".pack") + ".idx"
+			switch damage {
+			case "idx removed":
+				os.Remove(idx)
+			case "idx zeroed":
+				fi, _ := os.Stat(idx)
+				os.Chmod(idx, 0o644)
+				os.WriteFile(idx, make([]byte, fi.Size()), 0o644)
+				// The list stays; the parent is unreadable all the same.
+			case "list removed":
+				os.Remove(filepath.Join(bare.Dir, connectedPacks))
+				os.Remove(idx)
+			}
+			if err := bare.ConnectedTo(oids[1:]); err == nil {
+				t.Fatal("a mark hid the unreadable parent")
+			}
+		})
 	}
 }
 

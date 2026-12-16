@@ -3,9 +3,12 @@ package gateway
 import (
 	"context"
 	"crypto/ecdsa"
+	"errors"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"github.com/0gfoundation/0github/internal/org"
+	"github.com/0gfoundation/0github/internal/repo"
 	"github.com/0gfoundation/0github/internal/store"
 )
 
@@ -87,33 +91,54 @@ func TestQuotedTypeChange(t *testing.T) {
 	}
 }
 
-// #60: an edit refused for a conflict keeps its text: the editor opens
-// again with it, beside the current version, and saving it applies it.
+// #60: an edit refused for a conflict keeps its text: the answer is the
+// editor, with it beside the current version, and saving it applies it.
+// A field the person did not change shows as it is now, and saving does
+// not revert it (review of #60); nothing is kept on the gateway.
 func TestConflictingEditKeepsDraft(t *testing.T) {
 	w := newWebRig(t)
 	w.alice.Create(context.Background(), "public")
 	alice := newBrowser(t, w.srv.URL)
 	alice.signIn(w.aliceK)
-	post(t, alice, "/alice/app/-/issues", url.Values{"title": {"T"}, "body": {"B"}})
-	shown := url.Values{"was_title": {"T"}, "was_body": {textHash("B")}}
-	first := url.Values{"title": {"T"}, "body": {"first edit"}}
+	post(t, alice, "/alice/app/-/issues", url.Values{"title": {"Original"}, "body": {"Start"}})
+	shown := url.Values{"was_title": {"Original"}, "was_body": {textHash("Start")}}
+	first := url.Values{"title": {"Updated"}, "body": {"First edit"}}
 	for k, v := range shown {
 		first[k] = v
 	}
 	post(t, alice, "/alice/app/-/issues/1/edit", first)
-	second := url.Values{"title": {"T"}, "body": {"my long second draft"}}
+	second := url.Values{"title": {"Original"}, "body": {"Second draft"}, "csrf": {alice.csrf("/")}}
 	for k, v := range shown {
 		second[k] = v
 	}
-	if loc := post(t, alice, "/alice/app/-/issues/1/edit", second); loc != "/alice/app/-/issues/1?edit=issue" {
-		t.Fatalf("after a conflicting edit: %s", loc)
+	code, page, _ := alice.form("/alice/app/-/issues/1/edit", second)
+	if code != http.StatusConflict {
+		t.Fatalf("a conflicting edit: %d", code)
 	}
-	_, page := alice.get("/alice/app/-/issues/1?edit=issue")
-	wantIn(t, page, "my long second draft", "Current description", "first edit", `name="was_body" value="`+textHash("first edit")+`"`)
-	post(t, alice, "/alice/app/-/issues/1/edit", url.Values{"title": {"T"}, "body": {"my long second draft"},
-		"was_title": {"T"}, "was_body": {textHash("first edit")}})
-	if is, _, _ := w.issue(t, 1); is.Body != "my long second draft" {
-		t.Fatalf("the kept draft saved: %q", is.Body)
+	wantIn(t, page, "Second draft", "Current description", "First edit", `value="Updated"`,
+		`name="was_title" value="Updated"`, `name="was_body" value="`+textHash("First edit")+`"`)
+	if strings.Contains(page, `value="Original"`) {
+		t.Fatalf("the untouched title shows as it was:\n%s", page)
+	}
+	// Saved as the editor came back (the title as shown).
+	post(t, alice, "/alice/app/-/issues/1/edit", url.Values{"title": {"Updated"}, "body": {"Second draft"},
+		"was_title": {"Updated"}, "was_body": {textHash("First edit")}})
+	is, evs, _ := w.issue(t, 1)
+	if is.Body != "Second draft" || is.Title != "Updated" {
+		t.Fatalf("after saving the draft: %q %q", is.Title, is.Body)
+	}
+	retitles := 0
+	for _, e := range evs {
+		if e.Kind == repo.EventRetitled {
+			retitles++
+		}
+	}
+	if retitles != 1 {
+		t.Fatalf("%d title changes, want the first edit's", retitles)
+	}
+	// Nothing was kept: the editor opened later is the plain one.
+	if _, page := alice.get("/alice/app/-/issues/1?edit=issue"); strings.Contains(page, "(your edit)") {
+		t.Fatal("a draft was kept on the gateway")
 	}
 }
 
@@ -234,5 +259,40 @@ func TestSetUpRecordsStreamFirst(t *testing.T) {
 	}
 	if _, err := z.s.Stream(ctx, d.Stream); err != nil {
 		t.Fatalf("the recorded stream: %v", err)
+	}
+	// Review of #56: the stream taken for gone stays tracked, in case
+	// that set-up was only slow and creates it yet; and it cannot bind.
+	if !slices.Contains(d.Superseded, foreign) {
+		t.Fatalf("the superseded stream is not tracked: %+v", d)
+	}
+	if _, err := reg.SetUp(ctx, "dave", foreign, time.Now().Unix()); err == nil {
+		t.Fatal("a superseded set-up bound its stream")
+	}
+}
+
+// Review of #56: a set-up whose record was replaced while it was still
+// creating its stream does not bind it over the record's.
+func TestSupersededSetUpDoesNotBind(t *testing.T) {
+	z := newZGRig(t)
+	ctx := context.Background()
+	reg := z.gw.registry()
+	erin := newBrowser(t, z.srv.URL)
+	zgSignIn(t, erin, z.f, "erin@example.com")
+	z.noSetUp.Store(true)
+	choose(t, erin, "erin")
+	z.noSetUp.Store(false)
+	a := store.StreamIDFor("0x000000000000000000000000000000000000aaaa", "0github/erin")
+	b := store.StreamIDFor("0x000000000000000000000000000000000000bbbb", "0github/erin")
+	if err := reg.Made(ctx, "erin", a, store.StreamID{}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Made(ctx, "erin", b, a, time.Now().Unix()); err != nil { // a taken for gone
+		t.Fatal(err)
+	}
+	if _, err := reg.SetUp(ctx, "erin", a, time.Now().Unix()); !errors.Is(err, org.ErrMadeChanged) {
+		t.Fatalf("the superseded set-up binding: %v", err)
+	}
+	if e, _ := reg.Lookup(ctx, "erin"); !e.Pending() || e.Made != b || !slices.Contains(e.Superseded, a) {
+		t.Fatalf("after: %+v", e)
 	}
 }

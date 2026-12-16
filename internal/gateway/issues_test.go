@@ -104,7 +104,9 @@ func TestIssues(t *testing.T) {
 	}
 
 	// Editing, retitling, removing.
-	post(t, bob, "/alice/app/-/issues/1/edit", url.Values{"title": {"Crash on start"}, "body": {"Edited."}})
+	shown, _, _ := w.issue(t, 1)
+	post(t, bob, "/alice/app/-/issues/1/edit", url.Values{"title": {"Crash on start"}, "body": {"Edited."},
+		"was_title": {shown.Title}, "was_body": {textHash(shown.Body)}})
 	post(t, alice, "/alice/app/-/issues/1/c/2/remove", nil)
 	_, page = anon.get("/alice/app/-/issues/1")
 	for _, want := range []string{"changed the title from <s>Crash on &lt;b&gt;start&lt;/b&gt;</s>", "<p>Edited.</p>", "This comment was removed by"} {
@@ -188,7 +190,7 @@ func TestPrivateIssues(t *testing.T) {
 	bob := newBrowser(t, w.srv.URL)
 	bob.signIn(w.bobK)
 
-	post(t, alice, "/alice/secret/-/issues", url.Values{"title": {"launch plan"}, "body": {"the codes are 1234"}})
+	post(t, alice, "/alice/secret/-/issues", url.Values{"title": {"launch plan"}, "body": {"the code word is quokka"}})
 	if _, body := alice.get("/alice/secret/-/issues/1"); !strings.Contains(body, "launch plan") {
 		t.Fatal("alice cannot read her issue")
 	}
@@ -205,7 +207,8 @@ func TestPrivateIssues(t *testing.T) {
 		if strings.HasPrefix(string(kv.Key), "i/") {
 			seen = true
 		}
-		if strings.Contains(string(kv.Value), "launch") || strings.Contains(string(kv.Value), "1234") {
+		// Words no hex key or address in the stream can contain.
+		if strings.Contains(string(kv.Value), "launch") || strings.Contains(string(kv.Value), "quokka") {
 			t.Fatalf("%s is not sealed: %s", kv.Key, kv.Value)
 		}
 	}

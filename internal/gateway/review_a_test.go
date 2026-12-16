@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/0gfoundation/0github/internal/org"
@@ -126,4 +127,35 @@ func TestHeaderWalletButtonKeepsReturn(t *testing.T) {
 	w := newWebRig(t)
 	_, body := newBrowser(t, w.srv.URL).get("/-/signin?return=%2F-%2Fnew")
 	wantIn(t, body, `new URLSearchParams(location.search).get("return")`, `data-return="/-/new"`)
+}
+
+// countingUploads counts the packs put through it.
+type countingUploads struct {
+	store.Blobs
+	puts *atomic.Int32
+}
+
+func (c countingUploads) Put(ctx context.Context, path string) (string, error) {
+	c.puts.Add(1)
+	return c.Blobs.Put(ctx, path)
+}
+
+// Review of #43: a push refused whole for a lease the gateway cannot
+// enforce uploads nothing (no gateway hears of it, to record an orphan).
+func TestRefusedLeaseUploadsNothing(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.alice.Create(ctx, "public")
+	r.gw.olderGateway = true
+	r.alice.state = nil
+	var puts atomic.Int32
+	r.alice.Uploads = countingUploads{r.alice.Uploads, &puts}
+	c1 := r.commit("f", "1\n")
+	res, _, err := r.alice.Push(ctx, 0, r.pack([]string{c1}, nil), []repo.RefUpdate{{Name: "refs/heads/main", New: c1, Lease: true}})
+	if err != nil || len(res) != 1 || !strings.Contains(res[0].Err, "cannot enforce") {
+		t.Fatalf("push: %+v %v", res, err)
+	}
+	if n := puts.Load(); n != 0 {
+		t.Fatalf("%d upload(s) for a push refused whole", n)
+	}
 }

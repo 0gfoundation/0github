@@ -1,6 +1,7 @@
 package local
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"errors"
@@ -180,3 +181,41 @@ func TestDeleteKeepsFileAndRecordTogether(t *testing.T) {
 }
 
 func addrOf(k *ecdsa.PrivateKey) string { return crypto.PubkeyToAddress(k.PublicKey).Hex() }
+
+// Review of #49: a first upload whose record cannot be written leaves no
+// file behind (readable, with no uploader to delete it); another upload's
+// record failing leaves the stored copy, as its record stands.
+func TestFailedPutRollsBack(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, _ := Open(dir)
+	ka, _ := crypto.GenerateKey()
+	kb, _ := crypto.GenerateKey()
+	path := filepath.Join(t.TempDir(), "blob")
+	os.WriteFile(path, []byte("first upload"), 0o644)
+	os.Mkdir(filepath.Join(dir, "layout.json.tmp"), 0o755)
+	id, err := s.As(ka).Put(ctx, path)
+	if err == nil {
+		t.Fatal("a put whose record failed succeeded")
+	}
+	os.Remove(filepath.Join(dir, "layout.json.tmp"))
+	if _, err := os.Stat(s.blobPath(id)); !os.IsNotExist(err) {
+		t.Fatalf("the file of a failed first upload: %v", err)
+	}
+
+	if _, err := s.As(ka).Put(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	os.Mkdir(filepath.Join(dir, "layout.json.tmp"), 0o755)
+	if _, err := s.As(kb).Put(ctx, path); err == nil {
+		t.Fatal("a second uploader's failed record succeeded")
+	}
+	os.Remove(filepath.Join(dir, "layout.json.tmp"))
+	var b bytes.Buffer
+	if err := s.Get(ctx, id, &b); err != nil || b.String() != "first upload" {
+		t.Fatalf("the stored copy after another's failed upload: %q %v", b.String(), err)
+	}
+	if up, _ := s.Uploaders(ctx, id); len(up) != 1 || up[0] != addrOf(ka) {
+		t.Fatalf("uploaders: %v", up)
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -240,6 +241,15 @@ func (c *Client) Load(ctx context.Context) (*repo.State, error) {
 	return &st.State, nil
 }
 
+func hasLease(updates []repo.RefUpdate) bool {
+	for _, u := range updates {
+		if u.Lease {
+			return true
+		}
+	}
+	return false
+}
+
 // GetPack downloads a pack: a private repository's opened by the gateway,
 // for a member.
 func (c *Client) GetPack(ctx context.Context, id string, w io.Writer) error {
@@ -280,20 +290,22 @@ func (c *Client) AdminRepack(ctx context.Context, prune, sweep bool, log io.Writ
 		return nil, err
 	}
 	due := r.Due
+	// From here the repack is committed (or was not needed): what fails is
+	// the cleanup, reported with the result, not instead of it (#51).
+	var problems []string
 	if r.Prepared != nil {
 		if r, err = c.storePrepared(ctx, r.Prepared, sweep, log); err != nil {
 			return nil, err
 		}
 		due = r.Due
 	} else if sweep {
+		// The gateway stored and committed the merged pack itself (its
+		// maintenance key): listing what is due is cleanup already.
 		if due, err = c.Due(ctx); err != nil {
-			return nil, err
+			problems = append(problems, fmt.Sprintf("list what is due: %v", err))
 		}
 	}
 	r.Due = nil
-	// From here the repack is committed (or was not needed): what fails is
-	// the cleanup, reported with the result, not instead of it (#51).
-	var problems []string
 	if r.CleanupError != "" {
 		problems = append(problems, r.CleanupError)
 	}
@@ -450,6 +462,29 @@ func (c *Client) Push(ctx context.Context, gen uint64, pack *helper.PackFile, up
 		}
 		req.Pack = id
 	}
+	// A lease goes only to a gateway that enforces it: an older one would
+	// take Force alone, and rewrite whatever the ref holds (#43).
+	var refused []repo.Result
+	if hasLease(updates) {
+		if c.state == nil {
+			if _, err := c.Load(ctx); err != nil {
+				return nil, nil, err
+			}
+		}
+		if c.state == nil || !slices.Contains(c.state.Features, FeatureLease) {
+			var keep []repo.RefUpdate
+			for _, u := range updates {
+				if u.Lease {
+					refused = append(refused, repo.Result{Name: u.Name, Err: "this gateway cannot enforce --force-with-lease: update it, or push with --force"})
+				} else {
+					keep = append(keep, u)
+				}
+			}
+			if updates = keep; len(updates) == 0 {
+				return refused, nil, nil
+			}
+		}
+	}
 	signer := repo.NewSigner(c.key)
 	for _, u := range updates {
 		s, err := signer.Sign(repo.Update{Repo: c.name, Ref: u.Name, Old: u.Old, New: u.New, Pack: storedSHA, Time: c.now().Unix()})
@@ -461,7 +496,7 @@ func (c *Client) Push(ctx context.Context, gen uint64, pack *helper.PackFile, up
 	resp, err := c.pushRequest(ctx, req, stored)
 	if se, ok := err.(*StatusError); ok && (se.Status == http.StatusForbidden || se.Status == http.StatusNotFound) {
 		// A refusal of the whole push is every ref's: git shows it per ref.
-		var res []repo.Result
+		res := refused
 		for _, u := range updates {
 			res = append(res, repo.Result{Name: u.Name, Err: se.Msg})
 		}
@@ -470,7 +505,7 @@ func (c *Client) Push(ctx context.Context, gen uint64, pack *helper.PackFile, up
 	if err != nil {
 		return nil, nil, err
 	}
-	var res []repo.Result
+	res := refused
 	for _, r := range resp.Results {
 		res = append(res, repo.Result{Name: r.Ref, Err: r.Error})
 	}

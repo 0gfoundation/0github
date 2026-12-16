@@ -80,6 +80,8 @@ type Server struct {
 	Accounts *account.Client
 
 	locks sync.Map // repository → *sync.Mutex
+	// olderGateway, for tests, answers as a gateway before leases did.
+	olderGateway bool
 	// ResealBatchKeys and ResealBatchBytes bound each transaction of a
 	// re-seal (0: the defaults).
 	ResealBatchKeys, ResealBatchBytes int
@@ -277,7 +279,7 @@ func (s *Server) keyring(ctx context.Context, rec *org.Record) (*org.Keyring, er
 
 // resolve finds orgName/repoName.
 func (s *Server) resolve(ctx context.Context, orgName, repoName string) (*target, error) {
-	if !org.ValidName(orgName) || !org.ValidName(repoName) {
+	if !org.LookupName(orgName) || !org.LookupName(repoName) {
 		return nil, fail(http.StatusBadRequest, "bad repository name %s/%s", orgName, repoName)
 	}
 	rec, err := s.registry().Lookup(ctx, orgName)
@@ -464,7 +466,10 @@ func (s *Server) getRepo(w http.ResponseWriter, r *http.Request) {
 		s.reply(w, nil, err)
 		return
 	}
-	resp := RepoState{State: *st, ID: t.rr.ID, Visibility: t.rr.Visibility, Account: t.org.Account}
+	resp := RepoState{State: *st, ID: t.rr.ID, Visibility: t.rr.Visibility, Account: t.org.Account, Features: []string{FeatureLease}}
+	if s.olderGateway {
+		resp.Features = nil
+	}
 	if t.private() {
 		if e := t.ring.Epochs(); len(e) > 0 {
 			resp.Epoch = e[0]

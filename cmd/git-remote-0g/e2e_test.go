@@ -849,6 +849,14 @@ func TestForceWithLease(t *testing.T) {
 		if out, err := try(b, "push", "--force-with-lease=main:"+moved); err == nil || !strings.Contains(out, "stale info") {
 			t.Fatalf("an explicit wrong lease was not refused: %v\n%s", err, out)
 		}
+		// A lease that the ref must not exist (git sends the null id)
+		// creates it once, and is refused when it exists.
+		if out, err := try(b, "push", "--force-with-lease=refs/heads/new:", "origin", "HEAD:refs/heads/new"); err != nil {
+			t.Fatalf("a lease on an absent ref: %v\n%s", err, out)
+		}
+		if out, err := try(a, "push", "--force-with-lease=refs/heads/new:", "origin", "HEAD:refs/heads/new"); err == nil || !strings.Contains(out, "stale info") {
+			t.Fatalf("a lease that the ref is absent, once it exists: %v\n%s", err, out)
+		}
 	}
 	t.Run("direct", func(t *testing.T) {
 		h := newHarness(t)

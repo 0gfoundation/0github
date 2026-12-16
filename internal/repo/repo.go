@@ -28,7 +28,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -213,9 +212,17 @@ func creates(updates []RefUpdate) bool {
 	return false
 }
 
-// refNames lists the repository's ref names as of the latest commit.
-func (r *Repo) refNames(ctx context.Context) (map[string]bool, error) {
-	kvs, err := r.KV.Scan(ctx, []byte(r.refPrefix()))
+// refNames lists the repository's ref names, in tx when it can scan (at
+// its snapshot, so a later commit conflicts with it), else as of the latest
+// commit.
+func (r *Repo) refNames(ctx context.Context, tx store.Tx) (map[string]bool, error) {
+	var kvs []store.KeyValue
+	var err error
+	if sc, ok := tx.(store.TxScanner); ok {
+		kvs, err = sc.Scan(ctx, []byte(r.refPrefix()))
+	} else {
+		kvs, err = r.KV.Scan(ctx, []byte(r.refPrefix()))
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -411,19 +418,19 @@ func (r *Repo) PushChecked(ctx context.Context, gen uint64, pack *PackEntry, upd
 	if pack != nil && r.Signer != nil {
 		pack.Pusher = r.Signer.Address()
 	}
-	// The refs as of now, for the conflict check below (a ref created
-	// meanwhile under the new one's name is past it; repack copes).
-	var names map[string]bool
-	if creates(updates) {
-		var err error
-		if names, err = r.refNames(ctx); err != nil {
-			return nil, err
-		}
-	}
 	var results []Result
 	err := r.Update(ctx, func(tx store.Tx) error {
 		results = results[:0]
-		have := maps.Clone(names)
+		// The refs, for the conflict check, listed in the transaction
+		// (#41): a push that commits a conflicting ref after the listing
+		// conflicts with this one, which is re-run and lists again.
+		var have map[string]bool
+		if creates(updates) {
+			var err error
+			if have, err = r.refNames(ctx, tx); err != nil {
+				return err
+			}
+		}
 		cur, err := r.count(ctx, tx, r.genKey())
 		if err != nil {
 			return err

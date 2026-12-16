@@ -430,18 +430,14 @@ func (s *Server) prepare(ctx context.Context, t *target, st *repo.State, b *repa
 	entry.SHA256, entry.Size, entry.Sealed, entry.Epoch = sum, size, sealed, epoch
 	p := prepared{Repo: t.name, Gen: st.Gen, Pushes: st.Pushes, Merged: st.Packs, Entry: *entry, Prune: prune}
 	dir := s.preparedPath(t, id)
-	// A newer preparation replaces the repository's older ones, which
-	// could no longer commit over the packs they merged anyway (#52).
-	if old, err := os.ReadDir(filepath.Dir(dir)); err == nil {
-		for _, o := range old {
-			if o.Name() != id {
-				os.RemoveAll(filepath.Join(filepath.Dir(dir), o.Name()))
-			}
-		}
-	}
+	// Other preparations of the repository are left be: one whose merged
+	// packs are still live can still commit (#52). Abandoned ones expire.
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	// A preparation made again (the same id) gets its full time anew.
+	now := s.now()
+	defer os.Chtimes(dir, now, now)
 	js, _ := json.Marshal(p)
 	if err := os.WriteFile(filepath.Join(dir, "meta.json"), js, 0o600); err != nil {
 		return nil, err
@@ -1162,7 +1158,7 @@ func (s *Server) Maintain(ctx context.Context, minPacks int) error {
 		errs = append(errs, s.maintainOrg(ctx, rec, agent, minPacks)...)
 		closeAgent(agent)
 	}
-	s.sweepPrepared()
+	s.sweepPrepared(ctx)
 	return errors.Join(errs...)
 }
 
@@ -1196,24 +1192,58 @@ const preparedTTL = 24 * time.Hour
 
 // sweepPrepared deletes prepared packs no admin committed within
 // preparedTTL: an abandoned or failed admin repack leaves a whole merged
-// pack on the gateway's disk, which nothing else removes (#52).
-func (s *Server) sweepPrepared() {
+// pack on the gateway's disk, which nothing else removes (#52). Its pack
+// id is recorded as an orphan of the organization first: the admin may
+// have stored the pack without committing it, and maintenance then deletes
+// it once it is past the grace period and live nowhere.
+func (s *Server) sweepPrepared(ctx context.Context) {
 	repos, _ := os.ReadDir(s.preparedDir())
 	for _, r := range repos {
 		dir := filepath.Join(s.preparedDir(), r.Name())
 		ids, _ := os.ReadDir(dir)
 		left := len(ids)
 		for _, id := range ids {
-			if fi, err := id.Info(); err == nil && s.now().Sub(fi.ModTime()) > preparedTTL {
-				if os.RemoveAll(filepath.Join(dir, id.Name())) == nil {
-					left--
-				}
+			fi, err := id.Info()
+			if err != nil || s.now().Sub(fi.ModTime()) <= preparedTTL {
+				continue
+			}
+			p := filepath.Join(dir, id.Name())
+			if err := s.orphanPrepared(ctx, p, id.Name()); err != nil {
+				s.logf("prepared %s: recording it as an orphan: %v", id.Name(), err)
+				continue // kept, and tried again at the next pass
+			}
+			if os.RemoveAll(p) == nil {
+				left--
 			}
 		}
 		if left == 0 {
 			os.Remove(dir)
 		}
 	}
+}
+
+// orphanPrepared records the pack of the preparation at dir as an orphan of
+// its repository's organization.
+func (s *Server) orphanPrepared(ctx context.Context, dir, id string) error {
+	b, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+	if err != nil {
+		return nil // nothing to go on: an incomplete preparation
+	}
+	var p prepared
+	if err := json.Unmarshal(b, &p); err != nil {
+		return nil
+	}
+	orgName, _, _ := strings.Cut(p.Repo, "/")
+	rec, err := s.registry().Lookup(ctx, orgName)
+	if errors.Is(err, org.ErrNoOrg) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return s.Streams.Update(ctx, func(tx store.MultiTx) error {
+		return org.Orphan(tx, *rec, id, s.now().Unix())
+	})
 }
 
 func (s *Server) maintainRepo(ctx context.Context, orgName, name string, agent Agent, minPacks int) error {

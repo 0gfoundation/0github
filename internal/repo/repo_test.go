@@ -10,6 +10,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/crypto"
 
+	"github.com/0gfoundation/0github/internal/store"
 	"github.com/0gfoundation/0github/internal/store/local"
 )
 
@@ -327,5 +328,39 @@ func TestNamesTagOnly(t *testing.T) {
 	names, err := Names(ctx, s.Default())
 	if err != nil || !slices.Contains(names, "ns/tags") || slices.Contains(names, "ns/gone") {
 		t.Fatalf("names: %v %v", names, err)
+	}
+}
+
+// commitFirstKV commits fn's push the first time a transaction starts:
+// another push landing just as this one begins.
+type commitFirstKV struct {
+	store.KV
+	done bool
+	fn   func()
+}
+
+func (k *commitFirstKV) Update(ctx context.Context, fn func(store.Tx) error) error {
+	if !k.done {
+		k.done = true
+		k.fn()
+	}
+	return k.KV.Update(ctx, fn)
+}
+
+// #41, follow-up: a push creating refs/heads/topic, while another commits
+// refs/heads/topic/sub, sees it: the refs are listed in the transaction.
+func TestRefConflictWithConcurrentPush(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	other := *r
+	racer := *r
+	racer.KV = &commitFirstKV{KV: r.KV, fn: func() {
+		if res, err := other.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/topic/sub", New: a}}); err != nil || res[0].Err != "" {
+			t.Errorf("the other push: %v %v", res, err)
+		}
+	}}
+	res, err := racer.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/topic", New: a}})
+	if err != nil || res[0].Err != "ref conflicts with refs/heads/topic/sub" {
+		t.Fatalf("a push racing a conflicting one: %v %v", res, err)
 	}
 }

@@ -66,8 +66,13 @@ func (s *Server) doCreateOrg(ctx context.Context, c caller, req CreateOrgRequest
 	if req.Kind != org.KindOrg && req.Kind != org.KindPersonal {
 		return fail(http.StatusBadRequest, "kind %q: want org or personal", req.Kind)
 	}
-	if !org.ValidName(req.Name) || req.Link.Org != req.Name {
-		return fail(http.StatusBadRequest, "bad organization name %q, or a link for another", req.Name)
+	// The same names as the web form: valid, and none of the site's own
+	// paths (install.sh, #70).
+	if err := checkName(req.Name); err != nil {
+		return fail(http.StatusBadRequest, "organization name %q: %v", req.Name, err)
+	}
+	if req.Link.Org != req.Name {
+		return fail(http.StatusBadRequest, "a link for another organization than %q", req.Name)
 	}
 	if c.KeyOrg != "" {
 		return fail(http.StatusForbidden, "sign with your wallet, not a storage key")

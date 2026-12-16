@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0gfoundation/0github/internal/org"
 	"github.com/0gfoundation/0github/internal/store"
 )
 
@@ -59,8 +60,9 @@ func TestCommittedRepackReportsCleanupApart(t *testing.T) {
 }
 
 // Issue #52: a prepared pack no admin commits is deleted after a day by
-// maintenance, and a newer preparation of the same repository replaces it
-// at once.
+// maintenance, its pack id recorded as an orphan (the admin may have
+// stored it); a newer preparation leaves an older one usable, and one made
+// again gets its full time anew.
 func TestPreparedPacksExpire(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
@@ -77,19 +79,64 @@ func TestPreparedPacksExpire(t *testing.T) {
 	if second.Prepared == nil || second.Prepared.ID == first.Prepared.ID {
 		t.Fatalf("second preparation: %+v", second)
 	}
-	if ids, _ := os.ReadDir(dir); len(ids) != 1 || ids[0].Name() != second.Prepared.ID {
+	if ids, _ := os.ReadDir(dir); len(ids) != 2 {
 		t.Fatalf("prepared after a newer preparation: %v", ids)
 	}
-	r.gw.sweepPrepared()
-	if ids, _ := os.ReadDir(dir); len(ids) != 1 {
-		t.Fatal("a fresh preparation was swept")
+	r.gw.sweepPrepared(ctx)
+	if ids, _ := os.ReadDir(dir); len(ids) != 2 {
+		t.Fatal("fresh preparations were swept")
 	}
-	r.gw.Now = func() time.Time { return time.Now().Add(preparedTTL + time.Hour) }
+	later := time.Now().Add(preparedTTL + time.Hour)
+	r.gw.Now = func() time.Time { return later }
 	if err := r.gw.Maintain(ctx, 2); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Fatalf("an abandoned preparation was kept: %v", err)
+		t.Fatalf("abandoned preparations were kept: %v", err)
+	}
+	o, _ := org.Orphans(ctx, r.s, *mustOrg(t, r, "alice"))
+	if o[first.Prepared.ID] == 0 || o[second.Prepared.ID] == 0 {
+		t.Fatalf("expired preparations not recorded as orphans: %v", o)
+	}
+}
+
+// Issue #52: preparing the same repack again, after its first preparation
+// aged, gives it a full day from then.
+func TestPreparedRetryRenewed(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.alice.Create(ctx, "public")
+	r.pushes(r.alice, 2)
+	first, err := r.alice.Repack(ctx, false)
+	if err != nil || first.Prepared == nil {
+		t.Fatalf("prepare: %+v %v", first, err)
+	}
+	tg, _ := r.gw.resolve(ctx, "alice", "app")
+	dir := r.gw.preparedPath(tg, first.Prepared.ID)
+	old := time.Now().Add(-preparedTTL - time.Hour) // the first preparation aged
+	os.Chtimes(dir, old, old)
+	again, err := r.alice.Repack(ctx, false)
+	if err != nil || again.Prepared == nil || again.Prepared.ID != first.Prepared.ID {
+		t.Fatalf("prepared again: %+v %v", again, err)
+	}
+	r.gw.sweepPrepared(ctx)
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("a preparation made again expired at once: %v", err)
+	}
+}
+
+// Issue #52: an older preparation still commits after a newer one was
+// made, while the packs it merged are live.
+func TestOlderPreparationStillCommits(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	id, _ := stagePrepared(t, r)
+	r.pushes(r.alice, 1)
+	if pr, err := r.alice.Repack(ctx, false); err != nil || pr.Prepared == nil {
+		t.Fatalf("a newer preparation: %+v %v", pr, err)
+	}
+	if _, err := commitPrepared(r, id, true); err != nil {
+		t.Fatalf("the older preparation: %v", err)
 	}
 }
 

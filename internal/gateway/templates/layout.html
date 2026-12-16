@@ -392,7 +392,11 @@ document.addEventListener("click", function (e) {
       var address = accounts[0];
       var c = await post("/-/auth/challenge", { address: address });
       var signature = await window.ethereum.request({ method: "personal_sign", params: [hex(c.message), address] });
-      var j = await post("/-/auth/login", { address: address, nonce: c.nonce, message: c.message, signature: signature, return: btn.getAttribute("data-return") || "" });
+      // The button's own return path, else the page's (the header's
+      // button on the sign-in page); the gateway keeps only a path here.
+      var ret = btn.getAttribute("data-return");
+      if (ret === null) ret = new URLSearchParams(location.search).get("return") || "";
+      var j = await post("/-/auth/login", { address: address, nonce: c.nonce, message: c.message, signature: signature, return: ret });
       if (j.next) location.href = j.next; else location.reload();
     } catch (e) {
       out.textContent = (e && e.message) || String(e);

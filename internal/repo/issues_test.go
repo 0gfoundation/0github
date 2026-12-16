@@ -160,3 +160,53 @@ func TestIssueReadConsistent(t *testing.T) {
 		t.Fatalf("issue Seq %d with %d events (last %d)", is.Seq, len(evs), evs[len(evs)-1].Seq)
 	}
 }
+
+// scanHookKV runs fn before every Scan of an issue's timeline.
+type scanHookKV struct {
+	store.KV
+	fn func()
+}
+
+func (k *scanHookKV) Scan(ctx context.Context, prefix []byte) ([]store.KeyValue, error) {
+	k.fn()
+	return k.KV.Scan(ctx, prefix)
+}
+
+// #61, follow-up: an issue that changes between every read is reported
+// busy rather than returned mixed; an edit that adds no entry (the body,
+// a comment) is caught too, and a read after it is consistent.
+func TestIssueReadSeesOneRevision(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	n, err := r.OpenIssue(ctx, a, "issue", "body", allow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comment := func() {
+		r.UpdateIssue(ctx, n, func(tx store.Tx, is *Issue) ([]IssueEvent, error) {
+			return []IssueEvent{{Kind: EventComment, Author: a, Body: "hi"}}, nil
+		})
+	}
+	reader := *r
+	reader.KV = &scanHookKV{KV: r.KV, fn: comment}
+	if _, _, err := reader.Issue(ctx, n); !errors.Is(err, ErrIssueBusy) {
+		t.Fatalf("an issue changing at every read: %v", err)
+	}
+
+	// A body edit, then a comment edit, between the reads: no entry is
+	// added, yet the read is redone and comes out whole.
+	edits := 0
+	reader.KV = &scanHookKV{KV: r.KV, fn: func() {
+		switch edits {
+		case 0:
+			r.UpdateIssue(ctx, n, func(tx store.Tx, is *Issue) ([]IssueEvent, error) { is.Body = "new body"; return nil, nil })
+		case 1:
+			r.UpdateEvent(ctx, n, 1, func(tx store.Tx, is *Issue, e *IssueEvent) error { e.Body = "edited"; return nil })
+		}
+		edits++
+	}}
+	is, evs, err := reader.Issue(ctx, n)
+	if err != nil || is.Body != "new body" || evs[0].Body != "edited" {
+		t.Fatalf("after edits between reads: %+v %+v %v", is, evs, err)
+	}
+}

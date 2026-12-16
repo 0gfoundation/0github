@@ -60,6 +60,10 @@ type Issue struct {
 	Locked   bool   `json:"locked,omitempty"`
 	Comments int    `json:"comments"` // comments, not events
 	Seq      int    `json:"seq"`      // the last timeline entry's number
+	// Rev counts every write to the issue or its timeline (an edited
+	// comment too): a read that sees the same Rev before and after reading
+	// the timeline read one revision of both (#61).
+	Rev int `json:"rev,omitempty"`
 }
 
 // IsOpen reports whether the issue is open.
@@ -163,24 +167,46 @@ func (r *Repo) Issues(ctx context.Context) ([]Issue, error) {
 	return out, nil
 }
 
-// Issue reads issue n and its timeline, oldest first. The two are read
-// apart (a read-only transaction would still commit), so a write between
-// them is caught by the issue's Seq, its last entry's number, and both
-// are read again (#61).
+// ErrIssueBusy is an issue that kept changing while it was read.
+var ErrIssueBusy = errors.New("the issue changed while it was read: try again")
+
+// Issue reads issue n and its timeline, oldest first, as of one revision.
+// The two are read apart (a read-only transaction would still commit on
+// 0G), so the issue is read again after the timeline: a write in between
+// bumped its Rev, and both are read again; after a few tries, ErrIssueBusy
+// rather than a mix (#61).
 func (r *Repo) Issue(ctx context.Context, n int) (*Issue, []IssueEvent, error) {
-	for attempt := 1; ; attempt++ {
+	for range 4 {
 		is, evs, err := r.issueOnce(ctx, n)
-		if err != nil || attempt == 3 {
-			return is, evs, err
+		if err != nil {
+			return nil, nil, err
+		}
+		again, err := r.issueRecord(ctx, n)
+		if err != nil {
+			return nil, nil, err
 		}
 		last := 0
 		if len(evs) > 0 {
 			last = evs[len(evs)-1].Seq
 		}
-		if last == is.Seq {
+		if again.Rev == is.Rev && again.Seq == is.Seq && last == is.Seq {
 			return is, evs, nil
 		}
 	}
+	return nil, nil, ErrIssueBusy
+}
+
+// issueRecord reads issue n's record alone.
+func (r *Repo) issueRecord(ctx context.Context, n int) (*Issue, error) {
+	v, found, err := r.read(ctx, r.issueKey(n))
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, ErrNoIssue
+	}
+	var is Issue
+	return &is, json.Unmarshal(v, &is)
 }
 
 func (r *Repo) issueOnce(ctx context.Context, n int) (*Issue, []IssueEvent, error) {
@@ -301,7 +327,7 @@ func (r *Repo) UpdateIssue(ctx context.Context, n int, fn func(tx store.Tx, is *
 				return err
 			}
 		}
-		is.Updated = now
+		is.Updated, is.Rev = now, is.Rev+1
 		if was != is.State {
 			var ix IssueIndex
 			if _, err := r.getJSON(ctx, tx, r.indexKey(), &ix); err != nil {
@@ -344,6 +370,10 @@ func (r *Repo) UpdateEvent(ctx context.Context, n, seq int, fn func(tx store.Tx,
 			return err
 		}
 		if err := CheckIssueText(e.Body, false); err != nil {
+			return err
+		}
+		is.Rev++ // a reader of the issue sees its timeline changed (#61)
+		if err := r.putJSON(tx, r.issueKey(n), is); err != nil {
 			return err
 		}
 		return r.putJSON(tx, r.eventKey(n, seq), e)

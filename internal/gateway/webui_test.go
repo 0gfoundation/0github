@@ -175,6 +175,96 @@ func TestTagOnlyRepository(t *testing.T) {
 	if strings.Contains(home, "This repository is empty") {
 		t.Fatalf("a tag-only repository shows as empty:\n%s", home)
 	}
-	wantIn(t, home, `href="/alice/app/-/blob/refs/tags/v2.0/f"`, `href="/alice/app/-/commits/refs/tags/v2.0"`)
+	wantIn(t, home, `href="/alice/app/-/blob/v2.0/f"`, `href="/alice/app/-/commits/v2.0"`)
 	wantIn(t, get(t, b, "/alice/app/-/commits/refs/tags/v2.0", 200), "two", "one")
+}
+
+// hrefTo returns the first href on page that starts with prefix.
+func hrefTo(t *testing.T, page, prefix string) string {
+	t.Helper()
+	i := strings.Index(page, `href="`+prefix)
+	if i < 0 {
+		t.Fatalf("no link to %s on:\n%s", prefix, page)
+	}
+	rest := page[i+len(`href="`):]
+	return rest[:strings.IndexByte(rest, '"')]
+}
+
+// Review of #78 (#63): a tag main/docs does not take over branch main's
+// docs folder: following the links from the homepage into docs, to a
+// file and its Raw, stays on the branch.
+func TestTagDoesNotTakeOverBranchFolder(t *testing.T) {
+	r := newRig(t)
+	r.alice.Create(context.Background(), "public")
+	branch := r.file("docs/v#2.md", "branch-file\n", "branch")
+	r.git("checkout", "-q", "-b", "other")
+	r.git("rm", "-rq", "docs")
+	tag := r.file("v#2.md", "tag-file\n", "tag")
+	r.git("checkout", "-q", "main")
+	r.pushRefs(map[string]string{"refs/heads/main": branch, "refs/tags/main/docs": tag})
+	b := newBrowser(t, r.srv.URL)
+
+	dir := hrefTo(t, get(t, b, "/alice/app", 200), "/alice/app/-/tree/refs/heads/main/docs")
+	file := hrefTo(t, get(t, b, dir, 200), "/alice/app/-/blob/")
+	raw := hrefTo(t, get(t, b, file, 200), "/alice/app/-/raw/")
+	if got := get(t, b, raw, 200); got != "branch-file\n" {
+		t.Fatalf("%s (from %s, %s): %q", raw, dir, file, got)
+	}
+}
+
+// Review of #78 (#67): a commit's link stays on that commit though a
+// branch be named its id; the branch is reached by its full name.
+func TestCommitLinkBeatsBranchNamedLikeIt(t *testing.T) {
+	r := newRig(t)
+	r.alice.Create(context.Background(), "public")
+	parent := r.file("old.txt", "old\n", "add old")
+	r.git("rm", "-q", "old.txt")
+	r.git("commit", "-qm", "delete old")
+	del := r.git("rev-parse", "HEAD")
+	r.pushRefs(map[string]string{"refs/heads/main": del, "refs/heads/" + parent: del})
+	b := newBrowser(t, r.srv.URL)
+	page := get(t, b, "/alice/app/-/commit/"+del, 200)
+	wantIn(t, page, `href="/alice/app/-/blob/`+parent+`/old.txt"`)
+	if got := get(t, b, "/alice/app/-/raw/"+parent+"/old.txt", 200); got != "old\n" {
+		t.Fatalf("the parent's file: %q", got)
+	}
+	get(t, b, "/alice/app/-/tree/refs/heads/"+parent+"/old.txt", 404) // the branch: deleted there
+	refs := get(t, b, "/alice/app/-/refs", 200)
+	wantIn(t, refs, `href="/alice/app/-/tree/refs/heads/`+parent+`"`)
+}
+
+// Review of #78 (#68): with a tag v1 and a single branch named
+// refs/tags/v1, the homepage opens the branch, and the branch selector
+// links to the branch, not the tag.
+func TestDefaultBranchNamedLikeTag(t *testing.T) {
+	r := newRig(t)
+	r.alice.Create(context.Background(), "public")
+	tag := r.file("README.md", "tag-readme\n", "tag")
+	branch := r.file("README.md", "branch-readme\n", "branch")
+	r.pushRefs(map[string]string{"refs/tags/v1": tag, "refs/heads/refs/tags/v1": branch})
+	b := newBrowser(t, r.srv.URL)
+	home := get(t, b, "/alice/app", 200)
+	if !strings.Contains(home, "branch-readme") || strings.Contains(home, "tag-readme") {
+		t.Fatalf("the homepage:\n%s", home)
+	}
+	wantIn(t, home, `value="/alice/app/-/tree/refs/heads/refs/tags/v1/"`)
+	page := get(t, b, "/alice/app/-/commits/refs/heads/refs/tags/v1", 200)
+	wantIn(t, page, `value="/alice/app/-/commits/refs/heads/refs/tags/v1" selected`)
+}
+
+// Review of #78 (#69): a repository whose only tag names a file lists it
+// on the refs page, as a blob, with no link that cannot open.
+func TestBlobTagNotLinked(t *testing.T) {
+	r := newRig(t)
+	r.alice.Create(context.Background(), "public")
+	r.file("f", "content\n", "one")
+	blob := r.git("rev-parse", "HEAD:f")
+	r.pushRefs(map[string]string{"refs/tags/file": blob})
+	b := newBrowser(t, r.srv.URL)
+	get(t, b, "/alice/app", 303) // to the refs page
+	refs := get(t, b, "/alice/app/-/refs", 200)
+	wantIn(t, refs, "<b>file</b>", "blob")
+	if strings.Contains(refs, "/-/tree/") {
+		t.Fatalf("a link to browse a file's tag:\n%s", refs)
+	}
 }

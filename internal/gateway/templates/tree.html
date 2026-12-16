@@ -4,7 +4,7 @@
 <div>
   <div class="toolbar">
     <select data-nav aria-label="Branch">
-      {{range $r.Branches}}<option value="/{{$r.Name}}/-/tree/{{pe .}}/{{pe $d.Path}}" {{if eq . $r.Ref}}selected{{end}}>{{.}}</option>{{end}}
+      {{range $r.Branches}}<option value="/{{$r.Name}}/-/tree/{{pe .Link}}/{{pe $d.Path}}" {{if eq .Link $r.Ref}}selected{{end}}>{{.Label}}</option>{{end}}
       {{if not (inBranches $r)}}<option selected>{{$r.Ref}}</option>{{end}}
     </select>
     <span class="crumbs"><a href="/{{$r.Name}}/-/tree/{{pe $r.Ref}}"><b>{{$r.Short}}</b></a>{{range crumbs $d.Path}} / <a href="/{{$r.Name}}/-/tree/{{pe $r.Ref}}/{{pe .Path}}">{{.Name}}</a>{{end}}</span>

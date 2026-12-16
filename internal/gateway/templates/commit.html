@@ -16,7 +16,7 @@
 {{range $d.Files}}
 <div class="box">
   <div class="boxhead"><span class="grow mono">{{.Name}}</span>
-    <a class="small" href="/{{$r.Name}}/-/blob/{{$c.OID}}/{{.Name}}">view file</a></div>
+    {{if .LinkRev}}<a class="small" href="/{{$r.Name}}/-/blob/{{.LinkRev}}/{{pe .LinkPath}}">view file</a>{{end}}</div>
   <div class="code diff"><table>{{range .Lines}}<tr class="{{.Kind}}"><td>{{.Text}}</td></tr>{{end}}</table></div>
 </div>
 {{end}}

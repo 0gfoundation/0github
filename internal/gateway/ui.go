@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"path"
 	"sort"
 	"strconv"
@@ -64,6 +65,7 @@ func init() {
 		"ago":       ago,
 		"size":      humanSize,
 		"join":      func(a, b string) string { return strings.TrimPrefix(a+"/"+b, "/") },
+		"pe":        pathEscape,
 		"crumbs":    crumbs,
 		"inc":       func(i int) int { return i + 1 },
 		"dec":       func(i int) int { return i - 1 },
@@ -395,6 +397,19 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request) (*browse, bool) {
 		rv.Head = ""
 		if len(rv.Branches) > 0 {
 			rv.Head = rv.Branches[0]
+		} else {
+			// No branch: a repository of tags only opens on its last
+			// tag by name, rather than show as empty (#69).
+			var tags []string
+			for name := range st.Refs {
+				if t, ok := strings.CutPrefix(name, "refs/tags/"); ok {
+					tags = append(tags, t)
+				}
+			}
+			if len(tags) > 0 {
+				sort.Strings(tags)
+				rv.Head = tags[len(tags)-1]
+			}
 		}
 	}
 	return &browse{rp: rp, t: t, st: st, g: g, rv: rv}, true
@@ -419,13 +434,16 @@ func (b *browse) resolve(rest string) (ref, commit, p string, ok bool) {
 		case strings.HasPrefix(full, "refs/tags/"):
 			short = strings.TrimPrefix(full, "refs/tags/")
 			if _, isBranch := b.st.Refs["refs/heads/"+short]; isBranch {
-				continue // a branch wins over a tag of the same name
+				short = "" // a branch wins over a tag of the same name...
 			}
 		default:
 			continue
 		}
-		if (rest == short || strings.HasPrefix(rest, short+"/")) && len(short) > len(best) {
-			best, bestOID = short, e.OID
+		// ...which its full name still reaches: refs/tags/v1 (#68).
+		for _, name := range []string{short, full} {
+			if name != "" && (rest == name || strings.HasPrefix(rest, name+"/")) && len(name) > len(best) {
+				best, bestOID = name, e.OID
+			}
 		}
 	}
 	if best == "" {
@@ -444,6 +462,17 @@ func (b *browse) resolve(rest string) (ref, commit, p string, ok bool) {
 		return "", "", "", false
 	}
 	return best, c, p, true
+}
+
+// pathEscape escapes each segment of a ref or path for a URL's path: a
+// file named v#2.md or a%20b.txt is linked as itself, not cut at # or ?
+// nor decoded (#63). The handlers read the decoded path.
+func pathEscape(p string) string {
+	segs := strings.Split(p, "/")
+	for i, s := range segs {
+		segs[i] = url.PathEscape(s)
+	}
+	return strings.Join(segs, "/")
 }
 
 func validPath(p string) bool {
@@ -617,7 +646,12 @@ func (s *Server) uiRepo(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, http.StatusOK, "empty.html", page{Title: b.rp.Name, Repo: b.rv, Tab: "code", Data: scheme + "://" + host})
 		return
 	}
-	s.tree(w, r, b, b.rv.Head, b.st.Refs["refs/heads/"+b.rv.Head].OID, "")
+	ref, commit, _, ok := b.resolve(b.rv.Head)
+	if !ok {
+		s.notFound(w, r, page{Repo: b.rv, Tab: "code"}, "No such branch or tag.")
+		return
+	}
+	s.tree(w, r, b, ref, commit, "")
 }
 
 func (s *Server) uiTree(w http.ResponseWriter, r *http.Request) {
@@ -812,8 +846,12 @@ func (s *Server) uiCommits(w http.ResponseWriter, r *http.Request) {
 }
 
 type diffFile struct {
-	Name  string
-	Lines []diffLine
+	Name   string // as shown: the path, or old → new for a rename
+	Status string // A, M, D, R... ("" when unknown)
+	// LinkRev and LinkPath are where "view file" goes: the commit and the
+	// new path, or for a deleted file the parent and the old path (#67).
+	LinkRev, LinkPath string
+	Lines             []diffLine
 }
 
 type diffLine struct {
@@ -844,30 +882,79 @@ func (s *Server) uiCommit(w http.ResponseWriter, r *http.Request) {
 		s.uiError(w, err)
 		return
 	}
-	raw, truncated, err := b.g.Diff(sha, maxDiff)
+	parent := ""
+	if len(c.Parents) > 0 {
+		parent = c.Parents[0]
+	}
+	raw, truncated, err := b.g.Diff(sha, parent, maxDiff)
+	if err != nil {
+		s.uiError(w, err)
+		return
+	}
+	changes, err := b.g.Changes(sha, parent)
 	if err != nil {
 		s.uiError(w, err)
 		return
 	}
 	d := commitData{Commit: c, Truncated: truncated}
-	d.Stat, d.Files = parseDiff(string(raw))
+	d.Stat, d.Files = parseDiff(string(raw), changes, sha, parent)
 	pg.Title = c.Subject + " · " + b.rp.Name
 	pg.Data = d
 	s.render(w, r, http.StatusOK, "commit.html", pg)
 }
 
+// gitHeader is the line diff-tree starts change c's patch with.
+func gitHeader(c gitx.Change) string {
+	old, new := c.Old, c.New
+	if old == "" {
+		old = new
+	}
+	if new == "" {
+		new = old
+	}
+	return "diff --git a/" + old + " b/" + new
+}
+
+// fileOf is the shown file for change c of commit oid, whose first parent
+// is parent.
+func fileOf(c gitx.Change, oid, parent string) diffFile {
+	f := diffFile{Name: c.New, Status: c.Status, LinkRev: oid, LinkPath: c.New}
+	switch {
+	case c.Status == "D":
+		f.Name, f.LinkRev, f.LinkPath = c.Old, parent, c.Old
+	case c.Old != "" && c.Old != c.New:
+		f.Name = c.Old + " → " + c.New
+	}
+	return f
+}
+
 // parseDiff splits diff-tree --stat -p output into its stat and per-file
-// line lists.
-func parseDiff(raw string) (string, []diffFile) {
+// line lists. Each file's name and status come from changes (Changes'
+// exact names, in the same order), not from parsing its header line,
+// which a name with " b/" or quoted characters would mislead (#66).
+func parseDiff(raw string, changes []gitx.Change, oid, parent string) (string, []diffFile) {
 	var stat strings.Builder
 	var files []diffFile
+	next := 0
 	for _, l := range strings.Split(strings.TrimRight(raw, "\n"), "\n") {
 		if strings.HasPrefix(l, "diff --git ") {
-			name := l[len("diff --git "):]
-			if i := strings.Index(name, " b/"); i >= 0 {
-				name = name[i+3:]
+			switch {
+			case next < len(changes) && l == gitHeader(changes[next]):
+				files = append(files, fileOf(changes[next], oid, parent))
+				next++
+			case next > 0 && changes[next-1].Status == "T" && l == gitHeader(changes[next-1]):
+				// A type change is shown as a deletion and an addition.
+				files = append(files, fileOf(changes[next-1], oid, parent))
+			case next < len(changes):
+				files = append(files, fileOf(changes[next], oid, parent))
+				next++
+			default:
+				name := l[len("diff --git "):]
+				if i := strings.Index(name, " b/"); i >= 0 {
+					name = name[i+3:]
+				}
+				files = append(files, diffFile{Name: name, LinkRev: oid, LinkPath: name})
 			}
-			files = append(files, diffFile{Name: name})
 			continue
 		}
 		if len(files) == 0 {

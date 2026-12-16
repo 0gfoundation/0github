@@ -1,0 +1,180 @@
+package gateway
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/0gfoundation/0github/internal/repo"
+)
+
+// The repository browser on awkward histories: names a URL or git would
+// misread, merges, deletions, tags beside branches, tags only.
+
+// file writes a file under the rig's work tree (making its folders) and
+// commits it alone, with message msg.
+func (r *rig) file(name, content, msg string) string {
+	r.t.Helper()
+	os.MkdirAll(filepath.Dir(filepath.Join(r.src, name)), 0o755)
+	os.WriteFile(filepath.Join(r.src, name), []byte(content), 0o644)
+	r.git("add", "--", name)
+	r.git("commit", "-qm", msg)
+	return r.git("rev-parse", "HEAD")
+}
+
+// pushRefs pushes the history reaching refs (name → commit) in one push.
+func (r *rig) pushRefs(refs map[string]string) {
+	r.t.Helper()
+	var wants []string
+	var us []repo.RefUpdate
+	for name, oid := range refs {
+		wants = append(wants, oid)
+		us = append(us, repo.RefUpdate{Name: name, New: oid})
+	}
+	st, err := r.alice.Load(context.Background())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	res, _, err := r.alice.Push(context.Background(), st.Gen, r.pack(wants, nil), us)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	for _, x := range res {
+		if x.Err != "" {
+			r.t.Fatalf("push %s: %s", x.Name, x.Err)
+		}
+	}
+}
+
+func wantIn(t *testing.T, body string, wants ...string) {
+	t.Helper()
+	for _, w := range wants {
+		if !strings.Contains(body, w) {
+			t.Fatalf("page lacks %q:\n%s", w, body)
+		}
+	}
+}
+
+func get(t *testing.T, b *browser, path string, wantCode int) string {
+	t.Helper()
+	code, body := b.get(path)
+	if code != wantCode {
+		t.Fatalf("GET %s: %d, want %d\n%s", path, code, wantCode, body)
+	}
+	return body
+}
+
+// Issue #63: files named v#2.md, draft?.txt and a%20b.txt (beside a b.txt)
+// are linked as themselves, and their pages and raw downloads are theirs.
+func TestBrowseNamesURLsMisread(t *testing.T) {
+	r := newRig(t)
+	r.alice.Create(context.Background(), "public")
+	r.file("v#2.md", "hash\n", "hash")
+	r.file("draft?.txt", "query\n", "query")
+	r.file("a b.txt", "space\n", "space")
+	r.file("dir #1/a%20b.txt", "percent\n", "percent")
+	tip := r.git("rev-parse", "HEAD")
+	r.pushRefs(map[string]string{"refs/heads/main": tip})
+	b := newBrowser(t, r.srv.URL)
+
+	home := get(t, b, "/alice/app", 200)
+	wantIn(t, home, `href="/alice/app/-/blob/main/v%232.md"`, `href="/alice/app/-/blob/main/draft%3F.txt"`,
+		`href="/alice/app/-/blob/main/a%20b.txt"`, `href="/alice/app/-/tree/main/dir%20%231"`)
+	dir := get(t, b, "/alice/app/-/tree/main/dir%20%231", 200)
+	wantIn(t, dir, `href="/alice/app/-/blob/main/dir%20%231/a%2520b.txt"`)
+	for path, want := range map[string]string{
+		"v%232.md": "hash\n", "draft%3F.txt": "query\n", "a%20b.txt": "space\n", "dir%20%231/a%2520b.txt": "percent\n",
+	} {
+		if got := get(t, b, "/alice/app/-/raw/main/"+path, 200); got != want {
+			t.Errorf("raw %s: %q, want %q", path, got, want)
+		}
+		page := get(t, b, "/alice/app/-/blob/main/"+path, 200)
+		wantIn(t, page, `href="/alice/app/-/raw/main/`+path+`"`, `href="/alice/app/-/commits/main/`+path+`"`)
+	}
+}
+
+// Issue #64: a file's history takes its name literally: docs/[id].tsx is
+// not a pattern that also matches docs/i.tsx.
+func TestHistoryLiteralPath(t *testing.T) {
+	r := newRig(t)
+	r.alice.Create(context.Background(), "public")
+	r.file("docs/i.tsx", "i\n", "add i.tsx")
+	tip := r.file("docs/[id].tsx", "id\n", "add id.tsx")
+	r.pushRefs(map[string]string{"refs/heads/main": tip})
+	b := newBrowser(t, r.srv.URL)
+	page := get(t, b, "/alice/app/-/commits/main/docs/%5Bid%5D.tsx", 200)
+	if !strings.Contains(page, "add id.tsx") || strings.Contains(page, "add i.tsx") {
+		t.Fatalf("history of docs/[id].tsx:\n%s", page)
+	}
+}
+
+// Issues #65, #66, #67: a merge commit shows its changes against its
+// first parent; non-ASCII and " b/" names are shown and linked whole; a
+// deleted file links to the parent, where it still is.
+func TestCommitPageDiffs(t *testing.T) {
+	r := newRig(t)
+	r.alice.Create(context.Background(), "public")
+	base := r.file("keep.txt", "keep\n", "base")
+	r.file("gone.txt", "gone\n", "add gone")
+	r.git("checkout", "-q", "-b", "side")
+	r.file("文档.md", "doc\n", "unicode")
+	r.file("x b/c.txt", "c\n", "b-slash")
+	r.git("checkout", "-q", "main")
+	r.git("rm", "-q", "gone.txt")
+	r.git("commit", "-qm", "delete gone")
+	del := r.git("rev-parse", "HEAD")
+	r.git("merge", "-q", "--no-ff", "-m", "merge side", "side")
+	merge := r.git("rev-parse", "HEAD")
+	r.pushRefs(map[string]string{"refs/heads/main": merge})
+	_ = base
+	b := newBrowser(t, r.srv.URL)
+
+	page := get(t, b, "/alice/app/-/commit/"+merge, 200)
+	wantIn(t, page, "文档.md", ">x b/c.txt<", `href="/alice/app/-/blob/`+merge+`/%E6%96%87%E6%A1%A3.md"`,
+		`href="/alice/app/-/blob/`+merge+`/x%20b/c.txt"`, "&#43;doc", "&#43;c")
+	if strings.Contains(page, `\346`) {
+		t.Fatalf("a quoted path on the merge page:\n%s", page)
+	}
+	page = get(t, b, "/alice/app/-/commit/"+del, 200)
+	parent := r.git("rev-parse", del+"^")
+	wantIn(t, page, ">gone.txt<", `href="/alice/app/-/blob/`+parent+`/gone.txt"`, "-gone")
+	get(t, b, "/alice/app/-/blob/"+parent+"/gone.txt", 200)
+}
+
+// Issue #68: a tag named like a branch is linked by its full name, which
+// opens the tag's tree, not the branch's.
+func TestTagBesideBranch(t *testing.T) {
+	r := newRig(t)
+	r.alice.Create(context.Background(), "public")
+	old := r.file("f", "tagged\n", "tagged")
+	tip := r.file("f", "branch\n", "branch")
+	r.pushRefs(map[string]string{"refs/heads/main": tip, "refs/heads/v1": tip, "refs/tags/v1": old})
+	b := newBrowser(t, r.srv.URL)
+	refs := get(t, b, "/alice/app/-/refs", 200)
+	wantIn(t, refs, `href="/alice/app/-/tree/refs/tags/v1"`, `href="/alice/app/-/tree/v1"`)
+	if got := get(t, b, "/alice/app/-/raw/refs/tags/v1/f", 200); got != "tagged\n" {
+		t.Fatalf("the tag's file: %q", got)
+	}
+	if got := get(t, b, "/alice/app/-/raw/v1/f", 200); got != "branch\n" {
+		t.Fatalf("the branch's file: %q", got)
+	}
+}
+
+// Issue #69: a repository with tags and no branch opens on its last tag,
+// not as empty, and its Commits tab works.
+func TestTagOnlyRepository(t *testing.T) {
+	r := newRig(t)
+	r.alice.Create(context.Background(), "public")
+	v1 := r.file("f", "1\n", "one")
+	v2 := r.file("f", "2\n", "two")
+	r.pushRefs(map[string]string{"refs/tags/v1.0": v1, "refs/tags/v2.0": v2})
+	b := newBrowser(t, r.srv.URL)
+	home := get(t, b, "/alice/app", 200)
+	if strings.Contains(home, "This repository is empty") {
+		t.Fatalf("a tag-only repository shows as empty:\n%s", home)
+	}
+	wantIn(t, home, `href="/alice/app/-/blob/v2.0/f"`, `href="/alice/app/-/commits/v2.0"`)
+	wantIn(t, get(t, b, "/alice/app/-/commits/v2.0", 200), "two", "one")
+}

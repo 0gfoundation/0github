@@ -16,7 +16,7 @@ per-repository locks and mirrors live in one process.
 | Path | Contents |
 |---|---|
 | `/opt/0github/` | `zg_kv` (0G Storage v2 release, checksum-verified) and `0github-gateway` |
-| `/etc/0github/kv.toml` | `zg_kv` config, `listen = "127.0.0.1:7600"`, `data_dir = "/var/lib/0github/kv-data"` |
+| `/etc/0github/kv.toml` | `zg_kv` config, `listen = "127.0.0.1:7600"`, `data_dir = "/var/lib/0github/kv-data"`; `max_commit_keys` (default 10000) bounds every commit, including re-sealing a private repository after a member is removed, which rewrites all its keys at once: raise it if a private repository may hold more refs and issue entries than that (#46) |
 | `/etc/0github/kv.key` | the zg_kv instance's key (`storage_key_file` in `kv.toml`), a key of the operator's 0G account (mode 600, owned by `0github`) |
 | `/etc/0github/gateway.key` | the gateway's key, of the same account: it makes the registry stream, which the account owns (mode 600) |
 | `/etc/0github/session.key` | `openssl rand -hex 32`, mode 600; web sessions survive restarts |

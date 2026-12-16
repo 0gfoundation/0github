@@ -60,11 +60,7 @@ func subcommand(args []string) (int, string) {
 		a := args[i]
 		switch {
 		case a == "-C" && i+1 < len(args):
-			if filepath.IsAbs(args[i+1]) || dir == "" {
-				dir = args[i+1]
-			} else {
-				dir = filepath.Join(dir, args[i+1])
-			}
+			dir = chdir(dir, args[i+1])
 			i++
 		case globalValueFlags[a]:
 			i++
@@ -75,6 +71,30 @@ func subcommand(args []string) (int, string) {
 	}
 	return len(args), dir
 }
+
+// chdir is where git is after -C p from dir ("" for the working
+// directory): as git's own chdir, physical, so a symlink's .. is its
+// target's parent (#44). An empty p leaves it.
+func chdir(dir, p string) string {
+	if p == "" {
+		return dir
+	}
+	if !filepath.IsAbs(p) {
+		base := dir
+		if base == "" {
+			base, _ = os.Getwd()
+		}
+		p = filepath.Join(base, p)
+	}
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		return real
+	}
+	return p
+}
+
+// cloneShortValue are git clone's one-letter options taking a value, which
+// may be bundled (-qb main, or -bmain).
+const cloneShortValue = "bocuj"
 
 // cloneValueFlags are git clone's options that take the next argument as
 // their value.
@@ -101,6 +121,17 @@ func cloneArgs(args []string, dir string) []string {
 		if strings.HasPrefix(a, "-") {
 			if cloneValueFlags[a] {
 				i++
+			} else if !strings.HasPrefix(a, "--") {
+				// Bundled short options: a value-taking letter takes
+				// the rest of the word, or the next argument if last.
+				for j := 1; j < len(a); j++ {
+					if strings.IndexByte(cloneShortValue, a[j]) >= 0 {
+						if j == len(a)-1 {
+							i++
+						}
+						break
+					}
+				}
 			}
 			continue
 		}
@@ -114,8 +145,12 @@ func shortURL(a, dir string) string {
 	if !shortRepo.MatchString(a) {
 		return a
 	}
-	if _, err := os.Stat(filepath.Join(dir, a)); err == nil {
-		return a
+	// A local repository git would clone: the path, or the path with
+	// .git, as git looks for it.
+	for _, p := range []string{a, a + ".git"} {
+		if _, err := os.Stat(filepath.Join(dir, p)); err == nil {
+			return a
+		}
 	}
 	return "0g://" + strings.TrimSuffix(a, ".git")
 }

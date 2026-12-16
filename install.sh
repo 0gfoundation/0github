@@ -66,33 +66,48 @@ tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
 # are copied next to their targets first, then renamed into place, and the
 # previous 0git is kept until the helper is in too: a failure leaves the
 # folder's previous pair as it was, never a new 0git with an old helper.
+# Another installer at work on the same folder waits for this one (a lock
+# directory) and uses names of its own, so two upgrades at once leave one
+# whole release, not one program of each (#33).
 put() {
 	$2 mkdir -p "$1" 2>/dev/null || return 1
-	for p in 0git git-remote-0g; do
-		if ! { $2 cp "$tmp/$name/$p" "$1/.$p.new" && $2 chmod 755 "$1/.$p.new"; } 2>/dev/null; then
-			$2 rm -f "$1/.0git.new" "$1/.git-remote-0g.new" 2>/dev/null
+	lock="$1/.0git-install.lock"
+	tries=0
+	until $2 mkdir "$lock" 2>/dev/null; do
+		tries=$((tries + 1))
+		if [ "$tries" -ge "${ZEROGIT_LOCK_WAIT:-30}" ]; then # overridden by tests only
+			say "Another 0git install is running in $1 (if not, remove $lock)."
 			return 1
 		fi
+		sleep 1
 	done
+	n="$1/.0git.new.$$" h="$1/.git-remote-0g.new.$$" o="$1/.0git.old.$$"
+	putpair "$1" "$2"
+	ok=$?
+	$2 rm -f "$n" "$h" "$o" 2>/dev/null
+	$2 rmdir "$lock" 2>/dev/null
+	return $ok
+}
+
+# putpair does put's work in $1 under its lock, with its names $n, $h, $o.
+putpair() {
+	if ! { $2 cp "$tmp/$name/0git" "$n" && $2 chmod 755 "$n" &&
+		$2 cp "$tmp/$name/git-remote-0g" "$h" && $2 chmod 755 "$h"; } 2>/dev/null; then
+		return 1
+	fi
 	had=""
 	if [ -e "$1/0git" ]; then
-		if ! $2 mv -f "$1/0git" "$1/.0git.old" 2>/dev/null; then
-			$2 rm -f "$1/.0git.new" "$1/.git-remote-0g.new" 2>/dev/null
-			return 1
-		fi
+		$2 mv -f "$1/0git" "$o" 2>/dev/null || return 1
 		had=1
 	fi
-	if $2 mv -f "$1/.0git.new" "$1/0git" 2>/dev/null &&
-		$2 mv -f "$1/.git-remote-0g.new" "$1/git-remote-0g" 2>/dev/null; then
-		$2 rm -f "$1/.0git.old" 2>/dev/null
+	if $2 mv -f "$n" "$1/0git" 2>/dev/null && $2 mv -f "$h" "$1/git-remote-0g" 2>/dev/null; then
 		return 0
 	fi
 	if [ -n "$had" ]; then
-		$2 mv -f "$1/.0git.old" "$1/0git" 2>/dev/null
+		$2 mv -f "$o" "$1/0git" 2>/dev/null
 	else
 		$2 rm -f "$1/0git" 2>/dev/null
 	fi
-	$2 rm -f "$1/.0git.new" "$1/.git-remote-0g.new" 2>/dev/null
 	return 1
 }
 

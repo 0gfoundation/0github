@@ -17,6 +17,9 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 )
 
 // ErrNotFound is a blob, stream or key the store does not hold for this
@@ -72,6 +75,14 @@ type Tx interface {
 // StreamID names a KV stream: on 0G, the first 16 bytes of
 // keccak256(creating key's address ‖ name).
 type StreamID [16]byte
+
+// StreamIDFor is the id of the stream the key at address creates as name,
+// known before it is created.
+func StreamIDFor(address, name string) StreamID {
+	var id StreamID
+	copy(id[:], crypto.Keccak256(common.HexToAddress(address).Bytes(), []byte(name)))
+	return id
+}
 
 func (s StreamID) String() string { return hex.EncodeToString(s[:]) }
 

@@ -161,7 +161,8 @@ type issueData struct {
 	Body       template.HTML
 	Events     []eventView
 	Base       string
-	Editing    string // "issue", a comment's seq, or ""
+	Editing    string      // "issue", a comment's seq, or ""
+	Draft      *issueDraft // an edit refused for a conflict, for the editor
 	CanComment bool
 	CanClose   bool
 	CanEdit    bool // the issue
@@ -256,6 +257,7 @@ func (s *Server) uiIssue(w http.ResponseWriter, r *http.Request, b *browse, pg p
 		Body:     issueHTML(base, is.Body),
 		Base:     base,
 		Editing:  r.URL.Query().Get("edit"),
+		Draft:    s.draftFor(r, me, b.rp.Name, n),
 		CanClose: me != "" && (me == is.Author || role >= repo.RoleWriter),
 		CanEdit:  me != "" && (me == is.Author || role >= repo.RoleAdmin),
 		CanLock:  role >= repo.RoleAdmin,
@@ -465,7 +467,7 @@ func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []str
 					setTitle = title != wasTitle
 					setBody = textHash(body) != wasBody
 					if (setTitle && is.Title != wasTitle) || (setBody && textHash(is.Body) != wasBody) {
-						return nil, errors.New("this issue was edited since you opened it: reload to see the change, then edit again")
+						return nil, errEditConflict
 					}
 				}
 				var evs []repo.IssueEvent
@@ -541,6 +543,15 @@ func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []str
 	case errors.Is(err, errNoAction):
 		http.NotFound(w, r)
 		return
+	case errors.Is(err, errEditConflict):
+		// The edit is refused, not lost: its text is kept for the editor,
+		// reopened on the current version (#60).
+		s.drafts.Store(draftKey(me, t.name, n), issueDraft{
+			Title: strings.TrimSpace(r.PostFormValue("title")), Body: normalizeText(r.PostFormValue("body")), At: s.now(),
+		})
+		flash(w, "err", userMessage(err))
+		http.Redirect(w, r, back+"?edit=issue", http.StatusSeeOther)
+		return
 	case err != nil:
 		flash(w, "err", userMessage(err))
 	default:
@@ -553,6 +564,46 @@ func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []str
 }
 
 var errNoAction = errors.New("no such action")
+
+// errEditConflict refuses an edit of fields someone changed since the
+// form was opened.
+var errEditConflict = errors.New("this issue was edited since you opened it: your text is kept in the editor below, beside the current version; save again to apply it")
+
+// issueDraft is an edit refused for a conflict, kept for its author's
+// editor for a while (on this instance).
+type issueDraft struct {
+	Title, Body string
+	At          time.Time
+}
+
+const draftTTL = 30 * time.Minute
+
+func draftKey(user, repoName string, n int) string {
+	return fmt.Sprintf("%s|%s|%d", user, repoName, n)
+}
+
+// draftFor is the signed-in person's kept draft of issue n, when the page
+// opens the issue's editor.
+func (s *Server) draftFor(r *http.Request, me, repoName string, n int) *issueDraft {
+	if me == "" || r.URL.Query().Get("edit") != "issue" {
+		return nil
+	}
+	return s.takeDraft(me, repoName, n)
+}
+
+// takeDraft returns and forgets the person's kept draft of issue n, if
+// one is young enough.
+func (s *Server) takeDraft(user, repoName string, n int) *issueDraft {
+	v, ok := s.drafts.LoadAndDelete(draftKey(user, repoName, n))
+	if !ok {
+		return nil
+	}
+	d := v.(issueDraft)
+	if s.now().Sub(d.At) > draftTTL {
+		return nil
+	}
+	return &d
+}
 
 // textHash identifies a text an edit form showed, without sending it
 // back in full.

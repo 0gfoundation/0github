@@ -67,6 +67,7 @@ func init() {
 		"join":      func(a, b string) string { return strings.TrimPrefix(a+"/"+b, "/") },
 		"pe":        pathEscape,
 		"textHash":  textHash,
+		"hasPrefix": strings.HasPrefix,
 		"crumbs":    crumbs,
 		"inc":       func(i int) int { return i + 1 },
 		"dec":       func(i int) int { return i - 1 },
@@ -400,16 +401,20 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request) (*browse, bool) {
 			rv.Head = rv.Branches[0]
 		} else {
 			// No branch: a repository of tags only opens on its last
-			// tag by name, rather than show as empty (#69).
+			// tag by name that is a commit (a tag may name a file),
+			// rather than show as empty (#69).
 			var tags []string
 			for name := range st.Refs {
 				if t, ok := strings.CutPrefix(name, "refs/tags/"); ok {
 					tags = append(tags, t)
 				}
 			}
-			if len(tags) > 0 {
-				sort.Strings(tags)
-				rv.Head = tags[len(tags)-1]
+			sort.Sort(sort.Reverse(sort.StringSlice(tags)))
+			for _, tag := range tags {
+				if _, err := g.Peel(st.Refs["refs/tags/"+tag].OID); err == nil {
+					rv.Head = "refs/tags/" + tag
+					break
+				}
 			}
 		}
 	}
@@ -440,9 +445,14 @@ func (b *browse) resolve(rest string) (ref, commit, p string, ok bool) {
 		default:
 			continue
 		}
-		// ...which its full name still reaches: refs/tags/v1 (#68).
+		// ...which its full name still reaches: refs/tags/v1 (#68). A
+		// full name wins over a short one of the same length (a branch
+		// named refs/tags/v1), whatever order the refs come in.
 		for _, name := range []string{short, full} {
-			if name != "" && (rest == name || strings.HasPrefix(rest, name+"/")) && len(name) > len(best) {
+			if name == "" || (rest != name && !strings.HasPrefix(rest, name+"/")) {
+				continue
+			}
+			if len(name) > len(best) || (len(name) == len(best) && name == full) {
 				best, bestOID = name, e.OID
 			}
 		}
@@ -640,6 +650,11 @@ type treeData struct {
 func (s *Server) uiRepo(w http.ResponseWriter, r *http.Request) {
 	b, ok := s.open(w, r)
 	if !ok {
+		return
+	}
+	if !b.rv.Empty && b.rv.Head == "" {
+		// Refs, but none to open (tags of files only): list them.
+		http.Redirect(w, r, "/"+b.rp.Name+"/-/refs", http.StatusSeeOther)
 		return
 	}
 	if b.rv.Empty || b.rv.Head == "" {
@@ -904,7 +919,8 @@ func (s *Server) uiCommit(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, http.StatusOK, "commit.html", pg)
 }
 
-// gitHeader is the line diff-tree starts change c's patch with.
+// gitHeader is the line diff-tree starts change c's patch with, its
+// paths quoted as git quotes them (#66).
 func gitHeader(c gitx.Change) string {
 	old, new := c.Old, c.New
 	if old == "" {
@@ -913,7 +929,47 @@ func gitHeader(c gitx.Change) string {
 	if new == "" {
 		new = old
 	}
-	return "diff --git a/" + old + " b/" + new
+	return "diff --git " + gitQuote("a/"+old) + " " + gitQuote("b/"+new)
+}
+
+// gitQuote is git's C-style quoting of a path (quote_c_style, with
+// core.quotePath off): left as is unless it holds a control character, a
+// double quote or a backslash; then in double quotes, those escaped.
+func gitQuote(p string) string {
+	if !strings.ContainsFunc(p, func(r rune) bool { return r < 0x20 || r == '"' || r == '\\' || r == 0x7f }) {
+		return p
+	}
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(p); i++ {
+		switch c := p[i]; c {
+		case '"', '\\':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		case '\a':
+			b.WriteString(`\a`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\v':
+			b.WriteString(`\v`)
+		case '\f':
+			b.WriteString(`\f`)
+		case '\r':
+			b.WriteString(`\r`)
+		default:
+			if c < 0x20 || c == 0x7f {
+				fmt.Fprintf(&b, `\%03o`, c)
+			} else {
+				b.WriteByte(c)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // fileOf is the shown file for change c of commit oid, whose first parent

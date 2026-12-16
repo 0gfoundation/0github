@@ -811,3 +811,56 @@ func TestGatewayRepack(t *testing.T) {
 	}
 	cloneMatches("app", app)
 }
+
+// Issue #43: git push --force-with-lease rewrites a ref only from the
+// value the pusher expects. A stale lease is refused ("stale info"), a
+// current one lands, in direct mode and through a gateway.
+func TestForceWithLease(t *testing.T) {
+	check := func(t *testing.T, git func(dir string, args ...string) string, try func(dir string, args ...string) (string, error), root, url string, commit func(dir, file, content string)) {
+		a, b := filepath.Join(root, "la"), filepath.Join(root, "lb")
+		git(root, "init", "-q", "-b", "main", a)
+		commit(a, "f", "1\n")
+		git(a, "remote", "add", "origin", url)
+		git(a, "push", "-q", "-u", "origin", "main")
+		git(root, "clone", "-q", url, b)
+		// a moves main; b's lease (what it last fetched) is stale.
+		commit(a, "f", "2\n")
+		git(a, "push", "-q")
+		moved := git(a, "rev-parse", "HEAD")
+		git(b, "commit", "-q", "--amend", "-m", "rewritten")
+		out, err := try(b, "push", "--force-with-lease")
+		if err == nil || !strings.Contains(out, "stale info") {
+			t.Fatalf("a stale lease was not refused: %v\n%s", err, out)
+		}
+		if got := strings.Fields(git(a, "ls-remote", "origin", "refs/heads/main"))[0]; got != moved {
+			t.Fatalf("main moved to %s under a stale lease", got)
+		}
+		// With the lease brought up to date, the rewrite lands.
+		git(b, "fetch", "-q")
+		out, err = try(b, "push", "--force-with-lease")
+		if err != nil {
+			t.Fatalf("a current lease was refused: %v\n%s", err, out)
+		}
+		if got := strings.Fields(git(a, "ls-remote", "origin", "refs/heads/main"))[0]; got != git(b, "rev-parse", "HEAD") {
+			t.Fatal("the leased rewrite did not land")
+		}
+		// An explicit lease naming the wrong value is refused too.
+		git(b, "commit", "-q", "--amend", "-m", "again")
+		if out, err := try(b, "push", "--force-with-lease=main:"+moved); err == nil || !strings.Contains(out, "stale info") {
+			t.Fatalf("an explicit wrong lease was not refused: %v\n%s", err, out)
+		}
+	}
+	t.Run("direct", func(t *testing.T) {
+		h := newHarness(t)
+		check(t, h.git, h.try, h.root, "0g://alice/lease", h.commit)
+	})
+	t.Run("gateway", func(t *testing.T) {
+		h := newHarness(t)
+		gw := h.startGateway()
+		alice := h.newUser("alice", gw, "acct-acme")
+		alice.og("org", "create", "acme")
+		alice.og("repo", "create", "0g://acme/lease")
+		try := func(dir string, args ...string) (string, error) { return alice.try(dir, "git", args...) }
+		check(t, alice.git, try, h.root, "0g://acme/lease", alice.commit)
+	})
+}

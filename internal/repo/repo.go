@@ -112,6 +112,10 @@ type RefUpdate struct {
 	Old   string // the value the pusher saw; "" if absent
 	New   string // "" deletes
 	Force bool
+	// Lease, with Force, keeps the compare-and-swap on Old: a forced
+	// update only from the value the pusher saw (git push
+	// --force-with-lease), refused with "stale info" otherwise (#43).
+	Lease bool
 	// Signed, when set, is the pusher's own signed statement of this
 	// update (a gateway pushes on users' behalf); otherwise Repo.Signer
 	// signs, if set.
@@ -496,6 +500,9 @@ func (r *Repo) applyRef(ctx context.Context, tx store.Tx, pack *PackEntry, u Ref
 			return Result{}, fmt.Errorf("repo: %s: %w", key, err)
 		}
 		curOID = e.OID
+	}
+	if u.Force && u.Lease && curOID != u.Old {
+		return Result{u.Name, "stale info"}, nil
 	}
 	if !u.Force && curOID != u.Old {
 		return Result{u.Name, "fetch first"}, nil

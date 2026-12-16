@@ -283,3 +283,28 @@ func TestRefNameConflicts(t *testing.T) {
 		})
 	}
 }
+
+// Issue #43: a leased forced update keeps the compare-and-swap on Old, so
+// it is refused ("stale info") once the ref moved, unlike a plain force.
+func TestLeasedForce(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/main", New: a}})
+	r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/main", Old: a, New: b}}) // moved meanwhile
+	res, _ := r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/main", Old: a, New: c, Force: true, Lease: true}})
+	if res[0].Err != "stale info" {
+		t.Fatalf("a stale lease: %v", res)
+	}
+	res, _ = r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/main", Old: b, New: c, Force: true, Lease: true}})
+	if res[0].Err != "" {
+		t.Fatalf("a current lease: %v", res)
+	}
+	res, _ = r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/new", New: a, Force: true, Lease: true}})
+	if res[0].Err != "" {
+		t.Fatalf("a lease that the ref is absent: %v", res)
+	}
+	res, _ = r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/main", Old: a, New: b, Force: true}})
+	if res[0].Err != "" {
+		t.Fatalf("a plain force: %v", res)
+	}
+}

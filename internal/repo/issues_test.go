@@ -108,3 +108,55 @@ func TestGuardRefusesEveryWrite(t *testing.T) {
 		t.Fatalf("a refused write changed the store: %d keys, then %d", len(before), len(after))
 	}
 }
+
+// writeBetweenKV runs fn once, after the first Read of an issue key and
+// before the timeline's Scan: a write landing between the two reads.
+type writeBetweenKV struct {
+	store.KV
+	once sync.Once
+	fn   func()
+	read bool
+}
+
+func (k *writeBetweenKV) Read(ctx context.Context, key []byte) ([]byte, bool, error) {
+	k.read = true
+	return k.KV.Read(ctx, key)
+}
+
+func (k *writeBetweenKV) Scan(ctx context.Context, prefix []byte) ([]store.KeyValue, error) {
+	if k.read {
+		k.once.Do(k.fn)
+	}
+	return k.KV.Scan(ctx, prefix)
+}
+
+// Issue #61: a comment committed between the read of an issue and the
+// scan of its timeline does not mix the two: the issue is read again, and
+// its Seq is its timeline's last entry.
+func TestIssueReadConsistent(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	n, err := r.OpenIssue(ctx, a, "issue", "body", allow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comment := func() {
+		err := r.UpdateIssue(ctx, n, func(tx store.Tx, is *Issue) ([]IssueEvent, error) {
+			return []IssueEvent{{Kind: EventComment, Author: a, Body: "hi"}}, nil
+		})
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	comment()
+	kv := &writeBetweenKV{KV: r.KV, fn: comment}
+	reader := *r
+	reader.KV = kv
+	is, evs, err := reader.Issue(ctx, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 2 || is.Seq != evs[len(evs)-1].Seq {
+		t.Fatalf("issue Seq %d with %d events (last %d)", is.Seq, len(evs), evs[len(evs)-1].Seq)
+	}
+}

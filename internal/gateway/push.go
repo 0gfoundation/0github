@@ -371,7 +371,7 @@ func (s *Server) orphanMistimed(ctx context.Context, r *http.Request, bodySHA st
 // rewrite: a fast-forward keeps its compare-and-swap, so it can never land
 // on a ref that moved since the pusher listed it.
 func (s *Server) checkUpdate(g *gitx.Git, name, signer, packSHA string, bases []string, wu WireUpdate, arrival time.Time) (repo.RefUpdate, bool, string) {
-	u := repo.RefUpdate{Name: wu.Ref, Old: wu.Old, New: wu.New, Force: wu.Force, Signed: wu.Signed}
+	u := repo.RefUpdate{Name: wu.Ref, Old: wu.Old, New: wu.New, Force: wu.Force, Lease: wu.Lease, Signed: wu.Signed}
 	if !strings.HasPrefix(u.Name, "refs/") {
 		return u, false, "bad ref name"
 	}
@@ -411,7 +411,7 @@ func (s *Server) checkUpdate(g *gitx.Git, name, signer, packSHA string, bases []
 		return u, false, "non-fast-forward"
 	}
 	if !rewrite {
-		u.Force = false
+		u.Force, u.Lease = false, false // the compare-and-swap holds anyway
 	}
 	return u, rewrite, ""
 }

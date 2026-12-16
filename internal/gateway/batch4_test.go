@@ -1,0 +1,92 @@
+package gateway
+
+import (
+	"context"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/0gfoundation/0github/internal/repo"
+)
+
+// Issue #71: the homepage's quick start names this site in 0git login,
+// which fails on a fresh computer without -gateway.
+func TestHomeQuickStartNamesGateway(t *testing.T) {
+	w := newWebRig(t)
+	_, body := newBrowser(t, w.srv.URL).get("/")
+	if !strings.Contains(body, "0git login -gateway "+w.srv.URL) {
+		t.Fatalf("quick start lacks the gateway:\n%s", body)
+	}
+}
+
+// Issue #62: a comment posted with "close" on an issue someone closed
+// meanwhile (a stale page) is kept, the issue stays closed, and no error
+// is shown; one without the right to close is still refused.
+func TestCloseAlreadyClosedKeepsComment(t *testing.T) {
+	w := newWebRig(t)
+	w.alice.Create(context.Background(), "public")
+	alice := newBrowser(t, w.srv.URL)
+	alice.signIn(w.aliceK)
+	post(t, alice, "/alice/app/-/issues", url.Values{"title": {"Bug"}, "body": {"b"}})
+	post(t, alice, "/alice/app/-/issues/1/close", nil)
+	post(t, alice, "/alice/app/-/issues/1/comment", url.Values{"body": {"Closing: fixed."}, "close": {"1"}})
+	if fl := flashOf(t, alice, "/alice/app/-/issues/1"); strings.Contains(fl, "close or reopen an issue") {
+		t.Fatalf("an error for a stale close: %q", fl)
+	}
+	is, evs, _ := w.issue(t, 1)
+	if is.IsOpen() || len(evs) != 2 || evs[1].Kind != repo.EventComment || evs[1].Body != "Closing: fixed." {
+		t.Fatalf("after a stale close: %+v %+v", is, evs)
+	}
+	// Reopening an open issue, likewise.
+	post(t, alice, "/alice/app/-/issues/1/reopen", nil)
+	post(t, alice, "/alice/app/-/issues/1/comment", url.Values{"body": {"Reopening."}, "reopen": {"1"}})
+	if is, evs, _ := w.issue(t, 1); !is.IsOpen() || evs[len(evs)-1].Body != "Reopening." {
+		t.Fatalf("after a stale reopen: %+v %+v", is, evs)
+	}
+	// Bob may not close alice's issue: his comment with close is refused.
+	bob := newBrowser(t, w.srv.URL)
+	bob.signIn(w.bobK)
+	post(t, bob, "/alice/app/-/issues/1/comment", url.Values{"body": {"x"}, "close": {"1"}})
+	if fl := flashOf(t, bob, "/alice/app/-/issues/1"); !strings.Contains(fl, "close or reopen an issue") {
+		t.Fatalf("bob closed: %q", fl)
+	}
+}
+
+// Issue #60: two edit forms opened on the same issue. Each writes only the
+// fields its person changed; a field changed meanwhile by the other is
+// refused, not reverted; a form without the shown values (an older page)
+// writes as before.
+func TestConcurrentIssueEdits(t *testing.T) {
+	w := newWebRig(t)
+	w.alice.Create(context.Background(), "public")
+	alice := newBrowser(t, w.srv.URL)
+	alice.signIn(w.aliceK)
+	post(t, alice, "/alice/app/-/issues", url.Values{"title": {"Title"}, "body": {"Body"}})
+	_, page := alice.get("/alice/app/-/issues/1?edit=issue")
+	wantIn(t, page, `name="was_title" value="Title"`, `name="was_body" value="`+textHash("Body")+`"`)
+	shown := url.Values{"was_title": {"Title"}, "was_body": {textHash("Body")}}
+	edit := func(title, body string) string {
+		v := url.Values{"title": {title}, "body": {body}}
+		for k, x := range shown {
+			v[k] = x
+		}
+		post(t, alice, "/alice/app/-/issues/1/edit", v)
+		return flashOf(t, alice, "/alice/app/-/issues/1")
+	}
+	edit("New title", "Body") // the first form: a new title
+	edit("Title", "New body") // the second, stale: a new body only
+	is, _, _ := w.issue(t, 1)
+	if is.Title != "New title" || is.Body != "New body" {
+		t.Fatalf("after two edits: %q %q", is.Title, is.Body)
+	}
+	if fl := edit("Third title", "Body"); !strings.Contains(fl, "edited since you opened it") {
+		t.Fatalf("a stale title edit over a newer title: %q", fl)
+	}
+	if is, _, _ := w.issue(t, 1); is.Title != "New title" {
+		t.Fatalf("the newer title was reverted: %q", is.Title)
+	}
+	post(t, alice, "/alice/app/-/issues/1/edit", url.Values{"title": {"Old form"}, "body": {"Old body"}})
+	if is, _, _ := w.issue(t, 1); is.Title != "Old form" || is.Body != "Old body" {
+		t.Fatalf("an older form's edit: %q %q", is.Title, is.Body)
+	}
+}

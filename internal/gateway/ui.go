@@ -66,6 +66,7 @@ func init() {
 		"size":      humanSize,
 		"join":      func(a, b string) string { return strings.TrimPrefix(a+"/"+b, "/") },
 		"pe":        pathEscape,
+		"textHash":  textHash,
 		"crumbs":    crumbs,
 		"inc":       func(i int) int { return i + 1 },
 		"dec":       func(i int) int { return i - 1 },

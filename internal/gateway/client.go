@@ -291,24 +291,42 @@ func (c *Client) AdminRepack(ctx context.Context, prune, sweep bool, log io.Writ
 		}
 	}
 	r.Due = nil
-	if !sweep || c.Uploads == nil || len(due) == 0 {
-		return r, nil
+	// From here the repack is committed (or was not needed): what fails is
+	// the cleanup, reported with the result, not instead of it (#51).
+	var problems []string
+	if r.CleanupError != "" {
+		problems = append(problems, r.CleanupError)
 	}
-	var deleted []string
-	for _, d := range due {
-		if err := c.Uploads.Delete(ctx, d); err != nil && !errors.Is(err, store.ErrNotFound) {
-			fmt.Fprintf(log, "repack %s: delete %.12s: %v\n", c.name, d, err)
-			continue
+	if sweep && c.Uploads != nil && len(due) > 0 {
+		var deleted []string
+		for _, d := range due {
+			if err := c.Uploads.Delete(ctx, d); err != nil && !errors.Is(err, store.ErrNotFound) {
+				problems = append(problems, fmt.Sprintf("delete %.12s: %v", d, err))
+				continue
+			}
+			deleted = append(deleted, d)
 		}
-		deleted = append(deleted, d)
+		if len(deleted) > 0 {
+			if err := c.postJSON(ctx, c.repoPath("/forget"), ForgetRequest{IDs: deleted}); err != nil {
+				problems = append(problems, fmt.Sprintf("forget the %d deleted pack(s): %v", len(deleted), err))
+			} else {
+				fmt.Fprintf(log, "repack %s: deleted %d replaced or orphaned pack(s)\n", c.name, len(deleted))
+			}
+		}
 	}
-	if len(deleted) > 0 {
-		if err := c.postJSON(ctx, c.repoPath("/forget"), ForgetRequest{IDs: deleted}); err != nil {
-			return nil, err
-		}
-		fmt.Fprintf(log, "repack %s: deleted %d replaced or orphaned pack(s)\n", c.name, len(deleted))
+	if len(problems) > 0 {
+		return r, &CleanupError{Problems: problems}
 	}
 	return r, nil
+}
+
+// CleanupError is an admin repack that was committed (or not needed), whose
+// cleanup of replaced packs then failed in part: the result is returned
+// beside it. Nothing is lost; the next maintenance or repack retries.
+type CleanupError struct{ Problems []string }
+
+func (e *CleanupError) Error() string {
+	return "the repack is done, but cleaning up after it failed (a later repack retries): " + strings.Join(e.Problems, "; ")
 }
 
 // storePrepared stores a prepared merged pack with the caller's key and

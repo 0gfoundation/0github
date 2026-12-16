@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 
@@ -306,5 +307,25 @@ func TestLeasedForce(t *testing.T) {
 	res, _ = r.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/heads/main", Old: a, New: b, Force: true}})
 	if res[0].Err != "" {
 		t.Fatalf("a plain force: %v", res)
+	}
+}
+
+// Issue #42: a repository with tags only (no HEAD, and in direct mode no
+// ACL) is listed, so repack -all reaches it; one whose refs and packs are
+// all gone is not.
+func TestNamesTagOnly(t *testing.T) {
+	ctx := context.Background()
+	s, err := local.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tags := &Repo{Name: "ns/tags", KV: s.Default(), Blobs: s}
+	tags.Push(ctx, 0, &PackEntry{ID: "p1"}, []RefUpdate{{Name: "refs/tags/v1", New: a}})
+	gone := &Repo{Name: "ns/gone", KV: s.Default(), Blobs: s}
+	gone.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/tags/v1", New: a}})
+	gone.Push(ctx, 0, nil, []RefUpdate{{Name: "refs/tags/v1", Old: a}})
+	names, err := Names(ctx, s.Default())
+	if err != nil || !slices.Contains(names, "ns/tags") || slices.Contains(names, "ns/gone") {
+		t.Fatalf("names: %v %v", names, err)
 	}
 }

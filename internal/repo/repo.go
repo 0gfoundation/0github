@@ -717,7 +717,9 @@ func (r *Repo) branchesLeft(ctx context.Context, tx store.Tx, updates []RefUpdat
 }
 
 // Names lists every repository in the stream: those with a HEAD (a branch
-// was pushed) or an ACL (made through a gateway).
+// was pushed), an ACL (made through a gateway), or any ref or pack, live
+// or retired: a repository of tags only has no HEAD, and in direct mode no
+// ACL, but is one (#42).
 func Names(ctx context.Context, kv store.KV) ([]string, error) {
 	kvs, err := kv.Scan(ctx, []byte("r/"))
 	if err != nil {
@@ -726,8 +728,11 @@ func Names(ctx context.Context, kv store.KV) ([]string, error) {
 	var names []string
 	for _, e := range kvs {
 		name, seg, _ := split(string(e.Key))
-		if (seg == "HEAD" || seg == "acl") && !slices.Contains(names, name) {
-			names = append(names, name)
+		switch seg {
+		case "HEAD", "acl", "ref", "pack", "retired":
+			if !slices.Contains(names, name) {
+				names = append(names, name)
+			}
 		}
 	}
 	return names, nil

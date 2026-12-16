@@ -204,6 +204,10 @@ type RepackResponse struct {
 	Skipped  string          `json:"skipped,omitempty"`
 	Prepared *Prepared       `json:"prepared,omitempty"`
 	Due      []string        `json:"due,omitempty"`
+	// CleanupError says the repack is committed, but finding or claiming
+	// what is due for deletion failed (#51): nothing is lost, the next
+	// maintenance or repack retries.
+	CleanupError string `json:"cleanup_error,omitempty"`
 }
 
 // Prepared is a merged pack the gateway built (and sealed, for a private

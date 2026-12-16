@@ -3,9 +3,14 @@ package local
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/0gfoundation/0github/internal/store"
 )
@@ -90,5 +95,48 @@ func TestReadIsExact(t *testing.T) {
 	other := store.On(s, store.StreamID{1})
 	if _, found, _ := other.Read(ctx, []byte("n/10")); found {
 		t.Fatal("streams share keys")
+	}
+}
+
+// Issue #49: a Delete that runs while a Put has placed the blob's file
+// and not yet recorded its upload leaves the two together: it waits for
+// the Put, then takes out both the record and the file. (Before, it took
+// out the earlier record, the Put recorded its upload, and the Delete
+// then removed the file: recorded, but gone.)
+func TestDeleteDuringPut(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, _ := crypto.GenerateKey()
+	path := filepath.Join(t.TempDir(), "blob")
+	os.WriteFile(path, []byte("content"), 0o644)
+	id, err := s.As(k).Put(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted := make(chan error, 1)
+	racer := *s
+	racer.putPlaced = func() {
+		go func() { deleted <- s.As(k).Delete(ctx, id) }()
+		select { // give the Delete time to run, if nothing holds it
+		case err := <-deleted:
+			deleted <- err
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	if _, err := racer.As(k).Put(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-deleted; err != nil {
+		t.Fatal(err)
+	}
+	// The record itself (Uploaders hides it when the file is gone).
+	var up []string
+	s.layout(func(d *layoutData) (bool, error) { up = d.Uploads[id]; return false, nil })
+	_, statErr := os.Stat(s.blobPath(id))
+	if (len(up) > 0) != (statErr == nil) {
+		t.Fatalf("recorded uploaders %v, file: %v", up, statErr)
 	}
 }

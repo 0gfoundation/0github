@@ -207,6 +207,10 @@ func (s *Server) flashSetUp(ctx context.Context, w http.ResponseWriter, z *zgSes
 // owns it and the owner's principal administers it; the key makes the
 // gateway's principal a writer, and is revoked.
 func (s *Server) setUpStorage(ctx context.Context, z *zgSession, name string) error {
+	// One set-up of a name at a time here: two at once would each make a
+	// stream, and only one be recorded (#56).
+	unlock := s.lock("setup/" + name)
+	defer unlock()
 	rec, err := s.registry().Lookup(ctx, name)
 	if err != nil {
 		return err
@@ -250,9 +254,19 @@ func (s *Server) setUpStorage(ctx context.Context, z *zgSession, name string) er
 	if err != nil {
 		return err
 	}
-	stream, err := agent.CreateStream(ctx, "0github/"+name)
-	if err != nil {
-		return err
+	defer closeAgent(agent)
+	stream := rec.Made
+	if stream.IsZero() {
+		if stream, err = agent.CreateStream(ctx, "0github/"+name); err != nil {
+			return err
+		}
+		// Recorded before the steps that may fail, so a retry finishes
+		// with this stream rather than make another (#56).
+		if err := s.registry().Made(ctx, name, stream); err != nil {
+			return err
+		}
+	} else {
+		s.logf("set up %s: finishing with stream %s, made by an earlier attempt", name, stream)
 	}
 	if s.Principal != "" {
 		if err := agent.GrantWriter(ctx, stream, s.Principal); err != nil {

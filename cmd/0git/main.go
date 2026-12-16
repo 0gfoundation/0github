@@ -256,14 +256,13 @@ func gatewayRepack(ctx context.Context, url string, urls []string, prune, sweep 
 				}
 				r, err := c.AdminRepack(ctx, prune, sweep, os.Stderr)
 				switch {
-				case err != nil:
-					return err
+				case r == nil:
 				case r.Skipped != "":
 					fmt.Fprintf(os.Stderr, "repack %s: skipped: %s\n", name, r.Skipped)
 				case r.Pack != nil:
 					fmt.Fprintf(os.Stderr, "repack %s: %d pack(s) -> %.12s (%d objects, %d bytes)\n", name, r.Merged, r.Pack.ID, r.Pack.Objects, r.Pack.Size)
 				}
-				return nil
+				return err // with r set, the cleanup's (#51)
 			}()
 		}
 		if err != nil {

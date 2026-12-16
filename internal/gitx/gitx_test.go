@@ -349,3 +349,37 @@ func TestChanges(t *testing.T) {
 		t.Fatalf("root commit: %q", got)
 	}
 }
+
+// Issue #47: an .idx left without its .pack (an interrupted delete) does
+// not pass for the pack: indexing it again installs it whole.
+// Issue #48: the installed .pack is readable by others, as the .idx is,
+// whatever mode the download had.
+func TestIndexPackRepairsAndShares(t *testing.T) {
+	src, oids := repoWith(t, 2)
+	bare, err := InitBare(filepath.Join(t.TempDir(), "m.git"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pack := packOf(t, src, oids, nil)
+	os.Chmod(pack, 0o600) // as os.CreateTemp makes a download
+	if err := bare.IndexPack(pack); err != nil {
+		t.Fatal(err)
+	}
+	packs, _ := bare.Packs()
+	if len(packs) != 1 {
+		t.Fatalf("packs: %v", packs)
+	}
+	if fi, _ := os.Stat(packs[0]); fi.Mode().Perm()&0o044 != 0o044 {
+		t.Fatalf("installed pack mode %v", fi.Mode())
+	}
+	os.Remove(packs[0]) // the .idx stays
+	if err := bare.IndexPack(packOf(t, src, oids, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(packs[0]); err != nil {
+		t.Fatalf("the pack was not installed again: %v", err)
+	}
+	if err := bare.ConnectedTo(oids); err != nil {
+		t.Fatal(err)
+	}
+}

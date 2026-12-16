@@ -40,13 +40,11 @@ func loginCmd(args []string, stdout io.Writer) error {
 	if url == "" {
 		return fmt.Errorf("no gateway: pass -gateway https://<host> or set `git config --global zerog.gateway <url>`")
 	}
-	if *dir == "" {
-		base, err := os.UserConfigDir()
-		if err != nil {
-			return err
-		}
-		*dir = filepath.Join(base, "0github", "keys")
+	kd, err := keyDir(*dir)
+	if err != nil {
+		return err
 	}
+	*dir = kd
 	if err := os.MkdirAll(*dir, 0o700); err != nil {
 		return err
 	}
@@ -106,4 +104,19 @@ func unknownOutcome(err error, addr, pending, url, ns string) error {
 		"in your 0G account although 0github does not list it, so delete the file only once\n"+
 		"0G's account service shows the key revoked or never registered.",
 		err, addr, pending, url, ns, pending)
+}
+
+// keyDir is the folder login keeps keys in: -dir, else the user's config
+// folder's 0github/keys. It is absolute: the key's path goes in global git
+// config, read from anywhere, where a relative -dir resolves only from
+// where login ran (#58).
+func keyDir(dir string) (string, error) {
+	if dir == "" {
+		base, err := os.UserConfigDir()
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(base, "0github", "keys")
+	}
+	return filepath.Abs(dir)
 }

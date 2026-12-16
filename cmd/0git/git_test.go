@@ -51,3 +51,28 @@ func TestGitArgs(t *testing.T) {
 		}
 	}
 }
+
+// Issue #44, follow-up: bundled short options take their value as git
+// does; a local repository found as <path>.git stays local; -C through a
+// symlink moves as git's chdir does (physically).
+func TestGitArgsAsGitParses(t *testing.T) {
+	dir := t.TempDir()
+	work := filepath.Join(dir, "work")
+	os.MkdirAll(filepath.Join(work, "ns", "bare.git"), 0o755)
+	os.MkdirAll(filepath.Join(work, "nested"), 0o755)
+	os.MkdirAll(filepath.Join(work, "local", "repo"), 0o755)
+	link := filepath.Join(dir, "link")
+	os.Symlink(filepath.Join(work, "nested"), link)
+	for _, c := range []struct{ in, want []string }{
+		{[]string{"clone", "-qb", "main", "ns/repo"}, []string{"clone", "-qb", "main", "0g://ns/repo"}},
+		{[]string{"clone", "-bmain", "ns/repo"}, []string{"clone", "-bmain", "0g://ns/repo"}},
+		{[]string{"clone", "-qn", "ns/repo"}, []string{"clone", "-qn", "0g://ns/repo"}},
+		{[]string{"-C", work, "clone", "ns/bare", "dst"}, []string{"-C", work, "clone", "ns/bare", "dst"}},
+		{[]string{"-C", link, "-C", "..", "clone", "local/repo"}, []string{"-C", link, "-C", "..", "clone", "local/repo"}},
+		{[]string{"-C", "", "clone", "ns/repo"}, []string{"-C", "", "clone", "0g://ns/repo"}},
+	} {
+		if got := gitArgs(c.in); !slices.Equal(got, c.want) {
+			t.Errorf("gitArgs(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}

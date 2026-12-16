@@ -8,12 +8,14 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/0gfoundation/0github/internal/account"
 	"github.com/0gfoundation/0github/internal/org"
 	"github.com/0gfoundation/0github/internal/repo"
+	"github.com/0gfoundation/0github/internal/store"
 )
 
 // Namespaces from the web (design §12.5): a username, which names the
@@ -255,18 +257,9 @@ func (s *Server) setUpStorage(ctx context.Context, z *zgSession, name string) er
 		return err
 	}
 	defer closeAgent(agent)
-	stream := rec.Made
-	if stream.IsZero() {
-		if stream, err = agent.CreateStream(ctx, "0github/"+name); err != nil {
-			return err
-		}
-		// Recorded before the steps that may fail, so a retry finishes
-		// with this stream rather than make another (#56).
-		if err := s.registry().Made(ctx, name, stream); err != nil {
-			return err
-		}
-	} else {
-		s.logf("set up %s: finishing with stream %s, made by an earlier attempt", name, stream)
+	stream, err := s.madeStream(ctx, rec, agent, addr)
+	if err != nil {
+		return err
 	}
 	if s.Principal != "" {
 		if err := agent.GrantWriter(ctx, stream, s.Principal); err != nil {
@@ -278,6 +271,50 @@ func (s *Server) setUpStorage(ctx context.Context, z *zgSession, name string) er
 	}
 	s.logf("set up %s: stream %s of account %s", name, stream, a.ID)
 	return nil
+}
+
+// madeSetUpWait is how long a recorded stream that does not exist yet is
+// taken for another set-up still creating it.
+const madeSetUpWait = 10 * time.Minute
+
+// madeStream is the stream the reserved namespace rec is set up with, made
+// if need be by agent, the key at addr: the one an earlier set-up recorded
+// (Made) when it exists; else one whose id, known from the key, is
+// recorded (compare-and-set) before it is created, so nothing is ever
+// created that the registry does not name, and two set-ups at once settle
+// on one stream (#56).
+func (s *Server) madeStream(ctx context.Context, rec *org.Record, agent Agent, addr string) (store.StreamID, error) {
+	name := rec.Name
+	if !rec.Made.IsZero() {
+		_, err := s.Ledger.Stream(ctx, rec.Made)
+		switch {
+		case err == nil:
+			s.logf("set up %s: finishing with stream %s, made by an earlier attempt", name, rec.Made)
+			return rec.Made, nil
+		case !errors.Is(err, store.ErrNotFound):
+			return store.StreamID{}, err
+		case s.now().Sub(time.Unix(rec.MadeAt, 0)) < madeSetUpWait:
+			return store.StreamID{}, fmt.Errorf("%w: try again in a few minutes", org.ErrMadeChanged)
+		}
+		// Recorded long ago and never created: that set-up went away.
+	}
+	stream := store.StreamIDFor(addr, "0github/"+name)
+	if err := s.registry().Made(ctx, name, stream, rec.Made, s.now().Unix()); err != nil {
+		return store.StreamID{}, err
+	}
+	got, err := agent.CreateStream(ctx, "0github/"+name)
+	if err != nil {
+		// Not made (0G refused, say): the record goes, so a retry need
+		// not wait. Made after all (the answer was lost): it stays.
+		if _, serr := s.Ledger.Stream(context.WithoutCancel(ctx), stream); errors.Is(serr, store.ErrNotFound) {
+			s.registry().Made(context.WithoutCancel(ctx), name, store.StreamID{}, stream, s.now().Unix())
+		}
+		return store.StreamID{}, err
+	}
+	if got != stream {
+		return store.StreamID{}, fmt.Errorf("set up %s: the store made stream %s, not the expected %s", name, got, stream)
+	}
+	return stream, nil
 }
 
 // accountOf is the first of the person's 0G accounts that match.

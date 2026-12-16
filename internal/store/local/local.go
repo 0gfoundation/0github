@@ -159,7 +159,7 @@ func (s *Store) Whoami(ctx context.Context) (store.KeyInfo, error) {
 func (s *Store) CreateStream(ctx context.Context, name string) (store.StreamID, error) {
 	var id store.StreamID
 	caller := s.caller()
-	copy(id[:], crypto.Keccak256(common.HexToAddress(caller).Bytes(), []byte(name)))
+	id = store.StreamIDFor(caller, name)
 	err := s.layout(func(d *layoutData) (bool, error) {
 		me, err := d.whoami(caller)
 		if err != nil {
@@ -345,8 +345,11 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 		return fmt.Errorf("local: bad blob id %q", id)
 	}
 	caller := s.caller()
-	// The record and the file go under one lock, as Put's (#49).
-	return s.layout(func(d *layoutData) (bool, error) {
+	// The record and the file go under one lock, as Put's (#49). The file
+	// is moved aside there, and removed only once the record is written:
+	// if writing it fails, the file is put back, and the two still agree.
+	var tomb string
+	err := s.layout(func(d *layoutData) (bool, error) {
 		changed := false
 		if caller != "" {
 			// A registered key deletes its account's copy; an unregistered
@@ -364,17 +367,36 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 			if len(d.Uploads[id]) > 0 {
 				return true, nil
 			}
-			delete(d.Uploads, id)
 		}
-		err := os.Remove(s.blobPath(id))
+		// The last copy, or a delete without a key (the blob outright):
+		// no uploader is left recorded, to come back with a later upload.
+		if _, had := d.Uploads[id]; had {
+			delete(d.Uploads, id)
+			changed = true
+		}
+		tomb = filepath.Join(s.dir, "blobs", ".del-"+id+"-"+strconv.FormatInt(time.Now().UnixNano(), 36))
+		err := os.Rename(s.blobPath(id), tomb)
 		if errors.Is(err, os.ErrNotExist) {
+			tomb = ""
 			if changed {
 				return true, nil
 			}
 			return false, fmt.Errorf("%w: blob %s", store.ErrNotFound, id)
 		}
-		return changed, err
+		if err != nil {
+			tomb = ""
+			return false, err
+		}
+		return changed, nil
 	})
+	if tomb != "" {
+		if err != nil {
+			os.Rename(tomb, s.blobPath(id)) // the record stands: so does the file
+		} else {
+			os.Remove(tomb)
+		}
+	}
+	return err
 }
 
 func validID(id string) bool {

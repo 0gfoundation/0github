@@ -71,9 +71,12 @@ repositories under
 - **Signed requests.** Every write, and every read of a private repository,
   carries `Authorization: 0G <address> <unix> <signature>`: a
   `personal_sign` over the method, path, time and SHA-256 of the body,
-  accepted within 5 minutes of the gateway's clock. A storage key signs as
-  the member it is linked to. Each ref update also carries the pusher's
-  signed statement, which the gateway checks and stores in the ref.
+  accepted within 5 minutes of the gateway's clock. A push is timed by its
+  arrival, so a large upload or a wait for the repository's lock does not
+  make it too old. A storage key signs as the member it is linked to. Each
+  ref update also carries the pusher's signed statement, which the gateway
+  checks and stores in the ref. A push refused only for its time still
+  has its uploaded pack recorded as an orphan, for maintenance to delete.
 - **Permissions are checked inside the push transaction.** The ACL and the
   pusher's membership are read in the same KV transaction that moves the
   refs. Once a member is removed, no push of theirs lands, including one

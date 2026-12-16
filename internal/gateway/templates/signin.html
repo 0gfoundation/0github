@@ -23,14 +23,14 @@
     <button class="btn primary">{{template "i-mail"}}Continue with email</button>
   </form>
   <div class="or">or</div>
-  <button class="btn" data-wallet style="width:100%">{{template "i-wallet"}}Continue with a wallet</button>
+  <button class="btn" data-wallet data-return="{{$d.Return}}" style="width:100%">{{template "i-wallet"}}Continue with a wallet</button>
   <p class="signin-err center" role="status"></p>
   <p class="muted small center" style="margin:6px 0 0">Already hold funds in 0G Pay on a wallet? Use that wallet the first time.</p>
   {{end}}
   {{else}}
   <h1>Sign in</h1>
   <p class="sub">Sign in with your wallet.</p>
-  <button class="btn primary" data-wallet style="width:100%">{{template "i-wallet"}}Sign in with wallet</button>
+  <button class="btn primary" data-wallet data-return="{{$d.Return}}" style="width:100%">{{template "i-wallet"}}Sign in with wallet</button>
   <p class="signin-err center" role="status"></p>
   {{end}}
 </div>

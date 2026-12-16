@@ -72,6 +72,7 @@ type acct struct {
 	micros  int64
 	linked  bool
 	read    bool
+	other   string // set: Pay bills only this other product, not storage
 }
 
 type topup struct {
@@ -190,6 +191,14 @@ func (f *Fake) SetMicros(accountID string, micros int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.accounts[accountID].micros = micros
+}
+
+// OnlyOther makes Pay bill an account for product alone, not storage: its
+// balances list no storage entry.
+func (f *Fake) OnlyOther(accountID, product string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.accounts[accountID].other = product
 }
 
 // Pay marks a top-up paid: Pay credits its account.
@@ -400,7 +409,11 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			a.linked = true
-			answer(w, 200, map[string]any{"balances": []account.Balance{{Product: "storage", SpendableMicros: a.micros,
+			product := "storage"
+			if a.other != "" {
+				product = a.other
+			}
+			answer(w, 200, map[string]any{"balances": []account.Balance{{Product: product, SpendableMicros: a.micros,
 				LiveMicros: a.micros, ReadAt: time.Now().Unix(), Linked: true}}})
 		case (segs[3] == "invitations" || segs[3] == "members" || segs[3] == "services") && a.Kind == "personal":
 			refuse(w, 409, "personal_account")

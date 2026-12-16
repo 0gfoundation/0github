@@ -184,6 +184,9 @@ type loginRequest struct {
 	Nonce     string `json:"nonce"`
 	Message   string `json:"message"`
 	Signature string `json:"signature"`
+	// Return is where the sign-in page was asked to go back to (a device
+	// pairing, an invitation): kept as the email sign-in keeps it (#72).
+	Return string `json:"return,omitempty"`
 }
 
 func (s *Server) readAuthJSON(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -257,7 +260,11 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setSession(w, r, addr, now)
 	s.logf("sign-in %s", addr)
-	s.reply(w, map[string]string{"address": addr}, nil)
+	resp := map[string]string{"address": addr}
+	if ret := safeReturn(req.Return); ret != "" {
+		resp["next"] = ret
+	}
+	s.reply(w, resp, nil)
 }
 
 // authLogout ends the session (a 0G session itself ends at its expiry).

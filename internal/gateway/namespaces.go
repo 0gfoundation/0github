@@ -27,9 +27,11 @@ import (
 //	POST /-/orgs/new
 //	POST /{ns}/-/setup     set up a reserved namespace's storage (its owner)
 
-// reserved are names the site's own paths use.
+// reserved are names the site's own paths use: /install.sh is the
+// installer, which a namespace of that name would never reach (#70).
 var reserved = map[string]bool{"v1": true, "api": true, "new": true, "settings": true, "account": true,
-	"signin": true, "login": true, "keys": true, "logout": true, "admin": true, "orgs": true, "welcome": true, "static": true}
+	"signin": true, "login": true, "keys": true, "logout": true, "admin": true, "orgs": true, "welcome": true, "static": true,
+	"install.sh": true}
 
 func checkName(name string) error {
 	if !org.ValidName(name) {

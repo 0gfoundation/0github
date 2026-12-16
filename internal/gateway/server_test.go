@@ -234,20 +234,20 @@ func TestDeletionClaimFencesPushes(t *testing.T) {
 		t.Fatal(err)
 	}
 	tg, _ := r.gw.resolve(ctx, "alice", "app")
-	if got, err := r.gw.claim(ctx, tg, []string{id}); err != nil || len(got) != 1 {
+	if got, err := r.gw.claimIDs(ctx, tg, []string{id}); err != nil || len(got) != 1 {
 		t.Fatalf("claim: %v %v", got, err)
 	}
 	wantRefused(t, r.push(r.alice, p, repo.RefUpdate{Name: "refs/heads/main", New: c1}), "being cleaned up")
 
 	// Once released (its deletion failed, say), the push lands, and the
 	// pack, live now, is not claimed again.
-	if err := r.gw.release(ctx, tg, []string{id}); err != nil {
+	if err := r.gw.unclaim(ctx, tg, []string{id}); err != nil {
 		t.Fatal(err)
 	}
 	if got := r.push(r.alice, p, repo.RefUpdate{Name: "refs/heads/main", New: c1}); got != "" {
 		t.Fatal(got)
 	}
-	if got, err := r.gw.claim(ctx, tg, []string{id}); err != nil || len(got) != 0 {
+	if got, err := r.gw.claimIDs(ctx, tg, []string{id}); err != nil || len(got) != 0 {
 		t.Fatalf("a live pack was claimed: %v %v", got, err)
 	}
 }

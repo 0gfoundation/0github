@@ -695,12 +695,23 @@ func FindRepo(ctx context.Context, m store.Streams, rec Record, name string, hma
 		return nil, fmt.Errorf("%w: %s/%s", ErrNoRepo, rec.Name, name)
 	}
 	var id string
-	found, err := Read(ctx, m, rec.Stream, "name/"+name, &id)
-	for _, h := range hmacs {
-		if err != nil || found {
-			break
+	var found bool
+	var err error
+	// The candidates are read one at a time, and a re-seal or a change of
+	// visibility moves the name from one to another in one commit: a pass
+	// can miss it at both. A miss is believed only after three passes: a
+	// move straddles one pass at most, and the next finds where it went.
+	for pass := 0; pass < 3 && err == nil && !found; pass++ {
+		found, err = Read(ctx, m, rec.Stream, "name/"+name, &id)
+		for _, h := range hmacs {
+			if err != nil || found {
+				break
+			}
+			found, err = Read(ctx, m, rec.Stream, "name/~"+h(name), &id)
 		}
-		found, err = Read(ctx, m, rec.Stream, "name/~"+h(name), &id)
+		if len(hmacs) == 0 {
+			break // one candidate: nothing to straddle
+		}
 	}
 	if err != nil {
 		return nil, err

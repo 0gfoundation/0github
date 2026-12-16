@@ -21,38 +21,44 @@ import (
 
 // capStreams refuses commits writing more than max keys, counts commits,
 // runs after (if set) once each commit lands, and fails the commit
-// numbered failAt (1-based, counted from when it is set; 0: none).
+// numbered failAt (1-based, counted from when it is set; 0: none), or
+// every one from it on (failOn).
 type capStreams struct {
 	store.Streams
 	max     int
 	commits atomic.Int32
 	failAt  atomic.Int32
+	failOn  bool // every commit from failAt on fails: the store is gone
 	biggest atomic.Int32
 	after   func()
-	// overBytes counts commits of more than one key over maxBytes.
+	// overBytes counts commits of more than one key over maxBytes (keys
+	// deleted counted too); oneOver those of one value over it alone,
+	// which the bound lets through (the value cannot be split).
 	maxBytes  int
 	overBytes atomic.Int32
+	oneOver   atomic.Int32
 }
 
 type countTx struct {
 	store.MultiTx
-	n, bytes int
+	n, puts, bytes int
 }
 
 func (c *countTx) Put(s store.StreamID, k, v []byte) error {
-	c.n++
+	c.n, c.puts = c.n+1, c.puts+1
 	c.bytes += len(k) + len(v)
 	return c.MultiTx.Put(s, k, v)
 }
 
 func (c *countTx) Delete(s store.StreamID, k []byte) error {
 	c.n++
+	c.bytes += len(k)
 	return c.MultiTx.Delete(s, k)
 }
 
 func (c *capStreams) Update(ctx context.Context, fn func(store.MultiTx) error) error {
 	n := c.commits.Add(1)
-	if f := c.failAt.Load(); f != 0 && n == f {
+	if f := c.failAt.Load(); f != 0 && (n == f || c.failOn && n > f) {
 		return errors.New("commit lost")
 	}
 	err := c.Streams.Update(ctx, func(tx store.MultiTx) error {
@@ -63,8 +69,12 @@ func (c *capStreams) Update(ctx context.Context, fn func(store.MultiTx) error) e
 		if int32(ct.n) > c.biggest.Load() {
 			c.biggest.Store(int32(ct.n))
 		}
-		if c.maxBytes > 0 && ct.n > 1 && ct.bytes > c.maxBytes {
-			c.overBytes.Add(1)
+		if c.maxBytes > 0 && ct.bytes > c.maxBytes {
+			if ct.n > 1 && !(ct.n == 2 && ct.puts == 1) {
+				c.overBytes.Add(1)
+			} else {
+				c.oneOver.Add(1)
+			}
 		}
 		if c.max > 0 && ct.n > c.max {
 			return fmt.Errorf("commit of %d keys: over the instance's %d", ct.n, c.max)
@@ -248,12 +258,12 @@ func TestRewriteCarriesOn(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
 	refs := removedFromBigRepo(t, r)
-	capped := &capStreams{Streams: r.s}
+	capped := &capStreams{Streams: r.s, failOn: true}
 	capped.failAt.Store(4)
 	r.gw.Streams, r.gw.rewriteKeys = capped, 8
 	tg, _ := r.gw.resolve(ctx, "alice", "app")
 	if err := r.gw.rewrite(ctx, tg); err == nil {
-		t.Fatal("a rewrite whose commit was lost succeeded")
+		t.Fatal("a rewrite whose commits were lost succeeded")
 	}
 	r.gw.Streams = r.s
 	done := epochs(t, r)
@@ -263,6 +273,7 @@ func TestRewriteCarriesOn(t *testing.T) {
 	whole(t, r, refs)
 	capped.failAt.Store(0)
 	capped.commits.Store(0)
+	capped.failOn = false
 	r.gw.Streams = capped
 	if err := r.gw.rewrite(ctx, tg); err != nil {
 		t.Fatal(err)
@@ -458,6 +469,9 @@ func TestRewriteKeepsByteBound(t *testing.T) {
 	if n := capped.overBytes.Load(); n != 0 {
 		t.Fatalf("%d commits of several keys over the byte bound", n)
 	}
+	if n := capped.oneOver.Load(); n != 1 {
+		t.Fatalf("%d commits of one value over the byte bound, want the long issue's", n)
+	}
 	if is, _, err := tg.rp.Issue(ctx, 2); err != nil || len(is.Body) != 5000 {
 		t.Fatalf("the long issue: %v", err)
 	}
@@ -506,4 +520,27 @@ func TestUntaggedValuesRead(t *testing.T) {
 	if e := epochs(t, r); e[1] != 0 {
 		t.Fatalf("values per epoch: %v", e)
 	}
+}
+
+// Review of #46: a store that takes fewer keys a commit than the default
+// bound (here 20, the bound 256) still sees the rewrite through: a
+// rejected batch is halved until it fits; and the repository reads whole.
+func TestRewriteFitsSmallerCap(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	refs := removedFromBigRepo(t, r)
+	capped := &capStreams{Streams: r.s, max: 20}
+	r.gw.Streams = capped
+	tg, _ := r.gw.resolve(ctx, "alice", "app")
+	if err := r.gw.rewrite(ctx, tg); err != nil {
+		t.Fatalf("rewrite: %v", err)
+	}
+	r.gw.Streams = r.s
+	if e := epochs(t, r); e[1] != 0 {
+		t.Fatalf("values per epoch: %v", e)
+	}
+	if tg, _ := r.gw.resolve(ctx, "alice", "app"); tg.rr.Epoch != tg.epoch {
+		t.Fatalf("record at epoch %d", tg.rr.Epoch)
+	}
+	whole(t, r, refs)
 }

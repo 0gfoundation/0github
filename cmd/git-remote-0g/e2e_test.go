@@ -857,6 +857,20 @@ func TestForceWithLease(t *testing.T) {
 		if out, err := try(a, "push", "--force-with-lease=refs/heads/new:", "origin", "HEAD:refs/heads/new"); err == nil || !strings.Contains(out, "stale info") {
 			t.Fatalf("a lease that the ref is absent, once it exists: %v\n%s", err, out)
 		}
+		// Review of #43: git C-quotes the lease of a ref named with a
+		// quote or non-ASCII; it holds the same as any other.
+		for _, ref := range []string{`refs/heads/with"quote`, "refs/heads/分支"} {
+			git(b, "push", "-q", "origin", "HEAD:"+ref)
+			old := git(b, "rev-parse", "HEAD")
+			git(b, "commit", "-q", "--amend", "-m", "leased "+ref)
+			if out, err := try(b, "push", "--force-with-lease="+ref+":"+old, "origin", "HEAD:"+ref); err != nil {
+				t.Fatalf("a matching lease on %s: %v\n%s", ref, err, out)
+			}
+			git(b, "commit", "-q", "--amend", "-m", "stale "+ref)
+			if out, err := try(b, "push", "--force-with-lease="+ref+":"+old, "origin", "HEAD:"+ref); err == nil || !strings.Contains(out, "stale info") {
+				t.Fatalf("a stale lease on %s: %v\n%s", ref, err, out)
+			}
+		}
 	}
 	t.Run("direct", func(t *testing.T) {
 		h := newHarness(t)

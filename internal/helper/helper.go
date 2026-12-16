@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/0gfoundation/0github/internal/gitx"
@@ -120,7 +121,15 @@ func (h *Helper) option(arg string) string {
 		return "ok"
 	case "cas":
 		// git push --force-with-lease: <ref>:<expected oid>, empty when
-		// the ref must not exist yet (#43).
+		// the ref must not exist yet (#43). Git C-quotes the value when
+		// the ref name has a quote, a backslash or a non-ASCII byte.
+		if strings.HasPrefix(val, `"`) {
+			uq, err := strconv.Unquote(val)
+			if err != nil {
+				return "error bad cas option " + val
+			}
+			val = uq
+		}
 		ref, oid, ok := strings.Cut(val, ":")
 		if !ok || !strings.HasPrefix(ref, "refs/") {
 			return "error bad cas option " + val

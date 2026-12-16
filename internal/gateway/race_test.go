@@ -49,13 +49,13 @@ func TestDeletionAfterUploadCheckFencesPush(t *testing.T) {
 	p := r.pack([]string{c1}, nil)
 	tg, _ := r.gw.resolve(ctx, "alice", "app")
 	r.gw.Ledger = &hookLedger{Ledger: r.s, fn: func(id string) {
-		if got, err := r.gw.claim(ctx, tg, []string{id}); err != nil || len(got) != 1 {
+		if got, err := r.gw.claimIDs(ctx, tg, []string{id}); err != nil || len(got) != 1 {
 			t.Errorf("claim: %v %v", got, err)
 		}
 		if err := r.s.As(r.aliceS).Delete(ctx, id); err != nil {
 			t.Errorf("delete: %v", err)
 		}
-		if err := r.gw.forget(ctx, tg, []string{id}); err != nil {
+		if err := r.gw.forget(ctx, tg, []string{id}, ""); err != nil {
 			t.Errorf("forget: %v", err)
 		}
 	}}
@@ -79,14 +79,14 @@ func TestOldDeletionFencesExpire(t *testing.T) {
 	r.alice.Create(ctx, "public")
 	tg, _ := r.gw.resolve(ctx, "alice", "app")
 	rec := mustOrg(t, r, "alice")
-	if err := r.gw.forget(ctx, tg, []string{"aa"}); err != nil {
+	if err := r.gw.forget(ctx, tg, []string{"aa"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if v, found, _ := r.s.Read(ctx, rec.Stream, []byte(deletedPrefix+"aa")); !found || len(v) == 0 {
 		t.Fatal("no fence")
 	}
 	r.gw.Now = func() time.Time { return time.Now().Add(3 * r.gw.grace()) }
-	if err := r.gw.forget(ctx, tg, []string{"bb"}); err != nil {
+	if err := r.gw.forget(ctx, tg, []string{"bb"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, _ := r.s.Read(ctx, rec.Stream, []byte(deletedPrefix+"aa")); found {
@@ -161,7 +161,10 @@ func TestRemovalDuringPrivatePush(t *testing.T) {
 		t.Fatalf("epoch %d", tg.rr.Epoch)
 	}
 	k1, _ := tg.ring.RepoKey(1, tg.rr.ID)
-	kvs, _ := r.s.Scan(ctx, mustOrg(t, r, "alice").Stream, []byte("r/"+tg.rr.ID+"/"))
+	kvs, err := r.s.Scan(ctx, mustOrg(t, r, "alice").Stream, []byte("r/"+tg.rr.ID+"/"))
+	if err != nil || len(kvs) == 0 {
+		t.Fatalf("the repository's values: %d, %v", len(kvs), err)
+	}
 	for _, kv := range kvs {
 		if opensWith(k1, kv) {
 			t.Fatalf("%s opens with the removed member's key", kv.Key)
@@ -217,12 +220,18 @@ func TestPushCommitFails(t *testing.T) {
 	}
 }
 
-// A sweep whose deletion fails releases its claim: the pack is neither
-// forgotten nor left fenced off from pushes.
+// A sweep whose deletion fails keeps its claim (its outcome is not known:
+// it may yet land), reports the failure, and leaves the pack due; a push of
+// the same content is refused meanwhile. A later sweep takes the claim
+// over, deletes and forgets the pack, and the push lands after (#15).
 func TestSweepDeleteFails(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
+	r.maintenance()
 	r.alice.Create(ctx, "public")
+	if _, err := r.wallet(r.aliceK).SetupMaintenance(ctx, "alice", "p-maint", "mk-test"); err != nil {
+		t.Fatal(err)
+	}
 	c1 := r.commit("f", "1\n")
 	p := r.pack([]string{c1}, nil)
 	id, _ := r.s.As(r.aliceS).Put(ctx, p.Path)
@@ -233,15 +242,20 @@ func TestSweepDeleteFails(t *testing.T) {
 	r.gw.Grace = -1
 	tg, _ := r.gw.resolve(ctx, "alice", "app")
 	res, err := r.gw.sweep(ctx, tg, failingAgent{})
-	if err != nil || res.Deleted != 0 {
+	if err == nil || !strings.Contains(err.Error(), "left claimed") || res.Deleted != 0 || res.Waiting != 1 {
 		t.Fatalf("sweep: %+v %v", res, err)
 	}
 	if due, _ := r.gw.due(ctx, tg); len(due) != 1 || due[0] != id {
 		t.Fatalf("the pack whose deletion failed is no longer due: %v", due)
 	}
+	wantRefused(t, r.push(r.alice, p, repo.RefUpdate{Name: "refs/heads/main", New: c1}), "being cleaned up")
+	agent, _, _ := r.gw.agent(ctx, rec)
+	if res, err := r.gw.sweep(ctx, tg, agent); err != nil || res.Deleted != 1 {
+		t.Fatalf("the sweep taking over: %+v %v", res, err)
+	}
 	r.gw.Grace = 0
 	if got := r.push(r.alice, p, repo.RefUpdate{Name: "refs/heads/main", New: c1}); got != "" {
-		t.Fatalf("push after a failed deletion: %s", got)
+		t.Fatalf("push after the cleanup: %s", got)
 	}
 }
 

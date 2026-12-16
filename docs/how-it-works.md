@@ -434,12 +434,17 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
   reads before it checks its upload and again when it commits: a deletion
   that completed in between is caught too. A repack makes the same checks
   in the transaction that swaps its merged pack in, so it never records a
-  pack being deleted. A mark older than the grace period is ignored (and
-  may be taken over), in case its deleter went away; so a sweep deletes
-  only on a mark under half the grace period old, leaving the rest for a
-  later pass. Deleting by content id cannot be made conditional on 0G, so
-  a deleter stalled for longer than that between its check and the delete
-  could still remove content a push published again. In direct mode there
+  pack being deleted. A mark holds until its cleanup forgets the pack,
+  however long the delete takes, since deleting by content id cannot be
+  made conditional on 0G: a delete in flight may still land. A cleanup
+  whose delete failed keeps its mark (and reports the pack as pending), as
+  does one that went away; another cleanup takes over a mark older than
+  the grace period, deletes the pack again and forgets it. Meanwhile a push
+  of that same content is refused. A cleanup starts each delete only on a
+  mark under half the grace period old, leaving the rest for a later pass;
+  so a deleter stalled for longer than the grace period between that check
+  and the storage call, whose mark was taken over and whose pack was
+  pushed again since, could still remove it. In direct mode there
   is no fence.
 - **Orphaned packs.** A push uploads its pack before the refs are decided.
   When nothing is recorded, the gateway records the pack as an orphan, and

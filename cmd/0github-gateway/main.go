@@ -145,11 +145,15 @@ func run() error {
 		if *maintainEvery > 0 {
 			s.RunMaintenance(ctx, *maintainEvery, *maintainMin)
 		}
+		<-ctx.Done()
+		// The re-seals requests started stop too, before the backend
+		// is closed (serve waits for this within its deadline).
+		s.StopBackground(context.Background())
 	}, 30*time.Second)
 }
 
-// serve serves on ln, and runs background (maintenance) beside it, until
-// ctx ends or serving fails. Either way it then stops taking requests,
+// serve serves on ln, and runs background (maintenance, and stopping the
+// re-seals requests started) beside it, until ctx ends or serving fails. Either way it then stops taking requests,
 // waits for those in flight, and asks background to stop, all within
 // grace, before it returns: the backend (closed by the caller) is not
 // pulled from under a push still committing (#53). Background still

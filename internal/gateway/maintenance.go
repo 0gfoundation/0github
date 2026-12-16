@@ -552,8 +552,10 @@ func (s *Server) doCommitPrepared(ctx context.Context, c caller, orgName, name, 
 	}
 	resp := &RepackResponse{Merged: len(p.Merged), Pack: &entry}
 	due, err := s.due(ctx, t)
-	if err == nil {
-		due, err = s.claim(ctx, t, due) // the admin deletes these next
+	if err == nil { // the admin deletes these next
+		resp.Claim = newAttempt()
+		due, resp.Pending, err = s.claim(ctx, t, due, resp.Claim)
+		resp.DeleteWithin = int64(s.grace() / 2 / time.Second)
 	}
 	// The repack is committed whatever happens here: an error is the
 	// cleanup's, answered beside the result rather than in place of it,
@@ -625,7 +627,9 @@ func (s *Server) due(ctx context.Context, t *target) ([]string, error) {
 
 // forget drops the records of packs that were deleted (or are live again):
 // the repository's retired entries, and the organization's orphan entries.
-func (s *Server) forget(ctx context.Context, t *target, ids []string) error {
+// A claim is dropped only if it is still attempt's (another cleanup may
+// have taken it over since); "" is an older client's, which drops any.
+func (s *Server) forget(ctx context.Context, t *target, ids []string, attempt string) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -649,8 +653,12 @@ func (s *Server) forget(ctx context.Context, t *target, ids []string) error {
 			if err := tx.Delete(t.org.Stream, []byte("orphan/"+id)); err != nil {
 				return err
 			}
-			if err := tx.Delete(t.org.Stream, []byte(deletingPrefix+id)); err != nil {
+			if v, found, err := tx.Get(ctx, t.org.Stream, []byte(deletingPrefix+id)); err != nil {
 				return err
+			} else if found && (attempt == "" || claimOf(v).attempt == attempt) {
+				if err := tx.Delete(t.org.Stream, []byte(deletingPrefix+id)); err != nil {
+					return err
+				}
 			}
 			if err := tx.Put(t.org.Stream, []byte(deletedPrefix+id), deletedFence(s.now())); err != nil {
 				return err
@@ -660,7 +668,8 @@ func (s *Server) forget(ctx context.Context, t *target, ids []string) error {
 	})
 }
 
-// deletingPrefix marks a pack being deleted: deleting/<id> → unix time.
+// deletingPrefix marks a pack being deleted: deleting/<id> →
+// "<unix time>-<attempt>", the cleanup that claimed it and when.
 const deletingPrefix = "deleting/"
 
 // deletedPrefix fences a deleted pack: deleted/<id> → "<unix time>-<random>",
@@ -677,96 +686,100 @@ func deletedFence(now time.Time) []byte {
 	return []byte(strconv.FormatInt(now.Unix(), 10) + "-" + hex.EncodeToString(b[:]))
 }
 
-// claim marks the due packs ids for deletion, in one transaction that
-// checks that none is live in any repository of the organization; it
-// returns those it marked. A push that would record a marked pack is
-// refused (checked in its own transaction), so a pack cannot become live
-// between this check and its deletion: either the push commits first and
-// the pack is live here, or the mark is there when the push commits. The
-// mark is dropped when the pack is forgotten, or released if its deletion
-// fails; a push ignores one older than the grace period (a deleter that
-// went away).
-func (s *Server) claim(ctx context.Context, t *target, ids []string) ([]string, error) {
+// A claim of a pack for deletion, as deleting/<id> holds it.
+type deletion struct {
+	at      time.Time
+	attempt string // "" for a claim made before attempts were named
+}
+
+func claimOf(v []byte) deletion {
+	at, attempt, _ := strings.Cut(string(v), "-")
+	n, _ := strconv.ParseInt(at, 10, 64)
+	return deletion{time.Unix(n, 0), attempt}
+}
+
+func newAttempt() string {
+	var b [8]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// claim marks the due packs ids for deletion by attempt (a cleanup), in one
+// transaction that checks that none is live in any repository of the
+// organization; it returns those it marked, and those another cleanup
+// holds (pending). A push that would record a claimed pack is refused
+// (checked in its own transaction), so a pack cannot become live between
+// this check and its deletion.
+//
+// A claim holds until its cleanup forgets the pack, however long its
+// delete takes: deleting by content id cannot be made conditional, so a
+// delete that started may still land, and a push of the same content
+// meanwhile would be live and then gone (#15). A cleanup whose delete
+// failed keeps its claim too (its outcome is not known), and so does one
+// that went away; another cleanup takes over a claim older than the grace
+// period, deletes the pack again (it is gone, or goes now), and forgets
+// it. Until then the claim shows as pending.
+func (s *Server) claim(ctx context.Context, t *target, ids []string, attempt string) (claimed, pending []string, err error) {
 	if len(ids) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
-	var out []string
-	err := s.Streams.Update(ctx, func(tx store.MultiTx) error {
-		out = out[:0]
+	err = s.Streams.Update(ctx, func(tx store.MultiTx) error {
+		claimed, pending = claimed[:0], pending[:0]
 		kvs, err := tx.Scan(ctx, t.org.Stream, []byte("r/"))
 		if err != nil {
 			return err
 		}
 		live := repo.LivePacks(kvs)
-		now := []byte(strconv.FormatInt(s.now().Unix(), 10))
+		mark := []byte(strconv.FormatInt(s.now().Unix(), 10) + "-" + attempt)
 		for _, id := range ids {
 			if live[id] {
 				continue
 			}
-			// A claim is exclusive: a pack another cleanup claimed is
-			// its to delete. Two claims of one pack let the second
-			// delete it after the first forgot it and a push recorded
-			// the same content again (#15).
+			// A claim is exclusive while young: the pack is another
+			// cleanup's to delete, which may be doing so now.
 			if v, found, err := tx.Get(ctx, t.org.Stream, []byte(deletingPrefix+id)); err != nil {
 				return err
-			} else if found && s.claimHeld(v) {
+			} else if found && s.now().Sub(claimOf(v).at) < s.grace() {
+				pending = append(pending, id)
 				continue
 			}
-			if err := tx.Put(t.org.Stream, []byte(deletingPrefix+id), now); err != nil {
+			if err := tx.Put(t.org.Stream, []byte(deletingPrefix+id), mark); err != nil {
 				return err
 			}
-			out = append(out, id)
+			claimed = append(claimed, id)
 		}
 		return nil
 	})
-	return out, err
-}
-
-// release drops the deletion marks of packs that were not deleted.
-func (s *Server) release(ctx context.Context, t *target, ids []string) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	return s.Streams.Update(ctx, func(tx store.MultiTx) error {
-		for _, id := range ids {
-			if err := tx.Delete(t.org.Stream, []byte(deletingPrefix+id)); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	return claimed, pending, err
 }
 
 // deleting reports, in a push's transaction on the organization's stream,
-// whether pack id is marked for deletion (and the mark is recent).
+// whether pack id is claimed for deletion: at any age, until forgotten.
 func (s *Server) deleting(ctx context.Context, tx store.Tx, id string) (bool, error) {
-	v, found, err := tx.Get(ctx, []byte(deletingPrefix+id))
-	if err != nil || !found {
-		return false, err
-	}
-	return s.claimHeld(v), nil
+	_, found, err := tx.Get(ctx, []byte(deletingPrefix+id))
+	return found, err
 }
 
-// claimFresh reports whether this pass's claim of id is young enough to
-// delete on: under half the grace period old. With no grace period there
-// is nothing to measure against.
-func (s *Server) claimFresh(ctx context.Context, t *target, id string) bool {
-	if s.grace() <= 0 {
-		return true
+// claimedBy reports whether id is claimed for deletion by attempt.
+func (s *Server) claimedBy(ctx context.Context, t *target, id, attempt string) bool {
+	if attempt == "" {
+		return false
 	}
+	v, found, err := s.Streams.Read(ctx, t.org.Stream, []byte(deletingPrefix+id))
+	return err == nil && found && claimOf(v).attempt == attempt
+}
+
+// claimFresh reports whether attempt's claim of id is still its own and
+// young enough to delete on: under half the grace period old, well before
+// another cleanup may take it over. With no grace period there is nothing
+// to measure against.
+func (s *Server) claimFresh(ctx context.Context, t *target, id, attempt string) bool {
 	v, found, err := s.Streams.Read(ctx, t.org.Stream, []byte(deletingPrefix+id))
 	if err != nil || !found {
 		return false
 	}
-	at, _ := strconv.ParseInt(string(v), 10, 64)
-	return s.now().Sub(time.Unix(at, 0)) < s.grace()/2
-}
-
-// claimHeld reports whether a deletion mark (its unix time) still holds:
-// one older than the grace period is a deleter's that went away.
-func (s *Server) claimHeld(v []byte) bool {
-	at, _ := strconv.ParseInt(string(v), 10, 64)
-	return s.now().Sub(time.Unix(at, 0)) < s.grace()
+	d := claimOf(v)
+	return d.attempt == attempt && (s.grace() <= 0 || s.now().Sub(d.at) < s.grace()/2)
 }
 
 // notDeleted is a repack's precondition, checked in the transaction that
@@ -779,7 +792,7 @@ func (s *Server) notDeleted(id string, fence []byte) func(context.Context, store
 		if d, err := s.deleting(ctx, tx, id); err != nil {
 			return err
 		} else if d {
-			return fail(http.StatusConflict, "the merged pack %.12s is being cleaned up: repack again in a minute", id)
+			return fail(http.StatusConflict, "the merged pack %.12s is being cleaned up: repack again later", id)
 		}
 		now, _, err := tx.Get(ctx, []byte(deletedPrefix+id))
 		if err != nil {
@@ -802,11 +815,14 @@ func (s *Server) dueHandler(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		due, err = s.due(r.Context(), t)
 	}
+	resp := RepackResponse{}
 	if err == nil {
 		// The admin deletes these next: mark them (claim).
-		due, err = s.claim(r.Context(), t, due)
+		resp.Claim = newAttempt()
+		resp.Due, resp.Pending, err = s.claim(r.Context(), t, due, resp.Claim)
+		resp.DeleteWithin = int64(s.grace() / 2 / time.Second)
 	}
-	s.reply(w, RepackResponse{Due: due}, err)
+	s.reply(w, resp, err)
 }
 
 // forgetHandler forgets packs an admin deleted with their own key: only
@@ -819,18 +835,21 @@ func (s *Server) forgetHandler(w http.ResponseWriter, r *http.Request) {
 		t, err = s.repackAuth(r.Context(), c, r.PathValue("org"), r.PathValue("name"))
 	}
 	if err == nil {
-		err = s.doForget(r.Context(), t, req.IDs)
+		err = s.doForget(r.Context(), t, req.IDs, req.Claim)
 	}
 	s.reply(w, map[string]int{"forgotten": len(req.IDs)}, err)
 }
 
-func (s *Server) doForget(ctx context.Context, t *target, ids []string) error {
+func (s *Server) doForget(ctx context.Context, t *target, ids []string, attempt string) error {
 	due, err := s.due(ctx, t)
 	if err != nil {
 		return err
 	}
 	for _, id := range ids {
-		if !slices.Contains(due, id) {
+		// Due, or claimed for this cleanup: a claimed pack cannot be
+		// pushed live again, though a refused push of it may have put
+		// its orphan record back to not yet due.
+		if !slices.Contains(due, id) && !s.claimedBy(ctx, t, id, attempt) {
 			return fail(http.StatusBadRequest, "pack %s is not due for deletion", id)
 		}
 		up, err := s.Ledger.Uploaders(ctx, id)
@@ -843,29 +862,33 @@ func (s *Server) doForget(ctx context.Context, t *target, ids []string) error {
 			}
 		}
 	}
-	return s.forget(ctx, t, ids)
+	return s.forget(ctx, t, ids, attempt)
 }
 
-// sweep deletes what is due with the maintenance key and forgets it.
+// sweep deletes what is due with the maintenance key and forgets it. A
+// pack whose delete failed stays claimed (pending), for a later pass to
+// take over and finish.
 func (s *Server) sweep(ctx context.Context, t *target, agent Agent) (repack.SweepResult, error) {
 	var res repack.SweepResult
+	attempt := newAttempt()
 	due, err := s.due(ctx, t)
+	var pending []string
 	if err == nil {
-		due, err = s.claim(ctx, t, due)
+		due, pending, err = s.claim(ctx, t, due, attempt)
 	}
 	if err != nil {
 		return res, err
 	}
-	var done, failed []string
+	res.Waiting += len(pending)
+	var done []string
+	var errs []error
 	for _, id := range due {
-		// A claim lapses after the grace period, and then a push may
-		// publish the same content again: a pass slowed past that point
-		// (a stall, a long queue) must not delete it. Deleting by content
-		// id cannot be made conditional, so the claim must still be well
-		// within its time, or the pack is left for a later pass (#15).
-		if !s.claimFresh(ctx, t, id) {
+		// A pass slowed past half the grace period (a stall, a long
+		// queue) leaves the rest: its claims stay, and a later pass
+		// takes them over (#15).
+		if !s.claimFresh(ctx, t, id, attempt) {
 			s.logf("sweep %s: claim of %.12s too old to act on: left for a later pass", t.name, id)
-			failed = append(failed, id)
+			res.Waiting++
 			continue
 		}
 		err := agent.Delete(ctx, id)
@@ -873,18 +896,16 @@ func (s *Server) sweep(ctx context.Context, t *target, agent Agent) (repack.Swee
 		case errors.Is(err, store.ErrNotFound):
 			res.NotOurs++
 		case err != nil:
-			s.logf("sweep %s: delete %.12s: %v", t.name, id, err)
-			failed = append(failed, id)
+			errs = append(errs, fmt.Errorf("delete %.12s (left claimed, for a later pass): %w", id, err))
+			res.Waiting++
 			continue
 		default:
 			res.Deleted++
 		}
 		done = append(done, id)
 	}
-	if err := s.release(ctx, t, failed); err != nil {
-		return res, err
-	}
-	return res, s.forget(ctx, t, done)
+	errs = append(errs, s.forget(ctx, t, done, attempt))
+	return res, errors.Join(errs...)
 }
 
 // --- re-sealing a private repository's KV values ---
@@ -916,24 +937,61 @@ func (s *Server) rewriteBounds() (keys, bytes int) {
 	return keys, bytes
 }
 
-// rewriteLater re-seals t in the background, unless that is under way
-// here already.
+// rewriteLater re-seals t in the background. If a re-seal of it is under
+// way here already, that one runs again when done (with t resolved anew):
+// a request under a newer epoch than it started with is not dropped.
 func (s *Server) rewriteLater(t *target) {
 	if s.noBackground {
 		return
 	}
 	key := t.org.Name + "/" + t.rr.ID
-	if _, busy := s.rewriting.LoadOrStore(key, true); busy {
+	s.bgMu.Lock()
+	if s.stopping {
+		s.bgMu.Unlock()
 		return
 	}
+	if _, busy := s.rewrites[key]; busy {
+		s.rewrites[key] = true
+		s.bgMu.Unlock()
+		return
+	}
+	if s.rewrites == nil {
+		s.rewrites = map[string]bool{}
+	}
+	if s.bgCtx == nil {
+		s.bgCtx, s.bgCancel = context.WithCancel(context.Background())
+	}
+	s.rewrites[key] = false
+	ctx := s.bgCtx
 	s.background.Add(1)
+	s.bgMu.Unlock()
 	go func() {
 		defer s.background.Done()
-		defer s.rewriting.Delete(key)
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-		defer cancel()
-		if err := s.rewrite(ctx, t); err != nil {
-			s.logf("re-seal %s: %v", t.name, err)
+		orgName, short, _ := strings.Cut(t.name, "/")
+		for {
+			rctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+			if err := s.rewrite(rctx, t); err != nil && ctx.Err() == nil {
+				s.logf("re-seal %s: %v", t.name, err)
+			}
+			cancel()
+			s.bgMu.Lock()
+			again := s.rewrites[key] && ctx.Err() == nil
+			if !again {
+				delete(s.rewrites, key)
+				s.bgMu.Unlock()
+				return
+			}
+			s.rewrites[key] = false
+			s.bgMu.Unlock()
+			nt, err := s.resolve(ctx, orgName, short)
+			if err != nil {
+				s.logf("re-seal %s: %v", t.name, err)
+				s.bgMu.Lock()
+				delete(s.rewrites, key)
+				s.bgMu.Unlock()
+				return
+			}
+			t = nt
 		}
 	}()
 }
@@ -941,6 +999,26 @@ func (s *Server) rewriteLater(t *target) {
 // WaitBackground waits for the background work this gateway started (the
 // re-seals) to finish.
 func (s *Server) WaitBackground() { s.background.Wait() }
+
+// StopBackground starts no more background re-seals, ends those running
+// (each commits whole batches, and the next run goes on from there) and
+// waits for them, or for ctx to end (#53).
+func (s *Server) StopBackground(ctx context.Context) error {
+	s.bgMu.Lock()
+	s.stopping = true
+	if s.bgCancel != nil {
+		s.bgCancel()
+	}
+	s.bgMu.Unlock()
+	done := make(chan struct{})
+	go func() { s.background.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
 // rewriteItem is one value to re-seal: from where it is, as it was read,
 // to its key under the current epoch (a ref's name changes with it).
@@ -995,7 +1073,10 @@ func (s *Server) rewrite(ctx context.Context, t *target) error {
 			}
 		}
 		if len(items) == 0 {
-			return s.finishRewrite(ctx, t)
+			if err := s.finishRewrite(ctx, t); err != nil {
+				return fmt.Errorf("recording the re-seal (one commit of 3 keys): %w", err)
+			}
+			return nil
 		}
 		for len(items) > 0 {
 			n, keys, size := 0, 0, 0
@@ -1015,6 +1096,13 @@ func (s *Server) rewrite(ctx context.Context, t *target) error {
 			if err := s.rewriteBatch(ctx, t, items[:n]); err != nil {
 				if errors.Is(err, errNewerEpoch) {
 					return nil
+				}
+				// A store may take fewer keys a commit than the bound
+				// (zg_kv's max_commit_keys): halve it and try again,
+				// down to one value (with its ref's move) a commit.
+				if n > 1 && ctx.Err() == nil {
+					maxKeys = max(keys/2, 1)
+					continue
 				}
 				return err
 			}
@@ -1119,10 +1207,11 @@ func jsonBytes(v any) []byte { b, _ := json.Marshal(v); return b }
 
 // --- the maintenance pass ---
 
-// Maintain runs one maintenance pass over every organization that gave this
-// gateway its maintenance key: for each repository, re-seal a private one
-// after a removal, repack when it has minPacks packs or more (or holds packs
-// sealed under an older epoch), and delete what is due.
+// Maintain runs one maintenance pass over every organization: for each
+// repository, re-seal a private one after a removal; and, where the
+// organization gave this gateway its maintenance key, repack when it has
+// minPacks packs or more (or holds packs sealed under an older epoch), and
+// delete what is due.
 func (s *Server) Maintain(ctx context.Context, minPacks int) error {
 	recs, err := s.registry().Orgs(ctx)
 	if err != nil {
@@ -1132,10 +1221,14 @@ func (s *Server) Maintain(ctx context.Context, minPacks int) error {
 	for i := range recs {
 		rec := &recs[i]
 		agent, _, err := s.agent(ctx, rec)
-		if err != nil || agent == nil {
-			if err != nil {
-				errs = append(errs, fmt.Errorf("%s: %w", rec.Name, err))
-			}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", rec.Name, err))
+			continue
+		}
+		if agent == nil {
+			// No maintenance key: no blobs to repack or delete, but
+			// values under an older key are still re-sealed (#87).
+			errs = append(errs, s.rewriteOrg(ctx, rec)...)
 			continue
 		}
 		errs = append(errs, s.maintainOrg(ctx, rec, agent, minPacks)...)
@@ -1164,6 +1257,43 @@ func (s *Server) maintainOrg(ctx context.Context, rec *org.Record, agent Agent, 
 		}
 		if err := s.maintainRepo(ctx, rec.Name, name, agent, minPacks); err != nil {
 			errs = append(errs, fmt.Errorf("%s/%s: %w", rec.Name, name, err))
+		}
+	}
+	return errs
+}
+
+// rewriteOrg re-seals each private repository of rec that holds values
+// under an older epoch than its newest.
+func (s *Server) rewriteOrg(ctx context.Context, rec *org.Record) []error {
+	if rec.Pending() {
+		return nil
+	}
+	ring, err := s.keyring(ctx, rec)
+	if err != nil {
+		return []error{fmt.Errorf("%s: %w", rec.Name, err)}
+	}
+	epochs := ring.Epochs()
+	if len(epochs) == 0 {
+		return nil
+	}
+	repos, err := org.Repos(ctx, s.Streams, *rec)
+	if err != nil {
+		return []error{fmt.Errorf("%s: %w", rec.Name, err)}
+	}
+	var errs []error
+	for _, rr := range repos {
+		if rr.Visibility != org.Private || rr.Epoch >= epochs[0] {
+			continue
+		}
+		name, err := ring.OpenName(rr)
+		if err == nil {
+			var t *target
+			if t, err = s.resolve(ctx, rec.Name, name); err == nil {
+				err = s.rewrite(ctx, t)
+			}
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s re-seal: %w", rec.Name, err))
 		}
 	}
 	return errs

@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
@@ -406,17 +408,24 @@ func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []str
 					}
 					evs = append(evs, repo.IssueEvent{Kind: repo.EventComment, Author: me, Body: body})
 				}
+				// Closing an issue already closed (a page opened before
+				// someone else closed it) is no change, and keeps the
+				// comment; so does reopening one already open (#62).
+				closing, reopening := r.PostFormValue("close") == "1", r.PostFormValue("reopen") == "1"
 				switch {
-				case r.PostFormValue("close") == "1" && is.IsOpen() && canClose:
+				case (closing || reopening) && !canClose:
+					return nil, errors.New("only its author and people who can push here close or reopen an issue")
+				case closing && is.IsOpen():
 					is.State, is.Closed, is.ClosedBy = repo.IssueClosed, s.now().Unix(), me
 					evs = append(evs, repo.IssueEvent{Kind: repo.EventClosed, Author: me})
-				case r.PostFormValue("reopen") == "1" && !is.IsOpen() && canClose:
+				case reopening && !is.IsOpen():
 					is.State, is.Closed, is.ClosedBy = repo.IssueOpen, 0, ""
 					evs = append(evs, repo.IssueEvent{Kind: repo.EventReopened, Author: me})
-				case r.PostFormValue("close") == "1" || r.PostFormValue("reopen") == "1":
-					return nil, errors.New("only its author and people who can push here close or reopen an issue")
 				}
 				if len(evs) == 0 {
+					if closing || reopening {
+						return nil, nil // already so
+					}
 					return nil, errors.New("write a comment first")
 				}
 				anchor = fmt.Sprintf("#e%d", is.Seq+1)
@@ -438,13 +447,28 @@ func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []str
 				if !author && role < repo.RoleAdmin {
 					return nil, errors.New("only its author and admins edit an issue")
 				}
+				// The form carries what it showed (was_title, was_body: a
+				// hash). Only the fields this person changed are written,
+				// and one someone else changed meanwhile is refused, not
+				// silently reverted (#60). A form without them (an older
+				// page) writes both, as before.
 				title := strings.TrimSpace(r.PostFormValue("title"))
+				body := normalizeText(r.PostFormValue("body"))
+				wasTitle, wasBody := r.PostFormValue("was_title"), r.PostFormValue("was_body")
+				setTitle, setBody := title != is.Title, body != is.Body
+				if r.PostForm.Has("was_title") {
+					setTitle = title != wasTitle
+					setBody = textHash(body) != wasBody
+					if (setTitle && is.Title != wasTitle) || (setBody && textHash(is.Body) != wasBody) {
+						return nil, errors.New("this issue was edited since you opened it: reload to see the change, then edit again")
+					}
+				}
 				var evs []repo.IssueEvent
-				if title != is.Title {
+				if setTitle && title != is.Title {
 					evs = append(evs, repo.IssueEvent{Kind: repo.EventRetitled, Author: me, Body: is.Title})
 					is.Title = title
 				}
-				if body := normalizeText(r.PostFormValue("body")); body != is.Body {
+				if setBody && body != is.Body {
 					is.Body, is.Edited = body, s.now().Unix()
 				}
 				return evs, nil
@@ -524,6 +548,13 @@ func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []str
 }
 
 var errNoAction = errors.New("no such action")
+
+// textHash identifies a text an edit form showed, without sending it
+// back in full.
+func textHash(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:16])
+}
 
 // normalizeText makes a textarea's CRLF line ends LF.
 func normalizeText(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }

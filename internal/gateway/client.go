@@ -438,7 +438,7 @@ func (c *Client) Push(ctx context.Context, gen uint64, pack *helper.PackFile, up
 		if err != nil {
 			return nil, nil, err
 		}
-		req.Updates = append(req.Updates, WireUpdate{Ref: u.Name, Old: u.Old, New: u.New, Force: u.Force, Signed: s})
+		req.Updates = append(req.Updates, WireUpdate{Ref: u.Name, Old: u.Old, New: u.New, Force: u.Force, Lease: u.Lease, Signed: s})
 	}
 	resp, err := c.pushRequest(ctx, req, stored)
 	if se, ok := err.(*StatusError); ok && (se.Status == http.StatusForbidden || se.Status == http.StatusNotFound) {

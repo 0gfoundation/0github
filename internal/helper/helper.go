@@ -28,7 +28,8 @@ type Helper struct {
 	Log        io.Writer // stderr
 
 	verbosity int
-	state     *repo.State // as listed, the base of pushes
+	state     *repo.State       // as listed, the base of pushes
+	leases    map[string]string // ref → expected oid, from option cas (#43)
 }
 
 // Run reads commands from in and answers on out until git closes the
@@ -116,6 +117,18 @@ func (h *Helper) option(arg string) string {
 		fmt.Sscan(val, &h.verbosity)
 		return "ok"
 	case "progress":
+		return "ok"
+	case "cas":
+		// git push --force-with-lease: <ref>:<expected oid>, empty when
+		// the ref must not exist yet (#43).
+		ref, oid, ok := strings.Cut(val, ":")
+		if !ok || !strings.HasPrefix(ref, "refs/") {
+			return "error bad cas option " + val
+		}
+		if h.leases == nil {
+			h.leases = map[string]string{}
+		}
+		h.leases[ref] = oid
 		return "ok"
 	}
 	return "unsupported"
@@ -264,6 +277,16 @@ func (h *Helper) push(ctx context.Context, batch []string, w io.Writer) error {
 			continue
 		}
 		u := repo.RefUpdate{Name: dst, Old: h.state.Refs[dst].OID, Force: force}
+		if exp, ok := h.leases[dst]; ok {
+			// A lease forces the update, but only from the expected
+			// value: checked here against the listing, and again by the
+			// store's compare-and-swap against a push meanwhile.
+			if exp != u.Old {
+				bad = append(bad, repo.Result{Name: dst, Err: "stale info"})
+				continue
+			}
+			u.Force, u.Lease = true, true
+		}
 		if src != "" {
 			oid, err := h.Git.Resolve(src)
 			if err != nil {
@@ -317,6 +340,7 @@ func (h *Helper) push(ctx context.Context, batch []string, w io.Writer) error {
 	}
 	fmt.Fprintln(w)
 	h.state = nil // the remote moved; a later push in this session re-lists
+	h.leases = nil
 	return nil
 }
 

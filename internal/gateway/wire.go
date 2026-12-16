@@ -141,6 +141,7 @@ type WireUpdate struct {
 	Old    string             `json:"old,omitempty"`
 	New    string             `json:"new,omitempty"`
 	Force  bool               `json:"force,omitempty"`
+	Lease  bool               `json:"lease,omitempty"` // with Force: only from Old (#43)
 	Signed *repo.SignedUpdate `json:"signed"`
 }
 

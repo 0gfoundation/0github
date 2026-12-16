@@ -4,6 +4,8 @@
   {{if eq $d.Editing "issue"}}
   <form method="post" action="{{$d.Base}}{{$is.N}}/edit" class="box pad" style="margin-bottom:22px">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="was_title" value="{{$is.Title}}">
+    <input type="hidden" name="was_body" value="{{textHash $is.Body}}">
     <div class="field"><label for="title">Title</label><input class="title" type="text" id="title" name="title" value="{{$is.Title}}" required maxlength="256"></div>
     <div class="field"><label for="body">Description</label><textarea id="body" name="body" maxlength="65536">{{$is.Body}}</textarea></div>
     <div class="actions"><a class="btn ghost" href="{{$d.Base}}{{$is.N}}">Cancel</a><button class="btn primary">Save</button></div>

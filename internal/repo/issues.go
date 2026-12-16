@@ -163,8 +163,27 @@ func (r *Repo) Issues(ctx context.Context) ([]Issue, error) {
 	return out, nil
 }
 
-// Issue reads issue n and its timeline, oldest first.
+// Issue reads issue n and its timeline, oldest first. The two are read
+// apart (a read-only transaction would still commit), so a write between
+// them is caught by the issue's Seq, its last entry's number, and both
+// are read again (#61).
 func (r *Repo) Issue(ctx context.Context, n int) (*Issue, []IssueEvent, error) {
+	for attempt := 1; ; attempt++ {
+		is, evs, err := r.issueOnce(ctx, n)
+		if err != nil || attempt == 3 {
+			return is, evs, err
+		}
+		last := 0
+		if len(evs) > 0 {
+			last = evs[len(evs)-1].Seq
+		}
+		if last == is.Seq {
+			return is, evs, nil
+		}
+	}
+}
+
+func (r *Repo) issueOnce(ctx context.Context, n int) (*Issue, []IssueEvent, error) {
 	v, found, err := r.read(ctx, r.issueKey(n))
 	if err != nil {
 		return nil, nil, err

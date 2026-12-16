@@ -8,7 +8,7 @@
     <tr>
       <td class="icon">{{template "i-key"}}</td>
       <td><b>{{or .Name "Push key"}}</b><div class="mono small muted" title="{{.Address}}">{{shortAddr .Address}} · added {{ago (unix .Linked)}}</div></td>
-      <td>{{template "i-repo"}} <a href="/{{.Namespace}}">{{.Namespace}}</a></td>
+      <td>{{template "i-repo"}} <a href="{{nsURL .Namespace}}">{{.Namespace}}</a></td>
       <td class="right">
         <form class="inline" method="post" action="/-/keys/revoke" onsubmit="return confirm('Revoke this key? The computer holding it can no longer push.')">
           <input type="hidden" name="csrf" value="{{$p.CSRF}}">

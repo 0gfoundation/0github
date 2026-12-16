@@ -207,7 +207,9 @@ var _ helper.Remote = (*Client)(nil)
 // signs, and with uploads, stores packs. Nil allows reads only.
 func NewClient(base string, key *ecdsa.PrivateKey, name string, uploads store.Blobs) (*Client, error) {
 	o, n, ok := strings.Cut(name, "/")
-	if !ok || !org.ValidName(o) || !org.ValidName(n) {
+	// Names made before the stricter rule (#57) stay reachable: the
+	// gateway decides what it accepts for new ones.
+	if !ok || !org.LookupName(o) || !org.LookupName(n) {
 		return nil, fmt.Errorf("repository %q: a gateway names repositories <org>/<name>", name)
 	}
 	g, err := NewGateway(base, key)

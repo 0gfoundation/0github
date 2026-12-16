@@ -29,21 +29,9 @@ import (
 //	POST /-/orgs/new
 //	POST /{ns}/-/setup     set up a reserved namespace's storage (its owner)
 
-// reserved are names the site's own paths use: /install.sh is the
-// installer, which a namespace of that name would never reach (#70).
-var reserved = map[string]bool{"v1": true, "api": true, "new": true, "settings": true, "account": true,
-	"signin": true, "login": true, "keys": true, "logout": true, "admin": true, "orgs": true, "welcome": true, "static": true,
-	"install.sh": true}
-
-func checkName(name string) error {
-	if !org.ValidName(name) {
-		return errors.New("a name is letters, digits, '.', '-' and '_', at most 63 of them, starting with a letter or a digit")
-	}
-	if reserved[strings.ToLower(name)] {
-		return fmt.Errorf("%q is reserved", name)
-	}
-	return nil
-}
+// checkName is the rule for a new namespace's name (org.CheckNewName):
+// valid, and none of the site's own paths (#70).
+func checkName(name string) error { return org.CheckNewName(name) }
 
 var notName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
@@ -86,7 +74,7 @@ func (s *Server) uiWelcome(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if name != "" {
-		http.Redirect(w, r, "/"+name, http.StatusSeeOther)
+		http.Redirect(w, r, nsURL(name), http.StatusSeeOther)
 		return
 	}
 	d := welcomeData{Suggest: suggestName(z.Email), Return: safeReturn(r.URL.Query().Get("return"))}
@@ -174,7 +162,7 @@ func (s *Server) uiNewOrg(w http.ResponseWriter, r *http.Request) {
 	}
 	s.logf("new org %s by %s: 0G account %s", name, z.UserID, a.ID)
 	s.flashSetUp(ctx, w, z, name, "Created "+name+".")
-	http.Redirect(w, r, "/"+name, http.StatusSeeOther)
+	http.Redirect(w, r, nsURL(name), http.StatusSeeOther)
 }
 
 // uiSetUp sets up a reserved namespace's storage, for its owner.
@@ -184,7 +172,7 @@ func (s *Server) uiSetUp(w http.ResponseWriter, r *http.Request, name string) {
 		return
 	}
 	s.flashSetUp(r.Context(), w, z, name, "")
-	http.Redirect(w, r, "/"+name, http.StatusSeeOther)
+	http.Redirect(w, r, nsURL(name), http.StatusSeeOther)
 }
 
 // flashSetUp sets up a namespace's storage, and leaves what happened for

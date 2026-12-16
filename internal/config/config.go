@@ -71,10 +71,19 @@ func (b *Backend) Repo(name string) *repo.Repo {
 func ParseURL(url string) (string, error) {
 	name, ok := strings.CutPrefix(url, "0g://")
 	name = strings.TrimSuffix(strings.Trim(name, "/"), ".git")
-	if !ok || !repo.ValidName(name) {
+	if !ok || !repo.ValidSyntax(name) {
 		return "", fmt.Errorf("bad URL %q: want 0g://<name>[/<name>...]", url)
 	}
 	return name, nil
+}
+
+// DirectName checks that name, from ParseURL, may name a repository in
+// direct mode (its own keys in a KV stream); a gateway checks its own.
+func DirectName(name string) error {
+	if !repo.ValidName(name) {
+		return fmt.Errorf("repository %q: in direct mode no segment of a name may be HEAD, ref, pack, retired, gen, pushes or acl", name)
+	}
+	return nil
 }
 
 // Setting reads a setting from the environment, else from git config.

@@ -73,6 +73,9 @@ func run() error {
 		if b.KV == nil {
 			return fmt.Errorf("no KV stream: set GIT_0G_STREAM or `git config zerog.stream <id>`, or a gateway (zerog.gateway)")
 		}
+		if err := config.DirectName(name); err != nil {
+			return err
+		}
 		rem = helper.Direct{Repo: b.Repo(name)}
 	}
 	h := &helper.Helper{RemoteName: remote, Repo: rem, Git: g, Log: os.Stderr}

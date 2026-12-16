@@ -163,6 +163,9 @@ func run(args []string) error {
 	case !*all && fs.NArg() > 0:
 		for _, u := range fs.Args() {
 			n, err := config.ParseURL(u)
+			if err == nil {
+				err = config.DirectName(n)
+			}
 			if err != nil {
 				return err
 			}
@@ -348,10 +351,18 @@ func orgCmd(args []string) error {
 	if len(args) > 1 && args[0] == "create" && args[1] == "-personal" {
 		kind, args = org.KindPersonal, append([]string{"create"}, args[2:]...)
 	}
-	if len(args) < 2 || !org.ValidName(args[1]) {
+	// An existing organization may have a name made before the stricter
+	// rule (#57); a new one meets the gateway's rule, checked here before
+	// anything is created at 0G (#70).
+	if len(args) < 2 || !org.LookupName(args[1]) {
 		return usage
 	}
 	orgName := args[1]
+	if args[0] == "create" {
+		if err := org.CheckNewName(orgName); err != nil {
+			return fmt.Errorf("organization name %q: %v", orgName, err)
+		}
+	}
 	g := &gitx.Git{Stderr: os.Stderr}
 	url, err := gatewayURL(g)
 	if err != nil {

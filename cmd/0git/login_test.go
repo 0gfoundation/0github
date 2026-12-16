@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -18,5 +20,18 @@ func TestUnknownOutcomeKeepsTheKey(t *testing.T) {
 	}
 	if strings.Contains(msg, "else delete the file") {
 		t.Errorf("message still says to delete the key when 0github does not list it:\n%s", msg)
+	}
+}
+
+// Issue #58: login -dir keys stores an absolute path, which git config
+// readers find from any folder.
+func TestKeyDirAbsolute(t *testing.T) {
+	wd, _ := os.Getwd()
+	got, err := keyDir("keys")
+	if err != nil || got != filepath.Join(wd, "keys") {
+		t.Fatalf("keyDir(keys) = %q %v", got, err)
+	}
+	if got, err := keyDir(""); err != nil || !filepath.IsAbs(got) || !strings.HasSuffix(got, filepath.Join("0github", "keys")) {
+		t.Fatalf("default: %q %v", got, err)
 	}
 }

@@ -277,8 +277,18 @@ func (g *Git) IndexPack(path string) error {
 		return fmt.Errorf("git index-pack named no pack")
 	}
 	name := "pack-" + f[len(f)-1]
-	if _, err := os.Stat(filepath.Join(packDir, name+".idx")); err == nil {
+	if installed(packDir, name, in) {
 		return nil // already there
+	}
+	// A leftover .idx without its whole .pack (an interrupted delete) is
+	// not the pack: git would find the pack by it and fail to read it, and
+	// it would stop the pack being installed (#47). Removed first, it is
+	// replaced last, below.
+	os.Remove(filepath.Join(packDir, name+".idx"))
+	// Readable as the .idx git writes is, whatever mode the download had:
+	// others sharing the repository read it too (#48).
+	if err := os.Chmod(in, 0o444); err != nil {
+		return err
 	}
 	// The .idx last: git finds packs by it.
 	for _, ext := range []string{".pack", ".rev", ".idx"} {
@@ -291,6 +301,17 @@ func (g *Git) IndexPack(path string) error {
 		}
 	}
 	return nil
+}
+
+// installed reports whether pack name is in packDir whole: its .idx, and
+// its .pack the size of in, the same pack's bytes.
+func installed(packDir, name, in string) bool {
+	if _, err := os.Stat(filepath.Join(packDir, name+".idx")); err != nil {
+		return false
+	}
+	have, err := os.Stat(filepath.Join(packDir, name+".pack"))
+	want, err2 := os.Stat(in)
+	return err == nil && err2 == nil && have.Size() == want.Size()
 }
 
 // moveInto renames from to to, or, across file systems, copies it to a

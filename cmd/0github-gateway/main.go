@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -116,10 +117,7 @@ func run() error {
 		if err != nil {
 			return nil, err
 		}
-		return struct {
-			store.Blobs
-			store.Admin
-		}{kb.Blobs, kb.Admin}, nil
+		return keyAgent{kb.Blobs, kb.Admin, kb}, nil
 	}
 	s := &gateway.Server{Streams: b.Streams, Registry: reg, Principal: *principal, Blobs: b.Blobs, Ledger: b.Ledger, Key: b.Key,
 		Register: config.Registrar(g), As: as, MaintDir: *maintDir, Grace: *grace,
@@ -144,17 +142,51 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if *maintainEvery > 0 {
-		go s.RunMaintenance(ctx, *maintainEvery, *maintainMin)
-	}
-	go func() {
-		<-ctx.Done()
-		sctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		srv.Shutdown(sctx)
-	}()
-	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
+	return serve(ctx, srv, ln, func(ctx context.Context) {
+		if *maintainEvery > 0 {
+			s.RunMaintenance(ctx, *maintainEvery, *maintainMin)
+		}
+	}, 30*time.Second)
 }
+
+// serve serves on ln, and runs background (maintenance) beside it, until
+// ctx ends. It then stops taking requests, waits up to grace for those in
+// flight, and for background to stop, before it returns: the backend
+// (closed by the caller) is not pulled from under a push still committing
+// (#53).
+func serve(ctx context.Context, srv *http.Server, ln net.Listener, background func(context.Context), grace time.Duration) error {
+	bg, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); background(bg) }()
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ln) }()
+	var err error
+	select {
+	case err = <-served: // failed to serve: stop the background too
+		cancel()
+	case <-ctx.Done():
+		sctx, cancel := context.WithTimeout(context.Background(), grace)
+		err = srv.Shutdown(sctx)
+		cancel()
+		if serr := <-served; !errors.Is(serr, http.ErrServerClosed) && err == nil {
+			err = serr
+		}
+	}
+	wg.Wait()
+	if errors.Is(err, http.ErrServerClosed) {
+		err = nil
+	}
+	return err
+}
+
+// keyAgent is a key's backend as a gateway.Agent, closed with it: its
+// gRPC connection is not left open (#54).
+type keyAgent struct {
+	store.Blobs
+	store.Admin
+	b *config.Backend
+}
+
+func (a keyAgent) Close() error { return a.b.Close() }

@@ -40,6 +40,15 @@ type Agent interface {
 	store.Admin
 }
 
+// closeAgent closes an agent that holds connections (a 0G backend's gRPC
+// client): each one made from a key is closed when done with, not left
+// to leak one per organization and pass (#54).
+func closeAgent(a Agent) {
+	if c, ok := a.(io.Closer); ok && a != nil {
+		c.Close()
+	}
+}
+
 func (s *Server) maintDir() string {
 	if s.MaintDir != "" {
 		return s.MaintDir
@@ -150,6 +159,7 @@ func (s *Server) doSetupMaintenance(ctx context.Context, c caller, orgName strin
 	if err != nil {
 		return nil, err
 	}
+	defer closeAgent(a)
 	me, err := a.Whoami(ctx)
 	if err != nil {
 		return nil, fail(http.StatusBadGateway, "0G does not vouch for the new key: %v", err)
@@ -352,6 +362,7 @@ func (s *Server) repackRepo(ctx context.Context, t *target, prune bool, minPacks
 	if err != nil {
 		return nil, err
 	}
+	defer closeAgent(agent)
 	var entry *repo.PackEntry
 	var fence []byte
 	if b.Path != "" {
@@ -419,6 +430,15 @@ func (s *Server) prepare(ctx context.Context, t *target, st *repo.State, b *repa
 	entry.SHA256, entry.Size, entry.Sealed, entry.Epoch = sum, size, sealed, epoch
 	p := prepared{Repo: t.name, Gen: st.Gen, Pushes: st.Pushes, Merged: st.Packs, Entry: *entry, Prune: prune}
 	dir := s.preparedPath(t, id)
+	// A newer preparation replaces the repository's older ones, which
+	// could no longer commit over the packs they merged anyway (#52).
+	if old, err := os.ReadDir(filepath.Dir(dir)); err == nil {
+		for _, o := range old {
+			if o.Name() != id {
+				os.RemoveAll(filepath.Join(filepath.Dir(dir), o.Name()))
+			}
+		}
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -534,11 +554,21 @@ func (s *Server) doCommitPrepared(ctx context.Context, c caller, orgName, name, 
 	if !sweep {
 		return &RepackResponse{Merged: len(p.Merged), Pack: &entry}, nil
 	}
+	resp := &RepackResponse{Merged: len(p.Merged), Pack: &entry}
 	due, err := s.due(ctx, t)
 	if err == nil {
 		due, err = s.claim(ctx, t, due) // the admin deletes these next
 	}
-	return &RepackResponse{Merged: len(p.Merged), Pack: &entry, Due: due}, err
+	// The repack is committed whatever happens here: an error is the
+	// cleanup's, answered beside the result rather than in place of it,
+	// which would tell the admin the repack failed (#51).
+	if err != nil {
+		s.logf("repack %s: committed, but listing what is due failed: %v", t.name, err)
+		resp.CleanupError = err.Error()
+	} else {
+		resp.Due = due
+	}
+	return resp, nil
 }
 
 // stale reports whether a private repository holds packs, or KV values,
@@ -953,28 +983,61 @@ func (s *Server) Maintain(ctx context.Context, minPacks int) error {
 			}
 			continue
 		}
-		ring, err := s.keyring(ctx, rec)
+		errs = append(errs, s.maintainOrg(ctx, rec, agent, minPacks)...)
+		closeAgent(agent)
+	}
+	s.sweepPrepared()
+	return errors.Join(errs...)
+}
+
+// maintainOrg runs maintenance on each repository of rec with agent.
+func (s *Server) maintainOrg(ctx context.Context, rec *org.Record, agent Agent, minPacks int) []error {
+	ring, err := s.keyring(ctx, rec)
+	if err != nil {
+		return []error{err}
+	}
+	repos, err := org.Repos(ctx, s.Streams, *rec)
+	if err != nil {
+		return []error{err}
+	}
+	var errs []error
+	for _, rr := range repos {
+		name, err := ring.OpenName(rr)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		repos, err := org.Repos(ctx, s.Streams, *rec)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		for _, rr := range repos {
-			name, err := ring.OpenName(rr)
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			if err := s.maintainRepo(ctx, rec.Name, name, agent, minPacks); err != nil {
-				errs = append(errs, fmt.Errorf("%s/%s: %w", rec.Name, name, err))
-			}
+		if err := s.maintainRepo(ctx, rec.Name, name, agent, minPacks); err != nil {
+			errs = append(errs, fmt.Errorf("%s/%s: %w", rec.Name, name, err))
 		}
 	}
-	return errors.Join(errs...)
+	return errs
+}
+
+// preparedTTL is how long a prepared pack waits for its admin to store
+// and commit it.
+const preparedTTL = 24 * time.Hour
+
+// sweepPrepared deletes prepared packs no admin committed within
+// preparedTTL: an abandoned or failed admin repack leaves a whole merged
+// pack on the gateway's disk, which nothing else removes (#52).
+func (s *Server) sweepPrepared() {
+	repos, _ := os.ReadDir(s.preparedDir())
+	for _, r := range repos {
+		dir := filepath.Join(s.preparedDir(), r.Name())
+		ids, _ := os.ReadDir(dir)
+		left := len(ids)
+		for _, id := range ids {
+			if fi, err := id.Info(); err == nil && s.now().Sub(fi.ModTime()) > preparedTTL {
+				if os.RemoveAll(filepath.Join(dir, id.Name())) == nil {
+					left--
+				}
+			}
+		}
+		if left == 0 {
+			os.Remove(dir)
+		}
+	}
 }
 
 func (s *Server) maintainRepo(ctx context.Context, orgName, name string, agent Agent, minPacks int) error {

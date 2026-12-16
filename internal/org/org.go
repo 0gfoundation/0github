@@ -98,6 +98,11 @@ type Record struct {
 	// member; then the members are in the stream. A personal namespace's
 	// owner is its user.
 	Owner string `json:"owner,omitempty"`
+	// Made, while the name is only reserved, is a stream an earlier set-up
+	// made for it and did not finish setting up: the next one finishes
+	// with it rather than make another the account would hold untracked
+	// (#56).
+	Made store.StreamID `json:"made,omitzero"`
 }
 
 // Meta is an organization's own description, in its stream.
@@ -368,7 +373,7 @@ func (g Registry) SetUp(ctx context.Context, name string, stream store.StreamID,
 			return fmt.Errorf("%w: %s is set up already", ErrTaken, name)
 		}
 		owner := MemberRec{User: rec.Owner, Role: Owner, Added: now, By: rec.Owner}
-		rec.Stream = stream
+		rec.Stream, rec.Made = stream, store.StreamID{}
 		if err := tx.Put(g.ID, []byte("org/"+name), jsonOf(rec)); err != nil {
 			return err
 		}
@@ -376,6 +381,26 @@ func (g Registry) SetUp(ctx context.Context, name string, stream store.StreamID,
 		return g.initStream(ctx, tx, rec, owner)
 	})
 	return &out, err
+}
+
+// Made records stream as made for the reserved name, before the set-up
+// goes on to grant and record it, so a set-up that fails after making it
+// is finished with it later.
+func (g Registry) Made(ctx context.Context, name string, stream store.StreamID) error {
+	return g.Streams.Update(ctx, func(tx store.MultiTx) error {
+		var rec Record
+		if found, err := getJSON(ctx, tx, g.ID, "org/"+name, &rec); err != nil || !found {
+			if err == nil {
+				err = fmt.Errorf("%w: %s", ErrNoOrg, name)
+			}
+			return err
+		}
+		if !rec.Pending() {
+			return fmt.Errorf("%w: %s is set up already", ErrTaken, name)
+		}
+		rec.Made = stream
+		return tx.Put(g.ID, []byte("org/"+name), jsonOf(rec))
+	})
 }
 
 // Personal is a user's personal namespace, "" if they have none yet.

@@ -39,6 +39,9 @@ import (
 type Store struct {
 	dir string
 	key *ecdsa.PrivateKey
+	// putPlaced, for tests, runs once Put has placed a blob's file, before
+	// its upload is recorded.
+	putPlaced func()
 }
 
 var (
@@ -297,18 +300,23 @@ func (s *Store) Put(ctx context.Context, path string) (string, error) {
 		return "", err
 	}
 	id := hex.EncodeToString(h.Sum(nil))
-	if err := os.Rename(tmp.Name(), s.blobPath(id)); err != nil {
-		return "", err
-	}
-	if caller := s.caller(); caller != "" {
-		err = s.layout(func(d *layoutData) (bool, error) {
-			if slices.Contains(d.Uploads[id], caller) {
-				return false, nil
-			}
-			d.Uploads[id] = append(d.Uploads[id], caller)
-			return true, nil
-		})
-	}
+	// The file goes in under the same lock as its upload record, as Delete
+	// takes it out: a Delete between the two could otherwise remove the
+	// file this Put records (#49).
+	caller := s.caller()
+	err = s.layout(func(d *layoutData) (bool, error) {
+		if err := os.Rename(tmp.Name(), s.blobPath(id)); err != nil {
+			return false, err
+		}
+		if s.putPlaced != nil {
+			s.putPlaced()
+		}
+		if caller == "" || slices.Contains(d.Uploads[id], caller) {
+			return false, nil
+		}
+		d.Uploads[id] = append(d.Uploads[id], caller)
+		return true, nil
+	})
 	return id, err
 }
 
@@ -336,9 +344,11 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	if !validID(id) {
 		return fmt.Errorf("local: bad blob id %q", id)
 	}
-	remove := true
-	if caller := s.caller(); caller != "" {
-		err := s.layout(func(d *layoutData) (bool, error) {
+	caller := s.caller()
+	// The record and the file go under one lock, as Put's (#49).
+	return s.layout(func(d *layoutData) (bool, error) {
+		changed := false
+		if caller != "" {
 			// A registered key deletes its account's copy; an unregistered
 			// one (direct mode, with no accounts) only its own upload.
 			me, _ := d.whoami(caller)
@@ -350,24 +360,21 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 			if len(d.Uploads[id]) == before {
 				return false, fmt.Errorf("%w: blob %s", store.ErrNotFound, id)
 			}
-			remove = len(d.Uploads[id]) == 0
-			if remove {
-				delete(d.Uploads, id)
+			changed = true
+			if len(d.Uploads[id]) > 0 {
+				return true, nil
 			}
-			return true, nil
-		})
-		if err != nil {
-			return err
+			delete(d.Uploads, id)
 		}
-	}
-	if !remove {
-		return nil
-	}
-	err := os.Remove(s.blobPath(id))
-	if errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("%w: blob %s", store.ErrNotFound, id)
-	}
-	return err
+		err := os.Remove(s.blobPath(id))
+		if errors.Is(err, os.ErrNotExist) {
+			if changed {
+				return true, nil
+			}
+			return false, fmt.Errorf("%w: blob %s", store.ErrNotFound, id)
+		}
+		return changed, err
+	})
 }
 
 func validID(id string) bool {

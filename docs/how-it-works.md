@@ -327,8 +327,9 @@ uploaded itself.
 
 In direct mode, all repositories share one stream. Behind a gateway, each
 namespace has its own stream with the same per-repository keys (under the
-repository's id), plus its members, keys and repository records, and issues
-under `i/<repo>/`; see the
+repository's id, or `<id>.<n>` once a private repository was re-sealed into
+its nth key space), plus its members, keys and repository records, and
+issues under `i/<repo>/`; see the
 [design](design/accounts-orgs-private-repos.md#4-the-kv-layout).
 
 | Key | Value |
@@ -403,7 +404,12 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
   before. What is written afterwards is sealed from them: the first write
   to a repository after a removal (a push, an issue, a settings change)
   re-seals its values under the new key first, with or without a
-  maintenance key, and each write's transaction checks that the key it
+  maintenance key. The re-seal writes them into the repository's next key
+  space in bounded transactions (`-reseal-batch-keys`, `-reseal-batch-bytes`;
+  0G documents no per-commit limit), switches to it in one small
+  transaction, and then deletes the old space; one cut short is redone or
+  finished by the next write or maintenance pass. Each write's transaction
+  checks that the key it
   seals with is still the current one, so a write that raced a removal is
   refused ("try again"). The removed member's writes are refused in the
   same transaction. The next maintenance pass, or an admin's repack,

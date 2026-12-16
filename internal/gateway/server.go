@@ -79,13 +79,16 @@ type Server struct {
 	// and seeing and funding its balance (zg.go); nil turns that off.
 	Accounts *account.Client
 
-	locks      sync.Map // repository → *sync.Mutex
-	sess       sessions
-	mailLimit  limiter   // sign-in codes asked for, per client
-	logins     loginBook // 0git logins waiting (login.go)
-	loginLimit limiter   // logins started, per client
-	issueLimit limiter   // issues and comments by outsiders, per person and repository
-	issueOnce  sync.Once
+	locks sync.Map // repository → *sync.Mutex
+	// ResealBatchKeys and ResealBatchBytes bound each transaction of a
+	// re-seal (0: the defaults).
+	ResealBatchKeys, ResealBatchBytes int
+	sess                              sessions
+	mailLimit                         limiter   // sign-in codes asked for, per client
+	logins                            loginBook // 0git logins waiting (login.go)
+	loginLimit                        limiter   // logins started, per client
+	issueLimit                        limiter   // issues and comments by outsiders, per person and repository
+	issueOnce                         sync.Once
 }
 
 const maxJSON = 1 << 20
@@ -298,7 +301,7 @@ func (s *Server) resolve(ctx context.Context, orgName, repoName string) (*target
 	}
 	name := orgName + "/" + repoName
 	t := &target{org: rec, rr: rr, name: name, ring: ring, rp: &repo.Repo{
-		Name: name, Key: rr.ID, Codec: codec, KV: store.On(s.Streams, rec.Stream), Blobs: s.Blobs, Now: s.Now,
+		Name: name, Key: rr.KVKey(), Codec: codec, KV: store.On(s.Streams, rec.Stream), Blobs: s.Blobs, Now: s.Now,
 	}}
 	if t.private() {
 		t.rp.Guard = t.keyCurrent
@@ -340,7 +343,7 @@ func (t *target) keyCurrent(ctx context.Context, tx store.Tx) error {
 	if err := json.Unmarshal(b, &rr); err != nil {
 		return err
 	}
-	if rr.Epoch != t.rr.Epoch {
+	if rr.Epoch != t.rr.Epoch || rr.Space != t.rr.Space {
 		return errKeyChanged
 	}
 	return nil
@@ -362,6 +365,13 @@ func (s *Server) writable(ctx context.Context, c caller, orgName, repoName strin
 func (s *Server) current(ctx context.Context, t *target) (*target, error) {
 	for range 3 {
 		if e := t.ring.Epochs(); !t.private() || len(e) == 0 || t.rr.Epoch >= e[0] {
+			if t.rr.Retire != "" {
+				// A re-seal stopped while deleting the values it moved
+				// away from: finish, best effort (only space is at stake).
+				if err := s.retire(ctx, t); err != nil {
+					s.logf("re-seal %s: deleting the old values: %v", t.name, err)
+				}
+			}
 			return t, nil
 		}
 		if err := s.reseal(ctx, t); err != nil {

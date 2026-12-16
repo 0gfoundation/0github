@@ -889,10 +889,16 @@ func TestResealAfterRemoval(t *testing.T) {
 	// Nothing in the stream opens with epoch 1's key any more.
 	rec, _ := r.gw.registry().Lookup(ctx, "alice")
 	k1, _ := tg.ring.RepoKey(1, tg.rr.ID)
-	kvs, _ := r.s.Scan(ctx, rec.Stream, []byte("r/"+tg.rr.ID+"/"))
-	issues, _ := r.s.Scan(ctx, rec.Stream, []byte("i/"+tg.rr.ID+"/"))
-	if len(issues) == 0 {
-		t.Fatal("no issue keys")
+	kvs, _ := r.s.Scan(ctx, rec.Stream, []byte("r/"+tg.rr.KVKey()+"/"))
+	issues, _ := r.s.Scan(ctx, rec.Stream, []byte("i/"+tg.rr.KVKey()+"/"))
+	if len(issues) == 0 || len(kvs) == 0 || tg.rr.KVKey() == tg.rr.ID || tg.rr.Retire != "" {
+		t.Fatalf("after re-seal: %d values, %d issue keys, record %+v", len(kvs), len(issues), tg.rr)
+	}
+	// The key space it moved from is gone.
+	for _, p := range []string{"r/" + tg.rr.ID + "/", "i/" + tg.rr.ID + "/"} {
+		if left, _ := r.s.Scan(ctx, rec.Stream, []byte(p)); len(left) != 0 {
+			t.Fatalf("%d keys left under %s", len(left), p)
+		}
 	}
 	if is, _, err := tg.rp.Issue(ctx, 1); err != nil || is.Body != "its text" {
 		t.Fatalf("issue after re-seal: %+v %v", is, err)

@@ -136,8 +136,9 @@ func parseCommits(b []byte) []Commit {
 }
 
 // Log lists up to n commits from rev, touching path if set, skipping skip.
+// The path is literal, not a pattern: docs/[id].tsx is that file (#64).
 func (g *Git) Log(rev, path string, n, skip int) ([]Commit, error) {
-	args := []string{"log", "--format=" + logFormat, "-n", strconv.Itoa(n), "--skip", strconv.Itoa(skip), rev, "--"}
+	args := []string{"--literal-pathspecs", "log", "--format=" + logFormat, "-n", strconv.Itoa(n), "--skip", strconv.Itoa(skip), rev, "--"}
 	if path != "" {
 		args = append(args, path)
 	}
@@ -161,10 +162,69 @@ func (g *Git) CommitInfo(oid string) (Commit, error) {
 	return cs[0], nil
 }
 
-// Diff is a commit's patch against its first parent (or the empty tree),
-// at most limit bytes.
-func (g *Git) Diff(oid string, limit int64) ([]byte, bool, error) {
-	return g.Bytes(limit, "diff-tree", "-p", "--root", "-M", "--no-color", "--stat", "--format=", oid)
+// diffRange is what diff-tree compares for a commit: its first parent and
+// it, or the empty tree and it for a root commit. A merge is shown against
+// its first parent: diff-tree of the merge alone shows nothing (#65).
+func diffRange(oid, parent string) []string {
+	if parent == "" {
+		return []string{"--root", oid}
+	}
+	return []string{parent, oid}
+}
+
+// Diff is a commit's patch against parent, its first parent ("" for a
+// root commit, against the empty tree), at most limit bytes. Paths are
+// written as they are, not quoted.
+func (g *Git) Diff(oid, parent string, limit int64) ([]byte, bool, error) {
+	args := append([]string{"-c", "core.quotePath=false", "diff-tree", "-p", "-M", "--no-color", "--stat", "--format="}, diffRange(oid, parent)...)
+	return g.Bytes(limit, args...)
+}
+
+// Change is one file a commit changed: its status letter (A, M, D, R,
+// T...) and its path before and after (the same unless renamed; Old is
+// empty when added, New when deleted).
+type Change struct {
+	Status   string
+	Old, New string
+}
+
+// Changes lists the files a commit changed against parent, in the order
+// Diff shows them, with exact names: diff-tree's NUL-separated output,
+// which neither quotes a name nor lets one hide a separator (#66).
+func (g *Git) Changes(oid, parent string) ([]Change, error) {
+	args := append([]string{"diff-tree", "-r", "-z", "-M", "--name-status", "--no-commit-id"}, diffRange(oid, parent)...)
+	b, _, err := g.Bytes(16<<20, args...)
+	if err != nil {
+		return nil, err
+	}
+	f := strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00")
+	var out []Change
+	for i := 0; i < len(f); {
+		st := f[i]
+		if st == "" {
+			i++
+			continue
+		}
+		c := Change{Status: st[:1]}
+		switch {
+		case (c.Status == "R" || c.Status == "C") && i+2 < len(f):
+			c.Old, c.New = f[i+1], f[i+2]
+			i += 3
+		case i+1 < len(f):
+			c.Old, c.New = f[i+1], f[i+1]
+			i += 2
+		default:
+			return out, nil
+		}
+		switch c.Status {
+		case "A":
+			c.Old = ""
+		case "D":
+			c.New = ""
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 // CommitCount counts the commits reachable from rev.

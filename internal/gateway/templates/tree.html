@@ -4,10 +4,10 @@
 <div>
   <div class="toolbar">
     <select data-nav aria-label="Branch">
-      {{range $r.Branches}}<option value="/{{$r.Name}}/-/tree/{{.}}/{{$d.Path}}" {{if eq . $r.Ref}}selected{{end}}>{{.}}</option>{{end}}
+      {{range $r.Branches}}<option value="/{{$r.Name}}/-/tree/{{pe .}}/{{pe $d.Path}}" {{if eq . $r.Ref}}selected{{end}}>{{.}}</option>{{end}}
       {{if not (inBranches $r)}}<option selected>{{$r.Ref}}</option>{{end}}
     </select>
-    <span class="crumbs"><a href="/{{$r.Name}}/-/tree/{{$r.Ref}}"><b>{{$r.Short}}</b></a>{{range crumbs $d.Path}} / <a href="/{{$r.Name}}/-/tree/{{$r.Ref}}/{{.Path}}">{{.Name}}</a>{{end}}</span>
+    <span class="crumbs"><a href="/{{$r.Name}}/-/tree/{{pe $r.Ref}}"><b>{{$r.Short}}</b></a>{{range crumbs $d.Path}} / <a href="/{{$r.Name}}/-/tree/{{pe $r.Ref}}/{{pe .Path}}">{{.Name}}</a>{{end}}</span>
   </div>
   <div class="box">
     {{with $d.Last}}
@@ -16,17 +16,17 @@
         <span class="muted small"> · {{.Author}}</span></span>
       <a class="sha" href="/{{$r.Name}}/-/commit/{{.OID}}">{{short .OID}}</a>
       <span class="muted small hide-sm">{{ago .Time}}</span>
-      {{if $d.Count}}<a class="btn ghost small" href="/{{$r.Name}}/-/commits/{{$r.Ref}}">{{template "i-clock"}}{{$d.Count}} commit{{if ne $d.Count 1}}s{{end}}</a>{{end}}
+      {{if $d.Count}}<a class="btn ghost small" href="/{{$r.Name}}/-/commits/{{pe $r.Ref}}">{{template "i-clock"}}{{$d.Count}} commit{{if ne $d.Count 1}}s{{end}}</a>{{end}}
     </div>
     {{end}}
     <table class="list">
-      {{if $d.Path}}<tr><td class="icon"></td><td colspan="2"><a href="/{{$r.Name}}/-/tree/{{$r.Ref}}/{{parent $d.Path}}">..</a></td></tr>{{end}}
+      {{if $d.Path}}<tr><td class="icon"></td><td colspan="2"><a href="/{{$r.Name}}/-/tree/{{pe $r.Ref}}/{{pe (parent $d.Path)}}">..</a></td></tr>{{end}}
       {{range $d.Entries}}
       <tr>
         <td class="icon">{{if eq .Type "tree"}}{{template "i-folder"}}{{else if eq .Type "commit"}}{{template "i-commit"}}{{else}}{{template "i-file"}}{{end}}</td>
-        <td>{{if eq .Type "tree"}}<a href="/{{$r.Name}}/-/tree/{{$r.Ref}}/{{join $d.Path .Name}}">{{.Name}}</a>
+        <td>{{if eq .Type "tree"}}<a href="/{{$r.Name}}/-/tree/{{pe $r.Ref}}/{{pe (join $d.Path .Name)}}">{{.Name}}</a>
             {{else if eq .Type "commit"}}<span>{{.Name}}</span> <span class="muted small">submodule @ {{short .OID}}</span>
-            {{else}}<a href="/{{$r.Name}}/-/blob/{{$r.Ref}}/{{join $d.Path .Name}}">{{.Name}}</a>{{end}}</td>
+            {{else}}<a href="/{{$r.Name}}/-/blob/{{pe $r.Ref}}/{{pe (join $d.Path .Name)}}">{{.Name}}</a>{{end}}</td>
         <td class="right muted small">{{size .Size}}</td>
       </tr>
       {{end}}

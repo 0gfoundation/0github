@@ -313,3 +313,39 @@ func TestInitBareIsolated(t *testing.T) {
 		t.Fatalf("written to the caller's object directory: %v", left)
 	}
 }
+
+// Issue #66: Changes gives each changed file's status and exact names, in
+// diff order: renames with both names, deletions with the old one, and
+// names that quoting or " b/" would garble.
+func TestChanges(t *testing.T) {
+	dir := t.TempDir()
+	run(t, dir, nil, "init", "-q", "-b", "main")
+	write := func(name, body string) {
+		os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755)
+		os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644)
+	}
+	write("old.txt", strings.Repeat("same line\n", 20))
+	write("gone.txt", "gone\n")
+	run(t, dir, nil, "add", "-A")
+	run(t, dir, nil, "commit", "-qm", "1")
+	root := run(t, dir, nil, "rev-parse", "HEAD")
+	os.Rename(filepath.Join(dir, "old.txt"), filepath.Join(dir, "new.txt"))
+	os.Remove(filepath.Join(dir, "gone.txt"))
+	write("x b/c.txt", "c\n")
+	write("文档.md", "doc\n")
+	run(t, dir, nil, "add", "-A")
+	run(t, dir, nil, "commit", "-qm", "2")
+	head := run(t, dir, nil, "rev-parse", "HEAD")
+	g := &Git{Dir: filepath.Join(dir, ".git")}
+	got, err := g.Changes(head, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Change{{"D", "gone.txt", ""}, {"R", "old.txt", "new.txt"}, {"A", "", "x b/c.txt"}, {"A", "", "文档.md"}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("changes:\n got %q\nwant %q", got, want)
+	}
+	if got, _ := g.Changes(root, ""); len(got) != 2 || got[0].Status != "A" {
+		t.Fatalf("root commit: %q", got)
+	}
+}

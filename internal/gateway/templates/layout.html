@@ -343,8 +343,8 @@ footer .grow { flex: 1; }
   <h1><span class="avatar sq sm" style="--h:{{hue .NS}}">{{initial .NS}}</span><a href="/{{.NS}}">{{.NS}}</a> <span class="sep">/</span> <b><a href="/{{.Name}}">{{.Short}}</a></b>
     {{if .Private}}<span class="badge warn">{{template "i-lock"}}private</span>{{else}}<span class="badge">public</span>{{end}}</h1>
   <nav class="tabs">
-    <a href="/{{.Name}}{{if .Ref}}/-/tree/{{.Ref}}{{end}}" class="{{if eq $.Tab "code"}}on{{end}}">{{template "i-code"}}Code</a>
-    {{if not .Empty}}<a href="/{{.Name}}/-/commits/{{if .Ref}}{{.Ref}}{{else}}{{.Head}}{{end}}" class="{{if eq $.Tab "commits"}}on{{end}}">{{template "i-commit"}}Commits</a>
+    <a href="/{{.Name}}{{if .Ref}}/-/tree/{{pe .Ref}}{{end}}" class="{{if eq $.Tab "code"}}on{{end}}">{{template "i-code"}}Code</a>
+    {{if and (not .Empty) (or .Ref .Head)}}<a href="/{{.Name}}/-/commits/{{if .Ref}}{{pe .Ref}}{{else}}{{pe .Head}}{{end}}" class="{{if eq $.Tab "commits"}}on{{end}}">{{template "i-commit"}}Commits</a>
     <a href="/{{.Name}}/-/refs" class="{{if eq $.Tab "refs"}}on{{end}}">{{template "i-branch"}}Branches &amp; tags</a>{{end}}
     {{if .IssuesOn}}<a href="/{{.Name}}/-/issues" class="{{if eq $.Tab "issues"}}on{{end}}">{{template "i-issue"}}Issues{{if .OpenIssues}} <span class="count">{{.OpenIssues}}</span>{{end}}</a>{{end}}
     {{if .ACL}}<a href="/{{.Name}}/-/settings" class="{{if eq $.Tab "settings"}}on{{end}}">{{if $p.IsAdmin}}{{template "i-gear"}}Settings{{else}}{{template "i-users"}}People{{end}}</a>{{end}}

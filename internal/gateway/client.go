@@ -281,7 +281,7 @@ func (c *Client) AdminRepack(ctx context.Context, prune, sweep bool, log io.Writ
 	}
 	due := r.Due
 	if r.Prepared != nil {
-		if r, err = c.storePrepared(ctx, r.Prepared, log); err != nil {
+		if r, err = c.storePrepared(ctx, r.Prepared, sweep, log); err != nil {
 			return nil, err
 		}
 		due = r.Due
@@ -313,7 +313,7 @@ func (c *Client) AdminRepack(ctx context.Context, prune, sweep bool, log io.Writ
 
 // storePrepared stores a prepared merged pack with the caller's key and
 // commits it.
-func (c *Client) storePrepared(ctx context.Context, p *Prepared, log io.Writer) (*RepackResponse, error) {
+func (c *Client) storePrepared(ctx context.Context, p *Prepared, sweep bool, log io.Writer) (*RepackResponse, error) {
 	if c.Uploads == nil {
 		return nil, errors.New("no store to upload the merged pack to")
 	}
@@ -339,7 +339,7 @@ func (c *Client) storePrepared(ctx context.Context, p *Prepared, log io.Writer) 
 		return nil, fmt.Errorf("the merged pack stored as %s, not the prepared %s", id, p.ID)
 	}
 	var done RepackResponse
-	return &done, c.post(ctx, c.repoPath("/repack/"+id), nil, &done)
+	return &done, c.post(ctx, c.repoPath("/repack/"+id), CommitRequest{NoSweep: !sweep}, &done)
 }
 
 // Due lists the repository's packs due for deletion.

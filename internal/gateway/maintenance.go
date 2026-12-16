@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/0gfoundation/0github/internal/org"
@@ -212,8 +214,17 @@ func (s *Server) dropMaintKeys(orgName, keep string, replaced *org.Maint) {
 			}
 		}
 	}
-	files, _ := filepath.Glob(filepath.Join(s.maintDir(), orgName+"-0x*.key"))
-	for _, f := range files {
+	// The folder is read, not globbed: its path is taken literally (#40),
+	// and only <org>-<address>.key names count, not another
+	// organization's whose name starts with this one's.
+	ents, _ := os.ReadDir(s.maintDir())
+	for _, e := range ents {
+		addr, okPrefix := strings.CutPrefix(e.Name(), orgName+"-")
+		addr, okSuffix := strings.CutSuffix(addr, ".key")
+		if !okPrefix || !okSuffix || !strings.HasPrefix(addr, "0x") || !common.IsHexAddress(addr) {
+			continue
+		}
+		f := filepath.Join(s.maintDir(), e.Name())
 		if f == s.maintKeyPath(orgName, keep) {
 			continue
 		}
@@ -342,6 +353,7 @@ func (s *Server) repackRepo(ctx context.Context, t *target, prune bool, minPacks
 		return nil, err
 	}
 	var entry *repo.PackEntry
+	var fence []byte
 	if b.Path != "" {
 		stored, epoch, sealed, err := s.sealFor(t, b.Path)
 		if err != nil {
@@ -361,16 +373,33 @@ func (s *Server) repackRepo(ctx context.Context, t *target, prune bool, minPacks
 		if agent == nil {
 			return s.prepare(ctx, t, st, b, stored, sum, fi.Size(), epoch, sealed, prune)
 		}
+		want, err := s.Blobs.ID(ctx, stored)
+		if err != nil {
+			return nil, err
+		}
+		// Read before the pack is stored: if a cleanup deletes the same
+		// content after this (an orphan with the merged pack's bytes),
+		// the swap's transaction sees the fence moved.
+		if fence, _, err = s.Streams.Read(ctx, t.org.Stream, []byte(deletedPrefix+want)); err != nil {
+			return nil, err
+		}
 		id, err := agent.Put(ctx, stored)
 		if err != nil {
 			return nil, fmt.Errorf("storing the merged pack with the maintenance key: %w", err)
+		}
+		if id != want {
+			return nil, fmt.Errorf("the merged pack stored as %s, not %s", id, want)
 		}
 		entry = b.Entry(id)
 		entry.SHA256, entry.Size, entry.Sealed, entry.Epoch, entry.Pusher = sum, fi.Size(), sealed, epoch, mt.Address
 	} else if agent == nil {
 		return s.prepare(ctx, t, st, b, "", "", 0, 0, false, prune)
 	}
-	if err := t.rp.ReplacePacks(ctx, st, st.Packs, entry, prune); err != nil {
+	rp := t.rp
+	if entry != nil {
+		rp = rp.Also(s.notDeleted(entry.ID, fence))
+	}
+	if err := rp.ReplacePacks(ctx, st, st.Packs, entry, prune); err != nil {
 		return nil, err
 	}
 	repack.Report(s.Log, t.name, len(st.Packs), entry)
@@ -453,21 +482,29 @@ func (s *Server) getPrepared(w http.ResponseWriter, r *http.Request) {
 // commitPrepared swaps in a prepared pack an admin stored: it must be a
 // file of the organization's account, uploaded by a key linked to it.
 func (s *Server) commitPrepared(w http.ResponseWriter, r *http.Request) {
-	c, err := s.authJSON(r, nil)
+	var req CommitRequest
+	c, err := s.authJSON(r, &req)
 	var resp *RepackResponse
 	if err == nil {
-		resp, err = s.doCommitPrepared(r.Context(), c, r.PathValue("org"), r.PathValue("name"), r.PathValue("id"))
+		resp, err = s.doCommitPrepared(r.Context(), c, r.PathValue("org"), r.PathValue("name"), r.PathValue("id"), !req.NoSweep)
 		s.logf("repack %s/%s commit by %s: %v", r.PathValue("org"), r.PathValue("name"), c.User, err)
 	}
 	s.reply(w, resp, err)
 }
 
-func (s *Server) doCommitPrepared(ctx context.Context, c caller, orgName, name, id string) (*RepackResponse, error) {
+func (s *Server) doCommitPrepared(ctx context.Context, c caller, orgName, name, id string, sweep bool) (*RepackResponse, error) {
 	t, err := s.repackAuth(ctx, c, orgName, name)
 	if err != nil {
 		return nil, err
 	}
 	p, _, err := s.loadPrepared(t, id)
+	if err != nil {
+		return nil, err
+	}
+	// Read before the upload is checked, as a push does: a cleanup that
+	// deletes this content after the check moves it, and the swap is
+	// refused rather than record a pack that no longer exists.
+	fence, _, err := s.Streams.Read(ctx, t.org.Stream, []byte(deletedPrefix+p.Entry.ID))
 	if err != nil {
 		return nil, err
 	}
@@ -489,11 +526,14 @@ func (s *Server) doCommitPrepared(ctx context.Context, c caller, orgName, name, 
 	entry := p.Entry
 	entry.Pusher = c.User
 	base := &repo.State{Gen: p.Gen, Pushes: p.Pushes}
-	if err := t.rp.ReplacePacks(ctx, base, p.Merged, &entry, p.Prune); err != nil {
+	if err := t.rp.Also(s.notDeleted(entry.ID, fence)).ReplacePacks(ctx, base, p.Merged, &entry, p.Prune); err != nil {
 		return nil, err
 	}
 	os.RemoveAll(s.preparedPath(t, id))
 	repack.Report(s.Log, t.name, len(p.Merged), &entry)
+	if !sweep {
+		return &RepackResponse{Merged: len(p.Merged), Pack: &entry}, nil
+	}
 	due, err := s.due(ctx, t)
 	if err == nil {
 		due, err = s.claim(ctx, t, due) // the admin deletes these next
@@ -637,6 +677,15 @@ func (s *Server) claim(ctx context.Context, t *target, ids []string) ([]string, 
 			if live[id] {
 				continue
 			}
+			// A claim is exclusive: a pack another cleanup claimed is
+			// its to delete. Two claims of one pack let the second
+			// delete it after the first forgot it and a push recorded
+			// the same content again (#15).
+			if v, found, err := tx.Get(ctx, t.org.Stream, []byte(deletingPrefix+id)); err != nil {
+				return err
+			} else if found && s.claimHeld(v) {
+				continue
+			}
 			if err := tx.Put(t.org.Stream, []byte(deletingPrefix+id), now); err != nil {
 				return err
 			}
@@ -669,8 +718,37 @@ func (s *Server) deleting(ctx context.Context, tx store.Tx, id string) (bool, er
 	if err != nil || !found {
 		return false, err
 	}
+	return s.claimHeld(v), nil
+}
+
+// claimHeld reports whether a deletion mark (its unix time) still holds:
+// one older than the grace period is a deleter's that went away.
+func (s *Server) claimHeld(v []byte) bool {
 	at, _ := strconv.ParseInt(string(v), 10, 64)
-	return s.now().Sub(time.Unix(at, 0)) < s.grace(), nil
+	return s.now().Sub(time.Unix(at, 0)) < s.grace()
+}
+
+// notDeleted is a repack's precondition, checked in the transaction that
+// swaps its pack id in, as a push checks its own: the pack is not claimed
+// for deletion, and was not deleted since fence was read. Recording it
+// would leave a live pack that a cleanup deletes, or already deleted
+// (#15); refused, the merged packs stay live.
+func (s *Server) notDeleted(id string, fence []byte) func(context.Context, store.Tx) error {
+	return func(ctx context.Context, tx store.Tx) error {
+		if d, err := s.deleting(ctx, tx, id); err != nil {
+			return err
+		} else if d {
+			return fail(http.StatusConflict, "the merged pack %.12s is being cleaned up: repack again in a minute", id)
+		}
+		now, _, err := tx.Get(ctx, []byte(deletedPrefix+id))
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(now, fence) {
+			return fail(http.StatusConflict, "the merged pack %.12s was cleaned up meanwhile: repack again", id)
+		}
+		return nil
+	}
 }
 
 func (s *Server) dueHandler(w http.ResponseWriter, r *http.Request) {

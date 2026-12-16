@@ -12,9 +12,13 @@
   <div class="term" aria-hidden="true">
     <div class="dots"><i></i><i></i><i></i></div>
 <pre><span class="p">$</span> curl -fsSL {{.Site}}/install.sh | sh
-<span class="p">$</span> 0git login -gateway {{.Site}}
+{{if .Email}}<span class="p">$</span> 0git login -gateway {{.Site}}
 <span class="c">✓ Approved in your browser</span>
-<span class="p">$</span> 0git clone ada/notes &amp;&amp; cd notes
+{{else}}<span class="p">$</span> git config --global zerog.gateway {{.Site}}
+<span class="p">$</span> git config --global zerog.walletKeyFile ~/.0g/wallet.key
+<span class="p">$</span> git config --global zerog.keyFile ~/.0g/storage.key
+<span class="p">$</span> 0git org create ada
+{{end}}<span class="p">$</span> 0git clone ada/notes &amp;&amp; cd notes
 <span class="p">$</span> 0git commit -am "Ship it" &amp;&amp; 0git push
 <span class="ok">To 0g://ada/notes
    2190db5..7c41e0a  main -&gt; main</span></pre>
@@ -64,7 +68,7 @@
 
 {{define "nsgroup"}}
 <div class="group">
-  <h2 class="section-title"><span class="avatar sq sm" style="--h:{{hue .Org.Name}}">{{initial .Org.Name}}</span><a href="/{{.Org.Name}}" style="color:inherit">{{.Org.Name}}</a>
+  <h2 class="section-title"><span class="avatar sq sm" style="--h:{{hue .Org.Name}}">{{initial .Org.Name}}</span><a href="{{nsURL .Org.Name}}" style="color:inherit">{{.Org.Name}}</a>
     {{if eq .Org.Kind "personal"}}<span class="badge">you</span>{{else}}<span class="badge">{{.Role}}</span>{{end}}</h2>
   <div class="grid">
     {{range .Repos}}{{template "repocard" .}}{{end}}

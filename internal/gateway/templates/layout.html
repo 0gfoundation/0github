@@ -318,7 +318,7 @@ footer .grow { flex: 1; }
         <summary aria-label="Your account"><span class="avatar" style="--h:{{hue .Name}}">{{initial .Name}}</span></summary>
         <div class="menu-pop">
           <div class="head"><span class="muted small">Signed in as</span><b title="{{.User}}">{{.Name}}</b></div>
-          {{if .Username}}<a href="/{{.Username}}">{{template "i-repo"}}Your repositories</a>{{end}}
+          {{if .Username}}<a href="{{nsURL .Username}}">{{template "i-repo"}}Your repositories</a>{{end}}
           <a href="/-/new">{{template "i-plus"}}New repository</a>
           {{if .Email}}<a href="/-/orgs/new">{{template "i-org"}}New organization</a>{{end}}
           <hr>
@@ -340,7 +340,7 @@ footer .grow { flex: 1; }
 </div></header>
 {{with .Repo}}{{$p := $}}
 <div class="repohead"><div class="wrap">
-  <h1><span class="avatar sq sm" style="--h:{{hue .NS}}">{{initial .NS}}</span><a href="/{{.NS}}">{{.NS}}</a> <span class="sep">/</span> <b><a href="/{{.Name}}">{{.Short}}</a></b>
+  <h1><span class="avatar sq sm" style="--h:{{hue .NS}}">{{initial .NS}}</span><a href="{{nsURL .NS}}">{{.NS}}</a> <span class="sep">/</span> <b><a href="/{{.Name}}">{{.Short}}</a></b>
     {{if .Private}}<span class="badge warn">{{template "i-lock"}}private</span>{{else}}<span class="badge">public</span>{{end}}</h1>
   <nav class="tabs">
     <a href="/{{.Name}}{{if .Ref}}/-/tree/{{pe .Ref}}{{end}}" class="{{if eq $.Tab "code"}}on{{end}}">{{template "i-code"}}Code</a>

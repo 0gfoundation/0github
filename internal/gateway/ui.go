@@ -66,6 +66,7 @@ func init() {
 		"size":      humanSize,
 		"join":      func(a, b string) string { return strings.TrimPrefix(a+"/"+b, "/") },
 		"pe":        pathEscape,
+		"nsURL":     nsURL,
 		"textHash":  textHash,
 		"hasPrefix": strings.HasPrefix,
 		"crumbs":    crumbs,
@@ -710,7 +711,7 @@ func (s *Server) uiOrgMembers(w http.ResponseWriter, r *http.Request, name strin
 		}
 		flash(w, "ok", msg)
 	}
-	http.Redirect(w, r, "/"+name, http.StatusSeeOther)
+	http.Redirect(w, r, nsURL(name), http.StatusSeeOther)
 }
 
 type treeData struct {

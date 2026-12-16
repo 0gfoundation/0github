@@ -12,7 +12,7 @@ import (
 // Issue #71: the homepage's quick start names this site in 0git login,
 // which fails on a fresh computer without -gateway.
 func TestHomeQuickStartNamesGateway(t *testing.T) {
-	w := newWebRig(t)
+	w := newZGRig(t) // 0git login pairs through the account service
 	_, body := newBrowser(t, w.srv.URL).get("/")
 	if !strings.Contains(body, "0git login -gateway "+w.srv.URL) {
 		t.Fatalf("quick start lacks the gateway:\n%s", body)

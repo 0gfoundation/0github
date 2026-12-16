@@ -1,7 +1,7 @@
 {{define "content"}}
 {{$p := .}}{{$d := .Data}}
 <div class="pagehead"><div><h1>Billing</h1>
-  <p class="muted">Signed in{{if $d.Email}} as <b>{{$d.Email}}</b>{{end}}{{range $d.Wallets}} · wallet <span class="mono" title="{{.}}">{{shortAddr .}}</span>{{end}}{{if $d.Username}} · <a href="/{{$d.Username}}">{{$d.Username}}</a>{{end}}</p></div>
+  <p class="muted">Signed in{{if $d.Email}} as <b>{{$d.Email}}</b>{{end}}{{range $d.Wallets}} · wallet <span class="mono" title="{{.}}">{{shortAddr .}}</span>{{end}}{{if $d.Username}} · <a href="{{nsURL $d.Username}}">{{$d.Username}}</a>{{end}}</p></div>
   <a class="btn" href="/-/orgs/new">{{template "i-org"}}New organization</a></div>
 {{if not $d.Email}}<div class="flash err">Add an email to your 0G account so you get notices and can get back in if you lose your wallet.</div>{{end}}
 
@@ -31,7 +31,7 @@
       {{else}}<span class="muted">{{.BalErr}}</span>{{end}}
     {{else}}<span class="muted">Only owners and billing managers see the balance.</span>{{end}}
     <div class="small" style="margin-top:10px">
-      {{if .Org}}Pays for <a href="/{{.Org}}">{{.Org}}</a>'s repositories{{if .Pending}} <span class="badge warn">not set up</span>{{end}}
+      {{if .Org}}Pays for <a href="{{nsURL .Org}}">{{.Org}}</a>'s repositories{{if .Pending}} <span class="badge warn">not set up</span>{{end}}
       {{else if eq .Kind "personal"}}<a href="/-/welcome">Choose a username</a> to create repositories
       {{else}}<span class="muted">Not used by any repositories here</span>{{end}}
     </div>

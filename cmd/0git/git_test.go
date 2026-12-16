@@ -63,12 +63,17 @@ func TestGitArgsAsGitParses(t *testing.T) {
 	os.MkdirAll(filepath.Join(work, "local", "repo"), 0o755)
 	link := filepath.Join(dir, "link")
 	os.Symlink(filepath.Join(work, "nested"), link)
+	t.Chdir(dir) // where ns/repo and local/repo are not
 	for _, c := range []struct{ in, want []string }{
 		{[]string{"clone", "-qb", "main", "ns/repo"}, []string{"clone", "-qb", "main", "0g://ns/repo"}},
 		{[]string{"clone", "-bmain", "ns/repo"}, []string{"clone", "-bmain", "0g://ns/repo"}},
 		{[]string{"clone", "-qn", "ns/repo"}, []string{"clone", "-qn", "0g://ns/repo"}},
 		{[]string{"-C", work, "clone", "ns/bare", "dst"}, []string{"-C", work, "clone", "ns/bare", "dst"}},
 		{[]string{"-C", link, "-C", "..", "clone", "local/repo"}, []string{"-C", link, "-C", "..", "clone", "local/repo"}},
+		// Review of #44: one -C link/.. too, and relative to the
+		// working directory.
+		{[]string{"-C", link + "/..", "clone", "local/repo"}, []string{"-C", link + "/..", "clone", "local/repo"}},
+		{[]string{"-C", "link/..", "clone", "local/repo"}, []string{"-C", "link/..", "clone", "local/repo"}},
 		{[]string{"-C", "", "clone", "ns/repo"}, []string{"-C", "", "clone", "0g://ns/repo"}},
 	} {
 		if got := gitArgs(c.in); !slices.Equal(got, c.want) {

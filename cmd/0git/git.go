@@ -74,22 +74,54 @@ func subcommand(args []string) (int, string) {
 
 // chdir is where git is after -C p from dir ("" for the working
 // directory): as git's own chdir, physical, so a symlink's .. is its
-// target's parent (#44). An empty p leaves it.
+// target's parent (#44), in -C link/.. as in -C link -C ... An empty p
+// leaves it.
 func chdir(dir, p string) string {
 	if p == "" {
 		return dir
 	}
+	base := "/"
 	if !filepath.IsAbs(p) {
-		base := dir
-		if base == "" {
+		if base = dir; base == "" {
 			base, _ = os.Getwd()
 		}
-		p = filepath.Join(base, p)
 	}
-	if real, err := filepath.EvalSymlinks(p); err == nil {
-		return real
+	if real, err := filepath.EvalSymlinks(base); err == nil {
+		base = real
 	}
-	return p
+	return physical(base, p)
+}
+
+// physical resolves p from the physical directory base one component at a
+// time, as the kernel does: a symlink is followed before a later ".."
+// applies (filepath.Join would cancel link/.. unread). A component that
+// does not exist ends it: the rest is joined as written.
+func physical(base, p string) string {
+	cur := base
+	parts := strings.Split(p, "/")
+	for i, c := range parts {
+		switch c {
+		case "", ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
+			continue
+		}
+		next := filepath.Join(cur, c)
+		fi, err := os.Lstat(next)
+		if err != nil {
+			return filepath.Join(append([]string{cur}, parts[i:]...)...)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			real, err := filepath.EvalSymlinks(next)
+			if err != nil {
+				return filepath.Join(append([]string{cur}, parts[i:]...)...)
+			}
+			next = real
+		}
+		cur = next
+	}
+	return cur
 }
 
 // cloneShortValue are git clone's one-letter options taking a value, which

@@ -73,7 +73,7 @@ func (s *Server) uiInvite(w http.ResponseWriter, r *http.Request, name string) {
 		scheme, host := s.origin(r)
 		flash(w, "ok", fmt.Sprintf("Invited %s as %s. They accept by signing in at %s://%s/-/invitations.", strings.TrimSpace(who), roleName(role), scheme, host))
 	}
-	http.Redirect(w, r, "/"+name, http.StatusSeeOther)
+	http.Redirect(w, r, nsURL(name), http.StatusSeeOther)
 }
 
 func (s *Server) uiWithdraw(w http.ResponseWriter, r *http.Request, name string) {
@@ -91,7 +91,7 @@ func (s *Server) uiWithdraw(w http.ResponseWriter, r *http.Request, name string)
 	} else {
 		flash(w, "ok", "Invitation withdrawn.")
 	}
-	http.Redirect(w, r, "/"+name, http.StatusSeeOther)
+	http.Redirect(w, r, nsURL(name), http.StatusSeeOther)
 }
 
 // orgForInvites is the organization name, if the person may invite to it:
@@ -242,7 +242,7 @@ func (s *Server) uiInvitationsPost(w http.ResponseWriter, r *http.Request) {
 		flash(w, "ok", "Welcome to "+name+"! Run 0git login on your computer, pick "+name+", and you can push.")
 	}
 	if inv.Namespace != "" {
-		http.Redirect(w, r, "/"+inv.Namespace, http.StatusSeeOther)
+		http.Redirect(w, r, nsURL(inv.Namespace), http.StatusSeeOther)
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)

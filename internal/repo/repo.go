@@ -44,13 +44,30 @@ var nameRE = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
 // name may therefore not contain: keys then parse back to one name.
 var reserved = map[string]bool{"HEAD": true, "ref": true, "pack": true, "retired": true, "gen": true, "pushes": true, "acl": true}
 
-// ValidName reports whether name may name a repository.
+// ValidName reports whether name may name a repository in a stream of its
+// own (direct mode): ValidSyntax, and no segment a key segment.
 func ValidName(name string) bool {
+	if !ValidSyntax(name) {
+		return false
+	}
+	for _, seg := range strings.Split(name, "/") {
+		if reserved[seg] {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidSyntax reports whether name is well formed as a 0g:// URL's path:
+// segments of letters, digits, '.', '_' and '-', none "." or "..". What a
+// backend accepts besides is its own rule: ValidName in direct mode; a
+// gateway's names may be ones made before it was stricter (#57).
+func ValidSyntax(name string) bool {
 	if !nameRE.MatchString(name) || len(name) > 200 {
 		return false
 	}
 	for _, seg := range strings.Split(name, "/") {
-		if seg == "." || seg == ".." || reserved[seg] {
+		if seg == "." || seg == ".." {
 			return false
 		}
 	}

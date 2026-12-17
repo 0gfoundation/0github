@@ -338,11 +338,14 @@ keys each. A fence pruning error does not undo an acknowledged deletion.
 
 ### Recovering an interrupted gateway cleanup
 
-If a cleanup started a delete but did not confirm completion, it remains
-pending even if its orphan timestamp was refreshed or no orphan or retired
-record remains. This includes claims left by v0.1.6. Admin repacks report
-the unfinished cleanup separately from the repack result, and maintenance
-logs a count of the organization's started or legacy claims.
+If a cleanup started a delete but did not confirm completion, its claim
+continues to block publication. Admin repack reports unfinished cleanup
+separately from the repack result for packs retired by that repository or
+recorded as orphans of its organization, even if an orphan timestamp was
+refreshed. Another cleanup's unstarted reservation is not an admin error.
+The organization-wide maintenance summary and `recover-delete` still show
+started or legacy claims, including v0.1.6 claims with no orphan or retired
+record.
 
 If a gateway maintenance delete call **returned an error** and the gateway
 recorded that failure, a later maintenance pass may retry the storage

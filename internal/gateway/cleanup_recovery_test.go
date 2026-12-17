@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -82,11 +83,19 @@ func TestRecoverInterruptedDelete(t *testing.T) {
 			if _, err := r.alice.AdminRepack(ctx, false, false, io.Discard); err != nil {
 				t.Fatalf("-no-sweep must ignore the claim: %v", err)
 			}
-			if _, err := r.alice.AdminRepack(ctx, false, true, io.Discard); err == nil || !strings.Contains(err.Error(), "claimed by an earlier cleanup") {
-				t.Fatalf("interrupted claim should still be pending: %v", err)
+			res, err := r.alice.AdminRepack(ctx, false, true, io.Discard)
+			if source == "mark-only" || source == "legacy" {
+				if err != nil || res == nil {
+					t.Fatalf("a claim with no related record should not affect the repack: %+v %v", res, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "claimed by an earlier cleanup") {
+				t.Fatalf("the interrupted orphan deletion should still be pending: %v", err)
 			}
 			// A fresh operator process knows the site and pack but no attempt token.
 			operator := &Server{Streams: r.s, Registry: r.gw.Registry, Now: r.gw.Now}
+			if ids, err := operator.RecoverableDeletes(ctx, "alice"); err != nil || !slices.Equal(ids, []string{id}) {
+				t.Fatalf("interrupted claim missing from recovery list: %v %v", ids, err)
+			}
 			expected, err := operator.RecoverDelete(ctx, "alice", id, "")
 			if err != nil || expected == "" {
 				t.Fatalf("inspect: %q %v", expected, err)
@@ -313,7 +322,7 @@ func TestRecoverDeleteFencesOldUploadCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	attempt := newAttempt()
-	if claimed, _, err := r.gw.claim(ctx, tg, []string{id}, attempt); err != nil || len(claimed) != 1 {
+	if claimed, err := r.gw.claim(ctx, tg, []string{id}, attempt); err != nil || len(claimed) != 1 {
 		t.Fatalf("claim: %v %v", claimed, err)
 	}
 	if started, err := r.gw.startDelete(ctx, tg, id, attempt); err != nil || !started {

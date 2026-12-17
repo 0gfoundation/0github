@@ -227,7 +227,7 @@ func TestPushCommitFails(t *testing.T) {
 	// Recorded now: live, so never due for deletion.
 	tg, _ := r.gw.resolve(ctx, "alice", "app")
 	r.gw.Grace = -1
-	if due, _ := r.gw.due(ctx, tg); len(due) != 0 {
+	if due, _, _ := r.gw.due(ctx, tg); len(due) != 0 {
 		t.Fatalf("a live pack is due: %v", due)
 	}
 }
@@ -257,7 +257,7 @@ func TestSweepDeleteFails(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "left claimed") || res.Deleted != 0 || res.Waiting != 1 {
 		t.Fatalf("sweep: %+v %v", res, err)
 	}
-	if due, _ := r.gw.due(ctx, tg); len(due) != 1 || due[0] != id {
+	if due, _, _ := r.gw.due(ctx, tg); len(due) != 1 || due[0] != id {
 		t.Fatalf("the pack whose deletion failed is no longer due: %v", due)
 	}
 	wantRefused(t, r.push(r.alice, p, repo.RefUpdate{Name: "refs/heads/main", New: c1}), "being cleaned up")

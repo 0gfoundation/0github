@@ -31,7 +31,7 @@ func TestTagOnlySkipsFileTags(t *testing.T) {
 	blob := r.git("rev-parse", v1+":f")
 	r.pushRefs(map[string]string{"refs/tags/v1": v1, "refs/tags/z-blob": blob})
 	b := newBrowser(t, r.srv.URL)
-	wantIn(t, get(t, b, "/alice/app", 200), `href="/alice/app/-/blob/v1/f"`)
+	wantIn(t, get(t, b, "/alice/app", 200), `href="/alice/app/-/blob/refs/tags/v1/f"`)
 
 	r2 := newRig(t)
 	r2.alice.Create(ctx, "public")
@@ -54,7 +54,7 @@ func TestBranchNamedLikeTagRef(t *testing.T) {
 	r.pushRefs(map[string]string{"refs/heads/main": branch, "refs/tags/v1": tagged, "refs/heads/refs/tags/v1": branch})
 	b := newBrowser(t, r.srv.URL)
 	refs := get(t, b, "/alice/app/-/refs", 200)
-	wantIn(t, refs, `href="/alice/app/-/tree/v1"`, `href="/alice/app/-/tree/refs/heads/refs/tags/v1"`)
+	wantIn(t, refs, `href="/alice/app/-/tree/refs/tags/v1"`, `href="/alice/app/-/tree/refs/heads/refs/tags/v1"`)
 	for range 5 { // whatever order the refs come in
 		if got := get(t, b, "/alice/app/-/raw/refs/tags/v1/f", 200); got != "tag\n" {
 			t.Fatalf("the tag's file: %q", got)

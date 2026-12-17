@@ -80,10 +80,10 @@ func TestBrowseNamesURLsMisread(t *testing.T) {
 	b := newBrowser(t, r.srv.URL)
 
 	home := get(t, b, "/alice/app", 200)
-	wantIn(t, home, `href="/alice/app/-/blob/main/v%232.md"`, `href="/alice/app/-/blob/main/draft%3F.txt"`,
-		`href="/alice/app/-/blob/main/a%20b.txt"`, `href="/alice/app/-/tree/main/dir%20%231"`)
+	wantIn(t, home, `href="/alice/app/-/blob/refs/heads/main/v%232.md"`, `href="/alice/app/-/blob/refs/heads/main/draft%3F.txt"`,
+		`href="/alice/app/-/blob/refs/heads/main/a%20b.txt"`, `href="/alice/app/-/tree/refs/heads/main/dir%20%231"`)
 	dir := get(t, b, "/alice/app/-/tree/main/dir%20%231", 200)
-	wantIn(t, dir, `href="/alice/app/-/blob/main/dir%20%231/a%2520b.txt"`)
+	wantIn(t, dir, `href="/alice/app/-/blob/refs/heads/main/dir%20%231/a%2520b.txt"`)
 	for path, want := range map[string]string{
 		"v%232.md": "hash\n", "draft%3F.txt": "query\n", "a%20b.txt": "space\n", "dir%20%231/a%2520b.txt": "percent\n",
 	} {
@@ -91,7 +91,7 @@ func TestBrowseNamesURLsMisread(t *testing.T) {
 			t.Errorf("raw %s: %q, want %q", path, got, want)
 		}
 		page := get(t, b, "/alice/app/-/blob/main/"+path, 200)
-		wantIn(t, page, `href="/alice/app/-/raw/main/`+path+`"`, `href="/alice/app/-/commits/main/`+path+`"`)
+		wantIn(t, page, `href="/alice/app/-/raw/refs/heads/main/`+path+`"`, `href="/alice/app/-/commits/refs/heads/main/`+path+`"`)
 	}
 }
 
@@ -175,7 +175,7 @@ func TestTagOnlyRepository(t *testing.T) {
 	if strings.Contains(home, "This repository is empty") {
 		t.Fatalf("a tag-only repository shows as empty:\n%s", home)
 	}
-	wantIn(t, home, `href="/alice/app/-/blob/v2.0/f"`, `href="/alice/app/-/commits/v2.0"`)
+	wantIn(t, home, `href="/alice/app/-/blob/refs/tags/v2.0/f"`, `href="/alice/app/-/commits/refs/tags/v2.0"`)
 	wantIn(t, get(t, b, "/alice/app/-/commits/refs/tags/v2.0", 200), "two", "one")
 }
 
@@ -188,6 +188,20 @@ func hrefTo(t *testing.T, page, prefix string) string {
 	}
 	rest := page[i+len(`href="`):]
 	return rest[:strings.IndexByte(rest, '"')]
+}
+
+// hrefEnd returns the first href on page that ends with suffix.
+func hrefEnd(t *testing.T, page, suffix string) string {
+	t.Helper()
+	i := strings.Index(page, suffix+`"`)
+	if i < 0 {
+		t.Fatalf("no link ending %s on:\n%s", suffix, page)
+	}
+	start := strings.LastIndex(page[:i], `href="`)
+	if start < 0 {
+		t.Fatalf("no link ending %s on:\n%s", suffix, page)
+	}
+	return page[start+len(`href="`) : i+len(suffix)]
 }
 
 // Review of #78 (#63): a tag main/docs does not take over branch main's
@@ -247,7 +261,7 @@ func TestDefaultBranchNamedLikeTag(t *testing.T) {
 	if !strings.Contains(home, "branch-readme") || strings.Contains(home, "tag-readme") {
 		t.Fatalf("the homepage:\n%s", home)
 	}
-	wantIn(t, home, `value="/alice/app/-/tree/refs/heads/refs/tags/v1/"`)
+	wantIn(t, home, `value="/alice/app/-/tree/refs/heads/refs/tags/v1"`)
 	page := get(t, b, "/alice/app/-/commits/refs/heads/refs/tags/v1", 200)
 	wantIn(t, page, `value="/alice/app/-/commits/refs/heads/refs/tags/v1" selected`)
 }
@@ -266,5 +280,106 @@ func TestBlobTagNotLinked(t *testing.T) {
 	wantIn(t, refs, "<b>file</b>", "blob")
 	if strings.Contains(refs, "/-/tree/") {
 		t.Fatalf("a link to browse a file's tag:\n%s", refs)
+	}
+}
+
+// Issue #101: links saved from the refs page and the tag's pages keep
+// opening the tag after a branch of the same name is made.
+func TestSavedTagLinkSurvivesNewBranch(t *testing.T) {
+	r := newRig(t)
+	r.alice.Create(context.Background(), "public")
+	release := r.file("README.md", "release-version\n", "release")
+	dev := r.file("README.md", "development-version\n", "dev")
+	r.pushRefs(map[string]string{"refs/tags/v1": release})
+	b := newBrowser(t, r.srv.URL)
+
+	saved := hrefTo(t, get(t, b, "/alice/app/-/refs", 200), "/alice/app/-/tree/") // a tag-only repository: the tag's link
+	file := hrefTo(t, get(t, b, saved, 200), "/alice/app/-/blob/")
+	raw := hrefTo(t, get(t, b, file, 200), "/alice/app/-/raw/")
+	for _, link := range []string{saved, file} {
+		wantIn(t, get(t, b, link, 200), "release-version")
+	}
+
+	r.pushRefs(map[string]string{"refs/heads/v1": dev})
+	for _, link := range []string{saved, file} {
+		page := get(t, b, link, 200)
+		if !strings.Contains(page, "release-version") || strings.Contains(page, "development-version") {
+			t.Fatalf("%s after branch v1:\n%s", link, page)
+		}
+	}
+	if got := get(t, b, raw, 200); got != "release-version\n" {
+		t.Fatalf("%s after branch v1: %q", raw, got)
+	}
+	// The branch's own link opens the branch.
+	branch := hrefTo(t, get(t, b, "/alice/app/-/refs", 200), "/alice/app/-/tree/v1")
+	wantIn(t, get(t, b, branch, 200), "development-version")
+}
+
+// Issue #101: links saved from branch main's file page keep opening
+// main's file after a tag main/docs is made; a branch main/docs is
+// refused beside main (as in git), so it cannot take the boundary either.
+func TestSavedFileLinkSurvivesNewRef(t *testing.T) {
+	r := newRig(t)
+	r.alice.Create(context.Background(), "public")
+	branch := r.file("docs/notes.txt", "branch-file\n", "branch")
+	r.pushRefs(map[string]string{"refs/heads/main": branch})
+	b := newBrowser(t, r.srv.URL)
+
+	dir := hrefEnd(t, get(t, b, "/alice/app", 200), "/docs")
+	blobPage := get(t, b, hrefTo(t, get(t, b, dir, 200), "/alice/app/-/blob/"), 200)
+	raw := hrefTo(t, blobPage, "/alice/app/-/raw/")
+	history := hrefTo(t, blobPage, "/alice/app/-/commits/")
+	if got := get(t, b, raw, 200); got != "branch-file\n" {
+		t.Fatalf("%s: %q", raw, got)
+	}
+
+	r.git("checkout", "-q", "-b", "other")
+	r.git("rm", "-rq", "docs")
+	tag := r.file("notes.txt", "tag-file\n", "tag")
+	r.git("checkout", "-q", "main")
+	r.pushRefs(map[string]string{"refs/tags/main/docs": tag})
+	if got := get(t, b, raw, 200); got != "branch-file\n" {
+		t.Fatalf("%s after tag main/docs: %q", raw, got)
+	}
+	if page := get(t, b, history, 200); !strings.Contains(page, ">branch<") || strings.Contains(page, ">tag<") {
+		t.Fatalf("%s after tag main/docs:\n%s", history, page)
+	}
+	wantIn(t, get(t, b, dir, 200), "notes.txt")
+
+	st, err := r.alice.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, _, err := r.alice.Push(context.Background(), st.Gen, r.pack([]string{tag}, nil), []repo.RefUpdate{{Name: "refs/heads/main/docs", New: tag}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 1 || !strings.Contains(res[0].Err, "conflicts") {
+		t.Fatalf("branch main/docs beside main: %+v", res)
+	}
+	if got := get(t, b, raw, 200); got != "branch-file\n" {
+		t.Fatalf("%s: %q", raw, got)
+	}
+}
+
+// Issue #101: a branch's link with no path stays short and keeps to the
+// branch after a tag of its name is made; old short links still open
+// what they did.
+func TestSavedBranchLinkSurvivesNewTag(t *testing.T) {
+	r := newRig(t)
+	r.alice.Create(context.Background(), "public")
+	tip := r.file("README.md", "branch-readme\n", "branch")
+	r.pushRefs(map[string]string{"refs/heads/main": tip})
+	b := newBrowser(t, r.srv.URL)
+	saved := "/alice/app/-/tree/main"
+	wantIn(t, get(t, b, "/alice/app", 200), `href="`+saved+`"`)
+
+	old := r.file("README.md", "tag-readme\n", "tag")
+	r.pushRefs(map[string]string{"refs/tags/main": old})
+	if page := get(t, b, saved, 200); !strings.Contains(page, "branch-readme") {
+		t.Fatalf("%s after tag main:\n%s", saved, page)
+	}
+	if got := get(t, b, "/alice/app/-/raw/main/README.md", 200); got != "branch-readme\n" {
+		t.Fatalf("old short raw link: %q", got)
 	}
 }

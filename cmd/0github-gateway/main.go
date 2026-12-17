@@ -149,29 +149,23 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return serve(ctx, srv, ln, func(ctx context.Context) {
-		if *maintainEvery > 0 {
-			s.RunMaintenance(ctx, *maintainEvery, *maintainMin)
-		}
-		<-ctx.Done()
-		// The re-seals requests started stop too, before the backend
-		// is closed (serve waits for this within its deadline).
-		s.StopBackground(context.Background())
-	}, 30*time.Second)
+	return serve(ctx, srv, ln, s, *maintainEvery, *maintainMin, 30*time.Second)
 }
 
-// serve serves on ln, and runs background (maintenance, and stopping the
-// re-seals requests started) beside it, until ctx ends or serving fails. Either way it then stops taking requests,
-// waits for those in flight, and asks background to stop, all within
-// grace, before it returns: the backend (closed by the caller) is not
-// pulled from under a push still committing (#53). Background still
-// running at the deadline (a git process, a lock it waits on) is logged
-// and left to the process's exit.
-func serve(ctx context.Context, srv *http.Server, ln net.Listener, background func(context.Context), grace time.Duration) error {
-	bg, cancel := context.WithCancel(ctx)
+// serve runs HTTP and periodic maintenance until ctx ends or serving fails.
+// Either way, it cancels maintenance and request-started re-seals before
+// waiting for either of them or for in-flight HTTP requests (#53). All
+// three share one deadline; background still running then is logged.
+func serve(ctx context.Context, srv *http.Server, ln net.Listener, s *gateway.Server, maintainEvery time.Duration, maintainMin int, grace time.Duration) error {
+	maint, cancel := context.WithCancel(ctx)
 	defer cancel()
-	bgDone := make(chan struct{})
-	go func() { defer close(bgDone); background(bg) }()
+	maintDone := make(chan struct{})
+	go func() {
+		defer close(maintDone)
+		if maintainEvery > 0 {
+			s.RunMaintenance(maint, maintainEvery, maintainMin)
+		}
+	}()
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	var err error
@@ -179,10 +173,10 @@ func serve(ctx context.Context, srv *http.Server, ln net.Listener, background fu
 	case err = <-served: // the listener failed: drain all the same
 	case <-ctx.Done():
 	}
-	cancel()
-	deadline := time.Now().Add(grace)
-	sctx, stop := context.WithDeadline(context.Background(), deadline)
+	sctx, stop := context.WithTimeout(context.Background(), grace)
 	defer stop()
+	resealsDone := s.StopBackground()
+	cancel()
 	if serr := srv.Shutdown(sctx); serr != nil && err == nil {
 		err = serr
 	}
@@ -193,11 +187,19 @@ func serve(ctx context.Context, srv *http.Server, ln net.Listener, background fu
 		}
 	default:
 	}
-	select {
-	case <-bgDone:
-	case <-sctx.Done():
-		fmt.Fprintln(os.Stderr, "0github-gateway: maintenance did not stop in time; exiting without it")
+	wait := func(done <-chan struct{}, work string) {
+		select {
+		case <-done:
+		case <-sctx.Done():
+			select {
+			case <-done:
+			default:
+				fmt.Fprintf(os.Stderr, "0github-gateway: %s did not stop in time; exiting without it\n", work)
+			}
+		}
 	}
+	wait(maintDone, "maintenance")
+	wait(resealsDone, "request-started re-sealing")
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
 	}

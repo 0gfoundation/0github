@@ -1156,10 +1156,9 @@ func (s *Server) rewriteLater(t *target) {
 // re-seals) to finish.
 func (s *Server) WaitBackground() { s.background.Wait() }
 
-// StopBackground starts no more background re-seals, ends those running
-// (each commits whole batches, and the next run goes on from there) and
-// waits for them, or for ctx to end (#53).
-func (s *Server) StopBackground(ctx context.Context) error {
+// StopBackground prevents new background re-seals and cancels those running.
+// The returned channel closes when they have finished (#53).
+func (s *Server) StopBackground() <-chan struct{} {
 	s.bgMu.Lock()
 	s.stopping = true
 	if s.bgCancel != nil {
@@ -1167,13 +1166,8 @@ func (s *Server) StopBackground(ctx context.Context) error {
 	}
 	s.bgMu.Unlock()
 	done := make(chan struct{})
-	go func() { s.background.Wait(); close(done) }()
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	go func() { s.WaitBackground(); close(done) }()
+	return done
 }
 
 // rewriteItem is one value to re-seal: from where it is, as it was read,
@@ -1578,7 +1572,7 @@ func (s *Server) maintainRepo(ctx context.Context, orgName, name string, agent A
 func (s *Server) RunMaintenance(ctx context.Context, every time.Duration, minPacks int) {
 	tick := time.NewTicker(every)
 	defer tick.Stop()
-	for {
+	for ctx.Err() == nil {
 		if err := s.Maintain(ctx, minPacks); err != nil {
 			s.logf("maintenance: %v", err)
 		}

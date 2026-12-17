@@ -350,6 +350,8 @@ func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []str
 	if err != nil {
 		if errors.Is(err, repo.ErrNoRepo) {
 			http.NotFound(w, r)
+		} else if statusOf(err) == http.StatusServiceUnavailable {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		} else {
 			s.uiError(w, err)
 		}

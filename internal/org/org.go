@@ -858,10 +858,20 @@ type Wrap struct {
 	Wrapped []byte
 }
 
+const currentEpochKey = "crypt/current"
+
+// ReadEpoch reads the organization's current epoch outside a transaction.
+func ReadEpoch(ctx context.Context, m store.Streams, rec Record) (uint32, bool, error) {
+	return parseEpoch(m.Read(ctx, rec.Stream, []byte(currentEpochKey)))
+}
+
 // CurrentEpoch reads the organization's current epoch in tx; found false
 // before its first private repository.
 func CurrentEpoch(ctx context.Context, tx store.MultiTx, rec Record) (uint32, bool, error) {
-	b, found, err := tx.Get(ctx, rec.Stream, []byte("crypt/current"))
+	return parseEpoch(tx.Get(ctx, rec.Stream, []byte(currentEpochKey)))
+}
+
+func parseEpoch(b []byte, found bool, err error) (uint32, bool, error) {
 	if err != nil || !found {
 		return 0, false, err
 	}
@@ -871,7 +881,7 @@ func CurrentEpoch(ctx context.Context, tx store.MultiTx, rec Record) (uint32, bo
 
 // SetEpoch makes epoch current, in tx.
 func SetEpoch(tx store.MultiTx, rec Record, epoch uint32) error {
-	return tx.Put(rec.Stream, []byte("crypt/current"), []byte(strconv.FormatUint(uint64(epoch), 10)))
+	return tx.Put(rec.Stream, []byte(currentEpochKey), []byte(strconv.FormatUint(uint64(epoch), 10)))
 }
 
 // PutWrap stores a wrapped content key, in tx.

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -79,6 +80,155 @@ func TestMaintenanceReSealsWithoutKey(t *testing.T) {
 	whole(t, r, refs)
 }
 
+// resealOnLookup runs a re-seal once per keyring, just before reading
+// either the first name candidate or the record found by the name index.
+type resealOnLookup struct {
+	store.Streams
+	before    string
+	reseal    func(context.Context) error
+	attempted atomic.Bool
+}
+
+func (s *resealOnLookup) Scan(ctx context.Context, id store.StreamID, prefix []byte) ([]store.KeyValue, error) {
+	if string(prefix) == "crypt/" {
+		s.attempted.Store(false)
+	}
+	return s.Streams.Scan(ctx, id, prefix)
+}
+
+func (s *resealOnLookup) Read(ctx context.Context, id store.StreamID, key []byte) ([]byte, bool, error) {
+	if string(key) == s.before && s.attempted.CompareAndSwap(false, true) {
+		if err := s.reseal(ctx); err != nil {
+			return nil, false, err
+		}
+	}
+	return s.Streams.Read(ctx, id, key)
+}
+
+func TestPrivateLookupAcrossNewEpoch(t *testing.T) {
+	r := newRig(t)
+	if err := r.alice.Create(t.Context(), org.Private); err != nil {
+		t.Fatal(err)
+	}
+	const ref = "refs/heads/main"
+	tip := r.commit("f", "one\n")
+	r.pushRefs(map[string]string{ref: tip})
+	target, err := r.gw.resolve(t.Context(), "alice", "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := caller{User: addrOf(r.aliceK)}
+	reseal := func(ctx context.Context) error {
+		bob := addrOf(r.bobK)
+		if err := r.gw.setOrgMember(ctx, owner, "alice", bob, "member"); err != nil {
+			return err
+		}
+		if err := r.gw.setOrgMember(ctx, owner, "alice", bob, "none"); err != nil {
+			return err
+		}
+		tg, err := r.gw.resolve(ctx, "alice", "app")
+		if err != nil {
+			return err
+		}
+		return r.gw.rewrite(ctx, tg)
+	}
+	for _, tc := range []struct {
+		name, before string
+		churn        bool
+	}{
+		{name: "name miss", before: "name/app"},
+		{name: "old name hit", before: "repo/" + target.rr.ID},
+		{name: "continued rotations", before: "name/app", churn: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts atomic.Int32
+			streams := &resealOnLookup{Streams: r.s, before: tc.before, reseal: func(ctx context.Context) error {
+				if attempts.Add(1) > 1 && !tc.churn {
+					return nil
+				}
+				return reseal(ctx)
+			}}
+			reader := &Server{Streams: streams, Registry: r.gw.Registry, Key: r.gw.Key}
+			srv := httptest.NewServer(reader.Handler())
+			defer srv.Close()
+			c, err := NewClient(srv.URL, r.aliceS, "alice/app", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			st, err := c.Load(ctx)
+			if tc.churn {
+				var se *StatusError
+				if st != nil || !errors.As(err, &se) || se.Status != http.StatusServiceUnavailable || !strings.Contains(se.Msg, "try again") {
+					t.Fatalf("want a retryable failure, got state %+v, error %v", st, err)
+				}
+				if attempts.Load() < 2 {
+					t.Fatal("lookup did not retry after the first rotation")
+				}
+				req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/alice/app", nil)
+				w := httptest.NewRecorder()
+				reader.Handler().ServeHTTP(w, req)
+				if w.Code != http.StatusServiceUnavailable {
+					t.Fatalf("browser lookup: %d: %s", w.Code, w.Body)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(st.Refs) != 1 || st.Refs[ref].OID != tip {
+				t.Fatalf("client lost %s at %s: %+v", ref, tip, st.Refs)
+			}
+		})
+	}
+	t.Run("web routes", func(t *testing.T) {
+		if err := r.gw.doCreateRepo(t.Context(), owner, "alice", "empty", org.Public); err != nil {
+			t.Fatal(err)
+		}
+		var churn atomic.Bool
+		streams := &resealOnLookup{Streams: r.s, before: "name/app", reseal: func(ctx context.Context) error {
+			if churn.Load() {
+				return reseal(ctx)
+			}
+			return nil
+		}}
+		reader := &Server{Streams: streams, Registry: r.gw.Registry, Key: r.gw.Key}
+		srv := httptest.NewServer(reader.Handler())
+		defer srv.Close()
+		b := newBrowser(t, srv.URL)
+		b.c.Timeout = 5 * time.Second
+		if code, body := b.signIn(r.aliceK); code != http.StatusOK {
+			t.Fatalf("sign-in: %d %s", code, body)
+		}
+		csrf := b.csrf("/-/new")
+		wantCard := func(home, name, want string) {
+			t.Helper()
+			_, rest, found := strings.Cut(home, `<a class="card" href="/alice/`+name+`">`)
+			card, _, closed := strings.Cut(rest, "</a>")
+			if !found || !closed || !strings.Contains(card, want) || (want != "Empty" && strings.Contains(card, "Empty")) {
+				t.Errorf("alice/%s card: want %q, got %q", name, want, card)
+			}
+		}
+		wantCard(get(t, b, "/", http.StatusOK), "app", "Updated ")
+		churn.Store(true)
+		home := get(t, b, "/", http.StatusOK)
+		wantCard(home, "app", "Temporarily unavailable")
+		wantCard(home, "empty", "Empty")
+		for action, fields := range map[string]url.Values{
+			"settings/protect": {"csrf": {csrf}, "ref": {ref}, "on": {"1"}},
+			"issues/new":       {"csrf": {csrf}, "title": {"New issue"}, "body": {"Details"}},
+		} {
+			code, body, _ := b.form("/alice/app/-/"+action, fields)
+			if code != http.StatusServiceUnavailable || !strings.Contains(body, "try again") {
+				t.Errorf("POST %s: want a retryable failure, got %d: %s", action, code, body)
+			}
+		}
+		churn.Store(false)
+		wantCard(get(t, b, "/", http.StatusOK), "app", "Updated ")
+	})
+}
+
 // stuckScans blocks scans of the repository's values until ctx ends.
 type stuckScans struct {
 	store.Streams
@@ -110,8 +260,10 @@ func TestStopBackgroundEndsReSeals(t *testing.T) {
 	<-stuck.started
 	sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := r.gw.StopBackground(sctx); err != nil {
-		t.Fatalf("stop: %v", err)
+	select {
+	case <-r.gw.StopBackground():
+	case <-sctx.Done():
+		t.Fatalf("stop: %v", sctx.Err())
 	}
 	r.gw.Streams = r.s
 	r.gw.rewriteLater(tg)

@@ -82,7 +82,7 @@
   <div class="title">{{template "i-repo"}}<span class="n"><span class="ns">{{parent .Name}} /</span> {{base .Name}}</span>{{if .Private}}<span class="badge warn">{{template "i-lock"}}private</span>{{end}}</div>
   <div class="meta">
     {{if .Head}}<span>{{template "i-branch"}}{{.Head}}</span>{{end}}
-    <span>{{template "i-clock"}}{{if not .Pushed.IsZero}}Updated {{ago .Pushed}}{{else}}Empty{{end}}</span>
+    <span>{{template "i-clock"}}{{if .Unavailable}}Temporarily unavailable{{else if not .Pushed.IsZero}}Updated {{ago .Pushed}}{{else}}Empty{{end}}</span>
   </div>
 </a>
 {{end}}

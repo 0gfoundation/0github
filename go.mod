@@ -3,9 +3,9 @@ module github.com/0gfoundation/0github
 go 1.26.11
 
 require (
-	github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client v0.3.1
-	github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common v0.3.1
-	github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv v0.3.1
+	github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client v0.4.0
+	github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common v0.4.0
+	github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv v0.4.0
 	github.com/ethereum/go-ethereum v1.15.11
 	github.com/yuin/goldmark v1.7.8
 	google.golang.org/grpc v1.81.1

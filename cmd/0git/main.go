@@ -16,6 +16,7 @@
 //	0git org maintenance <org> <service principal id> <management key file>
 //	0git repo create [-private] 0g://org/name
 //	0git repo show      0g://org/name
+//	0git repo publish   0g://org/name
 //	0git repo grant     0g://org/name <address> none|writer|admin
 //	0git repo protect   0g://org/name <ref or prefix*>
 //	0git repo unprotect 0g://org/name <ref or prefix*>
@@ -76,6 +77,7 @@ import (
 	"github.com/0gfoundation/0github/internal/org"
 	"github.com/0gfoundation/0github/internal/repack"
 	"github.com/0gfoundation/0github/internal/repo"
+	"github.com/0gfoundation/0github/internal/store"
 )
 
 // version is set at release builds (-ldflags -X main.version=...).
@@ -280,7 +282,7 @@ func gatewayRepack(ctx context.Context, url string, urls []string, prune, sweep 
 }
 
 func repoCmd(args []string) error {
-	usage := fmt.Errorf("usage: 0git repo create [-private] 0g://org/name | show 0g://org/name | grant 0g://org/name <address> <role> | (protect|unprotect) 0g://org/name <ref>")
+	usage := fmt.Errorf("usage: 0git repo create [-private] 0g://org/name | show 0g://org/name | publish 0g://org/name | grant 0g://org/name <address> <role> | (protect|unprotect) 0g://org/name <ref>")
 	private := false
 	if len(args) > 1 && args[0] == "create" && args[1] == "-private" {
 		private, args = true, append([]string{"create"}, args[2:]...)
@@ -335,6 +337,8 @@ func repoCmd(args []string) error {
 		}
 		fmt.Printf("refs %d, packs %d\n", len(st.Refs), len(st.Packs))
 		return nil
+	case args[0] == "publish" && len(args) == 2:
+		return publishPacks(ctx, g, c, name, orgName)
 	case args[0] == "grant" && len(args) == 4:
 		return c.SetRole(ctx, args[2], args[3])
 	case args[0] == "protect" && len(args) == 3:
@@ -343,6 +347,51 @@ func repoCmd(args []string) error {
 		return c.Protect(ctx, args[2], false)
 	}
 	return usage
+}
+
+// publishPacks publishes the repository's live packs with the storage key
+// of its organization's 0G account. Since 0G Storage v0.4.0 a file is
+// private to the account that stores it, and packs stored before 0github
+// published them on upload cannot be downloaded by the gateway or by
+// readers outside the account until published.
+func publishPacks(ctx context.Context, g *gitx.Git, c *gateway.Client, name, orgName string) error {
+	st, err := c.Load(ctx)
+	if err != nil {
+		return err
+	}
+	if st.ACL == nil {
+		return fmt.Errorf("%s: no such repository on this gateway (or not one you may read)", name)
+	}
+	key, err := config.StorageKey(g, orgName)
+	if err != nil {
+		return err
+	}
+	b, err := config.OpenKey(g, key)
+	if err != nil {
+		return err
+	}
+	defer b.Close()
+	pub, ok := b.Blobs.(store.Publisher)
+	if !ok {
+		fmt.Printf("%s: this store keeps no private files: nothing to publish\n", name)
+		return nil
+	}
+	var missing, failed int
+	for _, p := range st.Packs {
+		switch err := pub.Publish(ctx, p.ID); {
+		case errors.Is(err, store.ErrNotFound):
+			missing++
+			fmt.Fprintf(os.Stderr, "pack %.12s: not a file of this key's 0G account\n", p.ID)
+		case err != nil:
+			failed++
+			fmt.Fprintf(os.Stderr, "pack %.12s: %v\n", p.ID, err)
+		}
+	}
+	fmt.Printf("%s: %d of %d pack(s) published\n", name, len(st.Packs)-missing-failed, len(st.Packs))
+	if missing+failed > 0 {
+		return fmt.Errorf("%d pack(s) not published (a pack another account stored is published with a key of that account)", missing+failed)
+	}
+	return nil
 }
 
 func orgCmd(args []string) error {

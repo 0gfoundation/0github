@@ -151,6 +151,7 @@ Every repository has an **Issues** tab:
 0git clone <namespace>/<repo>                    # git clone 0g://<namespace>/<repo>
 0git repo create [-private] 0g://acme/app
 0git repo show    0g://acme/app                  # owner, admins, writers, protected refs
+0git repo publish 0g://acme/app                  # publish packs stored before 0G Storage v0.4.0
 0git repo grant   0g://acme/app <address> admin  # writer | admin | none
 0git repo protect 0g://acme/app refs/heads/main  # or a prefix: refs/tags/*
 0git repack [-prune] [-no-sweep] 0g://acme/app   # owners and admins

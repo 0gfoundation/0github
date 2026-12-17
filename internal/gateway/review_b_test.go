@@ -141,6 +141,95 @@ func TestConflictingEditKeepsDraft(t *testing.T) {
 	}
 }
 
+// scanHookStreams runs fn before each Scan whose prefix holds match,
+// while armed (outside transactions: a timeline read for a page).
+type scanHookStreams struct {
+	store.Streams
+	match string
+	armed atomic.Bool
+	fn    func()
+}
+
+func (h *scanHookStreams) Scan(ctx context.Context, s store.StreamID, prefix []byte) ([]store.KeyValue, error) {
+	if h.armed.Load() && strings.Contains(string(prefix), h.match) {
+		h.fn()
+	}
+	return h.Streams.Scan(ctx, s, prefix)
+}
+
+// #102: a conflicting edit whose issue keeps changing while the answer is
+// built (a comment between the issue read and the timeline scan, on every
+// try) still answers with the refused text: 409, read-only, no form to
+// resubmit on a mixed read; the stored edit is kept. Without the comments,
+// the answer is the editor, as before.
+func TestConflictingEditOnBusyIssueKeepsDraft(t *testing.T) {
+	w := newWebRig(t)
+	hook := &scanHookStreams{Streams: w.gw.Streams, match: "c/1/"}
+	w.gw.Streams = hook // before any request reads it
+	ctx := context.Background()
+	w.alice.Create(ctx, "public")
+	alice := newBrowser(t, w.srv.URL)
+	alice.signIn(w.aliceK)
+	post(t, alice, "/alice/app/-/issues", url.Values{"title": {"Original"}, "body": {"Start"}})
+	shown := url.Values{"was_title": {"Original"}, "was_body": {textHash("Start")}}
+	first := url.Values{"title": {"Original"}, "body": {"already saved"}}
+	for k, v := range shown {
+		first[k] = v
+	}
+	post(t, alice, "/alice/app/-/issues/1/edit", first)
+
+	tg, err := w.gw.resolve(ctx, "alice", "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	comments := 0
+	hook.fn = func() {
+		comments++
+		err := tg.rp.UpdateIssue(ctx, 1, func(tx store.Tx, is *repo.Issue) ([]repo.IssueEvent, error) {
+			return []repo.IssueEvent{{Kind: repo.EventComment, Author: repo.UserID(addrOf(w.aliceK)), Body: "busy"}}, nil
+		})
+		if err != nil {
+			t.Errorf("comment: %v", err)
+		}
+	}
+	second := url.Values{"title": {"Original"}, "body": {"a draft that <must> survive"}, "csrf": {alice.csrf("/")}}
+	for k, v := range shown {
+		second[k] = v
+	}
+	hook.armed.Store(true)
+	code, page, _ := alice.form("/alice/app/-/issues/1/edit", second)
+	hook.armed.Store(false)
+	if comments == 0 {
+		t.Fatal("the hook did not run")
+	}
+	if code != http.StatusConflict {
+		t.Fatalf("a conflicting edit on a busy issue: %d\n%s", code, page)
+	}
+	wantIn(t, page, "a draft that &lt;must&gt; survive", "not saved", `<textarea id="body" readonly>`,
+		`href="/alice/app/-/issues/1"`)
+	for _, bad := range []string{"was_title", "was_body", `action="/alice/app/-/issues/1/edit"`, "already saved"} {
+		if strings.Contains(page, bad) {
+			t.Fatalf("the recovery page holds %q:\n%s", bad, page)
+		}
+	}
+	if strings.Contains(page, `id="title"`) {
+		t.Fatalf("the title, which this edit left alone, shows:\n%s", page)
+	}
+	is, _, err := w.issue(t, 1)
+	if err != nil || is.Body != "already saved" || is.Title != "Original" {
+		t.Fatalf("stored: %+v %v", is, err)
+	}
+
+	// Quiet again: the same edit gets the editor.
+	second["csrf"] = []string{alice.csrf("/")}
+	code, page, _ = alice.form("/alice/app/-/issues/1/edit", second)
+	if code != http.StatusConflict {
+		t.Fatalf("a conflicting edit: %d", code)
+	}
+	wantIn(t, page, "a draft that &lt;must&gt; survive", "Current description", "already saved",
+		`name="was_body" value="`+textHash("already saved")+`"`)
+}
+
 // #15: a sweep cannot start an aged reservation, but a later pass can
 // take it over once the reservation expires.
 func TestSweepSkipsAgedClaim(t *testing.T) {

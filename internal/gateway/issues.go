@@ -239,11 +239,21 @@ func (s *Server) uiIssue(w http.ResponseWriter, r *http.Request, b *browse, pg p
 
 // uiIssueWith shows issue n; with draft, its editor open on the draft: the
 // fields the person changed as they submitted them, the others as they
-// are now, and the form's baseline the current version.
+// are now, and the form's baseline the current version. An issue too busy
+// to read consistently still answers with the draft: alone, read-only.
 func (s *Server) uiIssueWith(w http.ResponseWriter, r *http.Request, b *browse, pg page, n int, draft *issueDraft, status int) {
 	is, evs, err := b.rp.Issue(r.Context(), n)
 	if errors.Is(err, repo.ErrNoIssue) {
 		s.notFound(w, r, pg, fmt.Sprintf("No issue #%d in %s.", n, b.rp.Name))
+		return
+	}
+	if errors.Is(err, repo.ErrIssueBusy) && draft != nil {
+		// The timeline kept changing, so there is no consistent version
+		// to show the draft beside, nor one to base a new form on: the
+		// answer is the refused text alone, to copy, with no form (#102).
+		pg.Title = "Edit not saved · Issue #" + strconv.Itoa(n) + " · " + b.rp.Name
+		pg.Data = issueDraftData{N: n, Base: "/" + b.rp.Name + "/-/issues/", Draft: draft}
+		s.render(w, r, status, "issuedraft.html", pg)
 		return
 	}
 	if errors.Is(err, repo.ErrIssueBusy) {
@@ -598,6 +608,14 @@ type issueDraft struct {
 }
 
 func (d issueDraft) Notice() string { return userMessage(errEditConflict) }
+
+// issueDraftData is a refused edit shown alone, when the issue it was
+// refused for could not be read consistently (#102).
+type issueDraftData struct {
+	N     int
+	Base  string
+	Draft *issueDraft
+}
 
 // textHash identifies a text an edit form showed, without sending it
 // back in full.

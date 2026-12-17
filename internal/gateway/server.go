@@ -97,6 +97,11 @@ type Server struct {
 	// preparedExpiring, for tests, runs when a sweep has found a
 	// preparation expired, before it acts on that.
 	preparedExpiring func(id string)
+	// preparedWriting, for tests, runs when a preparation's file name is
+	// about to be written; preparedServing when a download of one has
+	// opened its pack, before sending it.
+	preparedWriting func(name string)
+	preparedServing func()
 	// olderGateway, for tests, answers as a gateway before leases did.
 	olderGateway bool
 	sess         sessions

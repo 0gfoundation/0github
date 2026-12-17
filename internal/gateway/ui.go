@@ -1429,13 +1429,19 @@ func initial(name string) string {
 }
 
 // installScript installs 0git and git-remote-0g from the latest GitHub
-// release (the repository's install.sh), naming this site in the steps it
-// prints:
+// release (the repository's install.sh), naming this site, and whether it
+// pairs computers with 0git login, in the steps it prints:
 //
 //	curl -fsSL https://<site>/install.sh | sh
 func (s *Server) installScript(w http.ResponseWriter, r *http.Request) {
 	scheme, host := s.origin(r)
 	site := scheme + "://" + host
+	// Only an account service pairs (#105): without one, POST /v1/login
+	// is 501 and the steps configure a wallet instead.
+	login := "no"
+	if s.Accounts != nil {
+		login = "yes"
+	}
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	// The installer is downloaded whole before it runs: piped into sh, a
@@ -1447,7 +1453,8 @@ func (s *Server) installScript(w http.ResponseWriter, r *http.Request) {
 set -eu
 install_0git() {
 	ZEROGIT_GATEWAY='%s'
-	export ZEROGIT_GATEWAY
+	ZEROGIT_LOGIN=%s
+	export ZEROGIT_GATEWAY ZEROGIT_LOGIN
 	script=$(mktemp "${TMPDIR:-/tmp}/0git-install.XXXXXX")
 	trap 'rm -f "$script"' EXIT
 	if ! curl -fsSL %s -o "$script"; then
@@ -1457,7 +1464,7 @@ install_0git() {
 	sh "$script"
 }
 install_0git
-`, safeSite(site), safeSite(site), installerURL, installerURL)
+`, safeSite(site), safeSite(site), login, installerURL, installerURL)
 }
 
 // installerURL is the repository's install.sh, which installScript runs.

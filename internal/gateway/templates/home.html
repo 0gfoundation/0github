@@ -18,10 +18,13 @@
 <span class="p">$</span> git config --global zerog.walletKeyFile ~/.0g/wallet.key
 <span class="p">$</span> git config --global zerog.keyFile ~/.0g/storage.key
 <span class="p">$</span> 0git org create ada
-{{end}}<span class="p">$</span> 0git clone ada/notes &amp;&amp; cd notes
-<span class="p">$</span> 0git commit -am "Ship it" &amp;&amp; 0git push
+{{end}}<span class="p">$</span> 0git repo create 0g://ada/notes
+<span class="p">$</span> 0git clone ada/notes &amp;&amp; cd notes
+<span class="p">$</span> echo "# notes" &gt; README.md &amp;&amp; 0git add README.md
+<span class="p">$</span> 0git commit -m "Ship it" &amp;&amp; 0git branch -M main
+<span class="p">$</span> 0git push -u origin main
 <span class="ok">To 0g://ada/notes
-   2190db5..7c41e0a  main -&gt; main</span></pre>
+ * [new branch]      main -&gt; main</span></pre>
   </div>
 </section>
 <div class="features">

@@ -130,6 +130,41 @@ func TestInstallToInstallDir(t *testing.T) {
 	}
 }
 
+// Issue #105: the next steps recommend 0git login only for a site that
+// pairs; a wallet-only site gets its git config, and a site not known
+// either way makes login conditional.
+func TestInstallNextSteps(t *testing.T) {
+	const site = "https://git.example.org"
+	login := "0git login -gateway " + site
+	for _, c := range []struct {
+		env        string
+		want, lose []string
+	}{
+		{"ZEROGIT_LOGIN=yes", []string{login + "     # once per computer"}, []string{"zerog.walletKeyFile", "otherwise"}},
+		{"ZEROGIT_LOGIN=no", []string{"git config --global zerog.gateway " + site, "zerog.walletKeyFile", "zerog.keyFile"}, []string{"0git login"}},
+		{"ZEROGIT_LOGIN=", []string{login + "     # if the site offers browser sign-in", "setup steps on the site's home page"}, []string{"zerog.walletKeyFile"}},
+	} {
+		f := newFixture(t)
+		out, err := f.run(installSh(t), "INSTALL_DIR="+filepath.Join(t.TempDir(), "bin"), "ZEROGIT_GATEWAY="+site, c.env)
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", c.env, err, out)
+		}
+		for _, w := range c.want {
+			if !strings.Contains(out, w) {
+				t.Errorf("%s: missing %q in\n%s", c.env, w, out)
+			}
+		}
+		for _, l := range c.lose {
+			if strings.Contains(out, l) {
+				t.Errorf("%s: %q in\n%s", c.env, l, out)
+			}
+		}
+		if !strings.Contains(out, "0git clone <namespace>/<repository>") {
+			t.Errorf("%s: no clone step in\n%s", c.env, out)
+		}
+	}
+}
+
 // An explicit INSTALL_DIR that cannot be written fails: it is not swapped
 // for another folder.
 func TestInstallDirUnwritableFails(t *testing.T) {

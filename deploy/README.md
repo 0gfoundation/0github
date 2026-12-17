@@ -76,5 +76,11 @@ Open ports 80 and 443 only, in both the host firewall and the cloud
 security group. Then check `journalctl -u 0github-kv -u 0github-gateway`
 and `git clone 0g://<ns>/<repo>` with `GIT_0G_GATEWAY=https://<host>`.
 
-To deploy a new gateway build: replace `/opt/0github/0github-gateway`, then
-`systemctl restart 0github-gateway`.
+Before upgrading from v0.1.6, stop all gateway maintenance and admin cleanup
+jobs and confirm their outstanding 0G deletes have finished. Upgrade every
+gateway sharing the same streams before resuming cleanup: v0.1.6 `0git`
+clients cannot run cleanup on the updated gateway, but can still use
+`-no-sweep`. See [recovering an interrupted cleanup](../docs/how-it-works.md#recovering-an-interrupted-gateway-cleanup).
+
+To deploy the gateway build after draining cleanup: replace
+`/opt/0github/0github-gateway`, then `systemctl restart 0github-gateway`.

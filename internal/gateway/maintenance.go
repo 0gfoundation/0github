@@ -712,6 +712,7 @@ const (
 	deletionReserved          = "reserved"
 	deletionStarted           = "started"
 	deletionStartedWithOrphan = "started_orphan"
+	deletionAttemptBytes      = 8
 )
 
 // Keep any orphan recorded after a delete was started, including one
@@ -772,7 +773,7 @@ func claimOf(v []byte) deletion {
 }
 
 func newAttempt() string {
-	var b [8]byte
+	var b [deletionAttemptBytes]byte
 	rand.Read(b[:])
 	return hex.EncodeToString(b[:])
 }

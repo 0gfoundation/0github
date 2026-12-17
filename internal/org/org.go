@@ -394,6 +394,15 @@ func (g Registry) SetUp(ctx context.Context, name string, stream store.StreamID,
 		}
 		owner := MemberRec{User: rec.Owner, Role: Owner, Added: now, By: rec.Owner}
 		rec.Stream, rec.Made, rec.MadeAt = stream, store.StreamID{}, 0
+		// A set-up taken for gone whose replacement then failed (and
+		// cleared Made) may finish late with its own stream: it exists
+		// and the gateway writes it, so it is the organization's now and
+		// no longer a superseded candidate. A bound stream is never in
+		// Superseded; the others stay recorded (#104).
+		rec.Superseded = slices.DeleteFunc(rec.Superseded, func(s store.StreamID) bool { return s == stream })
+		if len(rec.Superseded) == 0 {
+			rec.Superseded = nil
+		}
 		if err := tx.Put(g.ID, []byte("org/"+name), jsonOf(rec)); err != nil {
 			return err
 		}

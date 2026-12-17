@@ -154,8 +154,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/orgs/{org}/maintenance", s.setupMaintenance)
 	mux.HandleFunc("POST /v1/repos/{org}/{name}/repack", s.repackHandler)
 	mux.HandleFunc("GET /v1/repos/{org}/{name}/repack/{id}", s.getPrepared)
-	mux.HandleFunc("POST /v1/repos/{org}/{name}/repack/{id}", s.commitPrepared)
-	mux.HandleFunc("GET /v1/repos/{org}/{name}/due", s.dueHandler)
+	mux.HandleFunc("POST /v1/repos/{org}/{name}/repack/{id}", s.commitPrepared(false))
+	mux.HandleFunc("POST /v1/repos/{org}/{name}/repack/{id}/commit", s.commitPrepared(true))
+	mux.HandleFunc("GET /v1/repos/{org}/{name}/due", s.legacyDue)
+	mux.HandleFunc("POST /v1/repos/{org}/{name}/due", s.dueHandler)
+	mux.HandleFunc("POST /v1/repos/{org}/{name}/start-delete", s.startDeleteHandler)
 	mux.HandleFunc("POST /v1/repos/{org}/{name}/forget", s.forgetHandler)
 	s.registerUI(mux)
 	return mux

@@ -52,10 +52,14 @@ func TestDeletionAfterUploadCheckFencesPush(t *testing.T) {
 		if got, err := r.gw.claimIDs(ctx, tg, []string{id}); err != nil || len(got) != 1 {
 			t.Errorf("claim: %v %v", got, err)
 		}
+		if started, err := r.gw.startDelete(ctx, tg, id, "test"); err != nil || !started {
+			t.Errorf("start deletion: %v %v", started, err)
+			return
+		}
 		if err := r.s.As(r.aliceS).Delete(ctx, id); err != nil {
 			t.Errorf("delete: %v", err)
 		}
-		if err := r.gw.forget(ctx, tg, []string{id}, ""); err != nil {
+		if err := r.gw.forget(ctx, tg, []string{id}, "test"); err != nil {
 			t.Errorf("forget: %v", err)
 		}
 	}}
@@ -79,16 +83,24 @@ func TestOldDeletionFencesExpire(t *testing.T) {
 	r.alice.Create(ctx, "public")
 	tg, _ := r.gw.resolve(ctx, "alice", "app")
 	rec := mustOrg(t, r, "alice")
-	if err := r.gw.forget(ctx, tg, []string{"aa"}, ""); err != nil {
-		t.Fatal(err)
+	forget := func(id string) {
+		t.Helper()
+		if got, err := r.gw.claimIDs(ctx, tg, []string{id}); err != nil || len(got) != 1 {
+			t.Fatalf("claim: %v %v", got, err)
+		}
+		if started, err := r.gw.startDelete(ctx, tg, id, "test"); err != nil || !started {
+			t.Fatalf("start deletion: %v %v", started, err)
+		}
+		if err := r.gw.forget(ctx, tg, []string{id}, "test"); err != nil {
+			t.Fatal(err)
+		}
 	}
+	forget("aa")
 	if v, found, _ := r.s.Read(ctx, rec.Stream, []byte(deletedPrefix+"aa")); !found || len(v) == 0 {
 		t.Fatal("no fence")
 	}
 	r.gw.Now = func() time.Time { return time.Now().Add(3 * r.gw.grace()) }
-	if err := r.gw.forget(ctx, tg, []string{"bb"}, ""); err != nil {
-		t.Fatal(err)
-	}
+	forget("bb")
 	if _, found, _ := r.s.Read(ctx, rec.Stream, []byte(deletedPrefix+"aa")); found {
 		t.Fatal("an old fence was kept")
 	}
@@ -222,8 +234,8 @@ func TestPushCommitFails(t *testing.T) {
 
 // A sweep whose deletion fails keeps its claim (its outcome is not known:
 // it may yet land), reports the failure, and leaves the pack due; a push of
-// the same content is refused meanwhile. A later sweep takes the claim
-// over, deletes and forgets the pack, and the push lands after (#15).
+// the same content is refused. Even a later sweep cannot take over an
+// unconfirmed delete (#15).
 func TestSweepDeleteFails(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
@@ -250,12 +262,8 @@ func TestSweepDeleteFails(t *testing.T) {
 	}
 	wantRefused(t, r.push(r.alice, p, repo.RefUpdate{Name: "refs/heads/main", New: c1}), "being cleaned up")
 	agent, _, _ := r.gw.agent(ctx, rec)
-	if res, err := r.gw.sweep(ctx, tg, agent); err != nil || res.Deleted != 1 {
-		t.Fatalf("the sweep taking over: %+v %v", res, err)
-	}
-	r.gw.Grace = 0
-	if got := r.push(r.alice, p, repo.RefUpdate{Name: "refs/heads/main", New: c1}); got != "" {
-		t.Fatalf("push after the cleanup: %s", got)
+	if res, err := r.gw.sweep(ctx, tg, agent); err != nil || res.Deleted != 0 || res.Waiting != 1 {
+		t.Fatalf("sweep while the delete is unconfirmed: %+v %v", res, err)
 	}
 }
 

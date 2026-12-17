@@ -27,8 +27,10 @@
 //	POST /v1/orgs/{org}/maintenance            MaintenanceRequest: give the gateway a maintenance key
 //	POST /v1/repos/{org}/{name}/repack         RepackRequest → RepackResponse (admins)
 //	GET  /v1/repos/{org}/{name}/repack/{id}    a prepared merged pack's bytes, to store
-//	POST /v1/repos/{org}/{name}/repack/{id}    swap in a prepared pack an admin stored
-//	GET  /v1/repos/{org}/{name}/due            packs due for deletion (RepackResponse.Due)
+//	POST /v1/repos/{org}/{name}/repack/{id}    commit with NoSweep (also works on older gateways)
+//	POST /v1/repos/{org}/{name}/repack/{id}/commit  swap in a prepared pack an admin stored
+//	POST /v1/repos/{org}/{name}/due            reserve packs due for deletion (RepackResponse.Due)
+//	POST /v1/repos/{org}/{name}/start-delete   permit one reserved pack's storage deletion
 //	POST /v1/repos/{org}/{name}/forget         ForgetRequest: packs an admin deleted
 //
 // A push body is a 4-byte big-endian length, that many bytes of JSON
@@ -203,28 +205,33 @@ type CommitRequest struct {
 
 // RepackResponse is a repack's outcome: done with the maintenance key
 // (Merged, Pack), prepared for the caller to store (Prepared), or skipped.
-// Due lists packs past the grace period that may be deleted: the
-// maintenance pass deletes them; without a maintenance key an admin does,
-// then forgets them.
+// Due lists packs reserved for this cleanup. Each must be started before
+// deleting its bytes, then forgotten when the deletion is confirmed.
 type RepackResponse struct {
 	Merged   int             `json:"merged,omitempty"`
 	Pack     *repo.PackEntry `json:"pack,omitempty"`
 	Skipped  string          `json:"skipped,omitempty"`
 	Prepared *Prepared       `json:"prepared,omitempty"`
 	Due      []string        `json:"due,omitempty"`
-	// Claim names the cleanup Due was claimed for, to give back with
-	// ForgetRequest; DeleteWithin is how long (seconds) the caller may
-	// start deleting them, after which it leaves the rest (0: no limit).
-	Claim        string `json:"claim,omitempty"`
-	DeleteWithin int64  `json:"delete_within,omitempty"`
+	// Claim names the cleanup; return it when starting or forgetting a
+	// deletion.
+	Claim string `json:"claim,omitempty"`
 	// Pending are packs due that another cleanup claimed and has not
-	// finished (its delete running, failed, or abandoned): a later one
-	// takes them over after the grace period.
+	// finished. Only reservations that have not started can expire.
 	Pending []string `json:"pending,omitempty"`
 	// CleanupError says the repack is committed, but finding or claiming
 	// what is due for deletion failed (#51): nothing is lost, the next
 	// maintenance or repack retries.
 	CleanupError string `json:"cleanup_error,omitempty"`
+}
+
+type StartDeleteRequest struct {
+	ID    string `json:"id"`
+	Claim string `json:"claim"`
+}
+
+type StartDeleteResponse struct {
+	Started bool `json:"started"`
 }
 
 // Prepared is a merged pack the gateway built (and sealed, for a private
@@ -236,10 +243,10 @@ type Prepared struct {
 	Merged int    `json:"merged"`
 }
 
-// ForgetRequest names packs the caller deleted.
+// ForgetRequest acknowledges confirmed deletes started by the same signer.
 type ForgetRequest struct {
 	IDs   []string `json:"ids"`
-	Claim string   `json:"claim,omitempty"` // RepackResponse.Claim
+	Claim string   `json:"claim"` // RepackResponse.Claim
 }
 
 // ErrorResponse is every error's body.

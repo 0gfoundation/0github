@@ -319,10 +319,14 @@ the result, and swaps it in with one KV transaction:
 
 Through a gateway, the gateway decides when a repack is worth it and how
 long replaced packs are kept, so `-grace` and `-min-packs` are refused
-there; `-no-sweep` repacks without deleting anything, and without marking
-anything for deletion. In direct mode, the
-repacker's key pays for the repacked pack and can delete only packs it
-uploaded itself.
+there; `-no-sweep` repacks without deleting or marking anything for
+deletion and still works with older gateways that support it.
+Gateway-backed cleanup requires an updated `0git` and gateway. Before
+upgrading, stop all old gateway cleanup jobs and admin repacks and let
+their outstanding deletes finish. Upgrade every gateway sharing the same
+streams before resuming cleanup; do not act on
+deletion lists returned by the old protocol. In direct mode, the repacker's
+key pays for the repacked pack and can delete only packs it uploaded itself.
 
 ## Data layout
 
@@ -434,18 +438,17 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
   reads before it checks its upload and again when it commits: a deletion
   that completed in between is caught too. A repack makes the same checks
   in the transaction that swaps its merged pack in, so it never records a
-  pack being deleted. A mark holds until its cleanup forgets the pack,
-  however long the delete takes, since deleting by content id cannot be
-  made conditional on 0G: a delete in flight may still land. A cleanup
-  whose delete failed keeps its mark (and reports the pack as pending), as
-  does one that went away; another cleanup takes over a mark older than
-  the grace period, deletes the pack again and forgets it. Meanwhile a push
-  of that same content is refused. A cleanup starts each delete only on a
-  mark under half the grace period old, leaving the rest for a later pass;
-  so a deleter stalled for longer than the grace period between that check
-  and the storage call, whose mark was taken over and whose pack was
-  pushed again since, could still remove it. In direct mode there
-  is no fence.
+  pack being deleted. A list of packs to clean up only reserves them.
+  Before each storage delete, the gateway atomically starts that
+  reservation. Only reservations that have not started can be taken over
+  after the grace period. A started mark keeps the pack from being
+  republished until that cleanup confirms deletion, however long it
+  takes: 0G deletes by content ID and cannot distinguish an old copy from
+  a new one. If another push uploaded a new copy while deletion was
+  outstanding but could not publish it, its orphan record is kept.
+  Unconfirmed deletes and marks made by the old cleanup
+  protocol remain pending rather than being taken over. In direct mode
+  there is no fence.
 - **Orphaned packs.** A push uploads its pack before the refs are decided.
   When nothing is recorded, the gateway records the pack as an orphan, and
   maintenance deletes it once it is past the grace period and live in no

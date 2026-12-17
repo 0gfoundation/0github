@@ -5,8 +5,14 @@
   <p class="muted">This repository is empty. From your project's folder:</p>
 <pre class="steps"><span class="p"># once per computer</span>
 curl -fsSL {{.Data}}/install.sh | sh
-0git login -gateway {{.Data}}
-<span class="p"># then</span>
+{{if .Email}}0git login -gateway {{.Data}}
+{{else}}git config --global zerog.gateway {{.Data}}
+git config --global zerog.walletKeyFile ~/.0g/wallet.key
+git config --global zerog.keyFile ~/.0g/storage.key
+{{end}}<span class="p"># then, if the folder has no commits yet</span>
+0git init &amp;&amp; 0git add . &amp;&amp; 0git commit -m "First commit"
+<span class="p"># and push it</span>
+0git branch -M main
 0git remote add origin 0g://{{.Repo.Name}}
 0git push -u origin main</pre>
   <p class="muted small">The first line installs <code>0git</code> (macOS and Linux). Plain <code>git</code> works too.</p>

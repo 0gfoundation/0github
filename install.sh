@@ -11,6 +11,7 @@
 #   ZEROGIT_VERSION=v0.1.0   a release other than the latest
 #   INSTALL_DIR=~/bin        where to put the programs
 #   ZEROGIT_GATEWAY=https:// the 0github site, named in the next steps
+#   ZEROGIT_LOGIN=yes|no     whether that site pairs computers (0git login)
 set -eu
 
 repo="0gfoundation/0github"
@@ -164,5 +165,21 @@ fi
 site="${ZEROGIT_GATEWAY:-https://<your 0github site>}"
 say ""
 say "Next:"
-say "  0git login -gateway $site     # once per computer: approve it in your browser"
+# A site's own installer says whether it pairs computers through the
+# browser (0git login); a site without an account service does not, and
+# takes a wallet configured with git instead (#105).
+case "${ZEROGIT_LOGIN:-}" in
+yes)
+	say "  0git login -gateway $site     # once per computer: approve it in your browser"
+	;;
+no)
+	say "  git config --global zerog.gateway $site"
+	say "  git config --global zerog.walletKeyFile ~/.0g/wallet.key"
+	say "  git config --global zerog.keyFile ~/.0g/storage.key"
+	;;
+*)
+	say "  0git login -gateway $site     # if the site offers browser sign-in: once per computer"
+	say "  # otherwise, follow the setup steps on the site's home page"
+	;;
+esac
 say "  0git clone <namespace>/<repository>"

@@ -20,6 +20,49 @@ func TestHomeQuickStartNamesGateway(t *testing.T) {
 	}
 }
 
+// Issue #105: the empty repository page and the installer recommend
+// 0git login only where it pairs (an account service is on); a wallet-only
+// site shows the wallet's git config instead. The homepage's quick start
+// creates the repository and stages a file before its first commit.
+func TestSetupInstructionsFollowLogin(t *testing.T) {
+	const login = "0git login -gateway "
+	wallet := []string{"git config --global zerog.gateway ", "zerog.walletKeyFile", "zerog.keyFile"}
+	quick := []string{"0git repo create 0g://ada/notes", "0git add README.md", `0git commit -m "Ship it"`,
+		"0git push -u origin main", "[new branch]      main -&gt; main"}
+	for _, on := range []bool{false, true} {
+		var r *rig
+		if on {
+			r = newZGRig(t).rig
+		} else {
+			r = newRig(t)
+		}
+		r.alice.Create(context.Background(), "public")
+		home := r.page("/", quick...)
+		empty := r.page("/alice/app", "git remote add origin 0g://alice/app", "0git push -u origin main")
+		_, _, script := r.get("/install.sh")
+		if strings.Contains(home, "commit -am") {
+			t.Fatalf("quick start commits nothing:\n%s", home)
+		}
+		for _, body := range []string{home, empty} {
+			if got := strings.Contains(body, login+r.srv.URL); got != on {
+				t.Fatalf("account service %v: login shown %v in\n%s", on, got, body)
+			}
+			for _, w := range wallet {
+				if got := strings.Contains(body, w); got == on {
+					t.Fatalf("account service %v: %q shown %v in\n%s", on, w, got, body)
+				}
+			}
+		}
+		want := "ZEROGIT_LOGIN=no"
+		if on {
+			want = "ZEROGIT_LOGIN=yes"
+		}
+		if !strings.Contains(script, want) {
+			t.Fatalf("install.sh lacks %s:\n%s", want, script)
+		}
+	}
+}
+
 // Issue #62: a comment posted with "close" on an issue someone closed
 // meanwhile (a stale page) is kept, the issue stays closed, and no error
 // is shown; one without the right to close is still refused.

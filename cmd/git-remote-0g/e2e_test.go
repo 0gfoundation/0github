@@ -763,6 +763,36 @@ func TestGatewayOrganizations(t *testing.T) {
 	}
 }
 
+// Issue #105: the homepage's quick start, as shown, takes a fresh
+// namespace to a first push: the repository is created, the empty clone
+// gets a file to commit, and main is pushed whatever git names a new
+// branch here.
+func TestGatewayQuickStart(t *testing.T) {
+	h := newHarness(t)
+	gw := h.startGateway()
+	ada := h.newUser("ada", gw, "acct-ada")
+	ada.env = append(ada.env, "GIT_CONFIG_PARAMETERS='init.defaultBranch=master'")
+	ada.og("org", "create", "ada")
+	ada.og("repo", "create", "0g://ada/notes")
+	ada.og("clone", "ada/notes")
+	dir := filepath.Join(h.root, "notes")
+	os.WriteFile(filepath.Join(dir, "README.md"), []byte("# notes\n"), 0o644)
+	ada.git(dir, "add", "README.md")
+	ada.git(dir, "commit", "-m", "Ship it")
+	if b := ada.git(dir, "symbolic-ref", "--short", "HEAD"); b != "master" {
+		t.Fatalf("an empty clone is on %q, want git's default here", b)
+	}
+	ada.git(dir, "branch", "-M", "main")
+	if out := ada.git(dir, "push", "-u", "origin", "main"); !strings.Contains(out, "* [new branch]      main -> main") {
+		t.Fatalf("push:\n%s", out)
+	}
+	c := filepath.Join(h.root, "c")
+	ada.git(h.root, "clone", "-q", "0g://ada/notes", c)
+	if got, _ := os.ReadFile(filepath.Join(c, "README.md")); string(got) != "# notes\n" {
+		t.Fatalf("README in clone: %q", got)
+	}
+}
+
 func TestGatewayRepack(t *testing.T) {
 	h := newHarness(t)
 	gw := h.startGateway("-grace", "-1m", "-maintain-every", "300ms", "-maintain-min-packs", "2")

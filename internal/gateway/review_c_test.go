@@ -3,9 +3,14 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -158,57 +163,239 @@ func orphanPack(t *testing.T, r *rig) (string, *helper.PackFile, string) {
 	return c1, p, id
 }
 
-// Review of #15: a delete that started on a fresh claim, and is still
-// running when the grace period has passed, holds off a push of the same
-// content: the push is refused, not published and then deleted. Once the
-// cleanup has forgotten the pack, the push lands and the pack reads.
+// cleanupRival is a second admin on another gateway sharing the same KV.
+// The returned function advances both clocks past the grace period.
+func cleanupRival(t *testing.T, r *rig) (*Client, func()) {
+	t.Helper()
+	r.join("admin")
+	now := time.Now().Truncate(time.Second)
+	var aged atomic.Bool
+	r.gw.Now = func() time.Time {
+		if aged.Load() {
+			return now.Add(15 * time.Second)
+		}
+		return now
+	}
+	r.gw.Grace = 10 * time.Second
+	gw := &Server{
+		Streams: r.s, Registry: r.gw.Registry, Principal: r.gw.Principal,
+		Blobs: r.s, Ledger: r.s, Key: r.gw.Key, CacheDir: t.TempDir(),
+		Grace: r.gw.Grace, Now: r.gw.Now,
+	}
+	srv := httptest.NewServer(gw.Handler())
+	t.Cleanup(srv.Close)
+	admin, err := NewClient(srv.URL, r.bobS, r.alice.Name(), r.s.As(r.bobS))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return admin, func() { aged.Store(true) }
+}
+
+// An expired grace period does not hand an in-flight delete to a second
+// cleanup. Only after the first finishes can the same bytes be published.
 func TestDeleteInFlightHoldsOffPush(t *testing.T) {
 	for _, admin := range []bool{false, true} {
 		t.Run(map[bool]string{false: "maintenance", true: "admin"}[admin], func(t *testing.T) {
 			r := newRig(t)
-			ctx := context.Background()
-			r.gw.Grace = 10 * time.Second
-			r.alice.Create(ctx, "public")
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			if !admin {
+				r.maintenance()
+			}
+			rival, age := cleanupRival(t, r)
+			if err := r.alice.Create(ctx, "public"); err != nil {
+				t.Fatal(err)
+			}
 			c1, p, id := orphanPack(t, r)
 			tg, _ := r.gw.resolve(ctx, "alice", "app")
 			paused := &pausedDeletes{started: make(chan string, 1), release: make(chan struct{})}
+			unblock := sync.OnceFunc(func() { close(paused.release) })
 			done := make(chan error, 1)
+			var clean func() error
 			if admin {
 				paused.Blobs = r.alice.Uploads
 				r.alice.Uploads = paused
-				go func() { _, err := r.alice.AdminRepack(ctx, false, true, io.Discard); done <- err }()
+				clean = func() error {
+					_, err := r.alice.AdminRepack(ctx, false, true, io.Discard)
+					return err
+				}
 			} else {
-				r.maintenance()
 				if _, err := r.wallet(r.aliceK).SetupMaintenance(ctx, "alice", "p-maint", "mk-test"); err != nil {
 					t.Fatal(err)
 				}
 				agent, _, _ := r.gw.agent(ctx, mustOrg(t, r, "alice"))
 				paused.Blobs = agent
-				go func() { _, err := r.gw.sweep(ctx, tg, pausedAgent{agent, paused}); done <- err }()
+				clean = func() error {
+					_, err := r.gw.sweep(ctx, tg, pausedAgent{agent, paused})
+					return err
+				}
 			}
-			if got := <-paused.started; got != id {
-				t.Fatalf("deleting %s", got)
+			go func() {
+				defer close(done)
+				done <- clean()
+			}()
+			defer func() {
+				unblock()
+				<-done
+			}()
+			select {
+			case got := <-paused.started:
+				if got != id {
+					t.Fatalf("deleting %s, want %s", got, id)
+				}
+			case err := <-done:
+				t.Fatalf("cleanup returned before deleting: %v", err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
 			}
-			later := time.Now().Add(15 * time.Second)
-			r.gw.Now = func() time.Time { return later }
-			wantRefused(t, r.push(r.alice, p, repo.RefUpdate{Name: "refs/heads/main", New: c1}), "being cleaned up")
-			close(paused.release)
+			age()
+			if _, err := rival.AdminRepack(ctx, false, true, io.Discard); err == nil || !strings.Contains(err.Error(), "claimed by an earlier cleanup") {
+				t.Fatalf("second admin did not report the in-flight deletion: %v", err)
+			}
+			update := repo.RefUpdate{Name: "refs/heads/main", New: c1}
+			wantRefused(t, r.push(rival, p, update), "being cleaned up")
+			unblock()
 			if err := <-done; err != nil {
 				t.Fatalf("cleanup: %v", err)
 			}
-			if got := r.push(r.alice, p, repo.RefUpdate{Name: "refs/heads/main", New: c1}); got != "" {
+			if got := r.push(rival, p, update); got != "" {
 				t.Fatalf("push after the cleanup: %s", got)
 			}
 			var b bytes.Buffer
-			if err := r.alice.GetPack(ctx, id, &b); err != nil {
+			if err := rival.GetPack(ctx, id, &b); err != nil || !bytes.HasPrefix(b.Bytes(), []byte("PACK")) {
 				t.Fatalf("the published pack: %v", err)
 			}
 		})
 	}
 }
 
-// Review of #51: a cleanup whose delete failed leaves the pack claimed; a
-// retry at once does not answer as clean: it reports the pack pending.
+type cleanupTransport func(*http.Request) (*http.Response, error)
+
+func (f cleanupTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestCompletedDeleteKeepsNewlyUploadedOrphan(t *testing.T) {
+	r := newRig(t)
+	ctx := t.Context()
+	rival, _ := cleanupRival(t, r)
+	if err := r.alice.Create(ctx, "public"); err != nil {
+		t.Fatal(err)
+	}
+	c1, p, id := orphanPack(t, r)
+	update := repo.RefUpdate{Name: "refs/heads/main", New: c1}
+	var reuploaded bool
+	r.alice.http.Transport = cleanupTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == r.alice.repoPath("/forget") {
+			gone(t, r.s, id)
+			wantRefused(t, r.push(rival, p, update), "being cleaned up")
+			reuploaded = true
+		}
+		return http.DefaultTransport.RoundTrip(req)
+	})
+	if _, err := r.alice.AdminRepack(ctx, false, true, io.Discard); err != nil || !reuploaded {
+		t.Fatalf("finish the successful deletion after reupload: %v (reuploaded %v)", err, reuploaded)
+	}
+	orphans, err := org.Orphans(ctx, r.s, *mustOrg(t, r, "alice"))
+	if err != nil || orphans[id] != r.gw.now().Unix() {
+		t.Fatalf("the new orphan record was lost: %v %v", orphans, err)
+	}
+	if up, err := r.s.Uploaders(ctx, id); err != nil || !slices.Contains(up, addrOf(r.bobS)) {
+		t.Fatalf("the new upload was lost: %v %v", up, err)
+	}
+	if got := r.push(rival, p, update); got != "" {
+		t.Fatalf("push after the cleanup: %s", got)
+	}
+	var b bytes.Buffer
+	if err := rival.GetPack(ctx, id, &b); err != nil || !bytes.HasPrefix(b.Bytes(), []byte("PACK")) {
+		t.Fatalf("the republished pack: %v", err)
+	}
+}
+
+// A response that lists reservations can arrive after they were taken
+// over, cleaned up and republished. It cannot authorize a storage call.
+func TestDelayedCleanupResponseCannotDeleteRepublishedPack(t *testing.T) {
+	for _, prepared := range []bool{false, true} {
+		t.Run(map[bool]string{false: "due", true: "prepared-commit"}[prepared], func(t *testing.T) {
+			r := newRig(t)
+			ctx := t.Context()
+			rival, age := cleanupRival(t, r)
+			if err := r.alice.Create(ctx, "public"); err != nil {
+				t.Fatal(err)
+			}
+			if prepared {
+				r.pushes(r.alice, 2)
+			}
+			c1, p, id := orphanPack(t, r)
+			checkPack := func() {
+				t.Helper()
+				var b bytes.Buffer
+				if err := rival.GetPack(ctx, id, &b); err != nil || !bytes.HasPrefix(b.Bytes(), []byte("PACK")) {
+					t.Fatalf("the republished pack: %v", err)
+				}
+			}
+			var delayed bool
+			r.alice.http.Transport = cleanupTransport(func(req *http.Request) (*http.Response, error) {
+				resp, err := http.DefaultTransport.RoundTrip(req)
+				claims := req.URL.Path == r.alice.repoPath("/due")
+				if prepared {
+					claims = req.Method == http.MethodPost && strings.HasPrefix(req.URL.Path, r.alice.repoPath("/repack/"))
+				}
+				if err != nil || !claims || resp.StatusCode != http.StatusOK {
+					return resp, err
+				}
+				body, err := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if err != nil {
+					return nil, err
+				}
+				var held RepackResponse
+				if err := json.Unmarshal(body, &held); err != nil || !slices.Contains(held.Due, id) {
+					t.Fatalf("the delayed response did not claim %s: %+v %v", id, held, err)
+				}
+				delayed = true
+				age()
+				if _, err := rival.AdminRepack(ctx, false, true, io.Discard); err != nil {
+					t.Fatalf("take over the unstarted deletion: %v", err)
+				}
+				gone(t, r.s, id)
+				if got := r.push(rival, p, repo.RefUpdate{Name: "refs/heads/restored", New: c1}); got != "" {
+					t.Fatalf("republish: %s", got)
+				}
+				checkPack()
+				resp.Body = io.NopCloser(bytes.NewReader(body))
+				return resp, nil
+			})
+			result, err := r.alice.AdminRepack(ctx, false, true, io.Discard)
+			var cleanup *CleanupError
+			if !delayed || result == nil || !errors.As(err, &cleanup) || !strings.Contains(err.Error(), "deletion claim") {
+				t.Fatalf("did not report the stale reservation: delayed %v, result %+v, error %v", delayed, result, err)
+			}
+			checkPack()
+		})
+	}
+}
+
+func TestCleanupStartsFreshClaimWithShortGrace(t *testing.T) {
+	for _, grace := range []time.Duration{time.Second, time.Nanosecond} {
+		t.Run(grace.String(), func(t *testing.T) {
+			r := newRig(t)
+			ctx := t.Context()
+			now := time.Now().Truncate(time.Second).Add(800 * time.Millisecond)
+			r.gw.Now = func() time.Time { return now }
+			r.gw.Grace = grace
+			if err := r.alice.Create(ctx, "public"); err != nil {
+				t.Fatal(err)
+			}
+			_, _, id := orphanPack(t, r)
+			if _, err := r.alice.AdminRepack(ctx, false, true, io.Discard); err != nil {
+				t.Fatalf("cleanup with a fresh claim: %v", err)
+			}
+			gone(t, r.s, id)
+		})
+	}
+}
+
+// Review of #51: an unconfirmed delete remains claimed and visible as
+// pending, even after the grace period.
 func TestCleanupRetryReportsPending(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
@@ -228,11 +415,11 @@ func TestCleanupRetryReportsPending(t *testing.T) {
 	}
 	later := time.Now().Add(time.Minute)
 	r.gw.Now = func() time.Time { return later }
-	if _, err := r.alice.AdminRepack(ctx, false, true, io.Discard); err != nil {
-		t.Fatalf("a retry after the grace period: %v", err)
+	if _, err := r.alice.AdminRepack(ctx, false, true, io.Discard); err == nil || !strings.Contains(err.Error(), "claimed by an earlier cleanup") {
+		t.Fatalf("a retry after the grace period should still report pending: %v", err)
 	}
-	if up, _ := r.s.Uploaders(ctx, id); len(up) != 0 {
-		t.Fatal("the pack is still stored")
+	if up, err := r.s.Uploaders(ctx, id); err != nil || !slices.Contains(up, addrOf(r.aliceS)) {
+		t.Fatalf("the claimed pack's uploaders: %v %v", up, err)
 	}
 }
 

@@ -319,10 +319,54 @@ the result, and swaps it in with one KV transaction:
 
 Through a gateway, the gateway decides when a repack is worth it and how
 long replaced packs are kept, so `-grace` and `-min-packs` are refused
-there; `-no-sweep` repacks without deleting anything, and without marking
-anything for deletion. In direct mode, the
-repacker's key pays for the repacked pack and can delete only packs it
-uploaded itself.
+there; `-no-sweep` repacks without deleting or marking anything for
+deletion and still works with older gateways that support it.
+Gateway-backed cleanup requires both the updated gateway and `0git`; older
+clients are refused cleanup, not given old-style deletion lists. Before
+updating, stop all old gateway cleanup jobs and admin repacks, and drain
+their outstanding deletes. Upgrade every gateway sharing the same streams
+before resuming cleanup with updated clients. Do not act on an old
+deletion list or run an old gateway against streams with new claims. In
+direct mode, the repacker's key pays for the repacked pack and can delete
+only packs it uploaded itself.
+
+### Recovering an interrupted gateway cleanup
+
+If a cleanup started a delete but did not confirm completion, future
+cleanups leave that claim pending. The same applies to claims left by
+v0.1.6. The site's operator can release one abandoned claim without the
+original cleaner, its key, or its attempt token:
+
+1. Stop the gateways running maintenance and all admin cleanup processes
+   sharing the storage, including any paused clients that could still act
+   on an earlier authorization. Leave the site's `zg_kv` running. Confirm
+   with 0G that old delete requests are terminal or were never submitted.
+   A killed process, SDK timeout, elapsed grace period, or an absent
+   pack does **not** prove a storage request can no longer land. If
+   you cannot establish that, leave the claim pending.
+2. On the gateway host, with the site's KV settings (`GIT_0G_KV`), use the
+   registry ID printed at gateway startup. Without `-pack`, the command
+   lists recognized interrupted claims by full pack ID, even if the old
+   logs and the orphan or retired records are gone. Choose one ID and
+   inspect it; releasing it requires its fingerprint and your
+   confirmation of step 1:
+
+   ```bash
+   REGISTRY='<site registry stream ID>'
+   ORG='alice'
+   0github-gateway recover-delete -registry "$REGISTRY" -org "$ORG"
+   PACK='<one full lowercase hex pack ID from the list>'
+   CLAIM=$(0github-gateway recover-delete -registry "$REGISTRY" -org "$ORG" -pack "$PACK")
+   0github-gateway recover-delete -registry "$REGISTRY" -org "$ORG" -pack "$PACK" \
+     -expect "$CLAIM" -quiesced
+   ```
+
+3. A successful release does not delete any bytes. It keeps existing
+   cleanup records (re-queues the pack as an orphan if needed) and fences
+   pushes that already checked an older upload. Resume normal cleanup or
+   retry the push. If the claim changed, inspect it again and confirm
+   quiescence for that claim before retrying. A live pack, an unstarted
+   reservation, or an unrecognized claim is not released.
 
 ## Data layout
 
@@ -434,18 +478,20 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
   reads before it checks its upload and again when it commits: a deletion
   that completed in between is caught too. A repack makes the same checks
   in the transaction that swaps its merged pack in, so it never records a
-  pack being deleted. A mark holds until its cleanup forgets the pack,
-  however long the delete takes, since deleting by content id cannot be
-  made conditional on 0G: a delete in flight may still land. A cleanup
-  whose delete failed keeps its mark (and reports the pack as pending), as
-  does one that went away; another cleanup takes over a mark older than
-  the grace period, deletes the pack again and forgets it. Meanwhile a push
-  of that same content is refused. A cleanup starts each delete only on a
-  mark under half the grace period old, leaving the rest for a later pass;
-  so a deleter stalled for longer than the grace period between that check
-  and the storage call, whose mark was taken over and whose pack was
-  pushed again since, could still remove it. In direct mode there
-  is no fence.
+  pack being deleted. A list of packs to clean up only reserves them.
+  Before each storage delete, the gateway atomically starts that
+  reservation. Only reservations that have not started can be taken over
+  after the grace period. A started mark keeps the pack from being
+  republished until that cleanup confirms deletion, however long it
+  takes: 0G deletes by content ID and cannot distinguish an old copy from
+  a new one. If another push uploaded a new copy while deletion was
+  outstanding but could not publish it, its orphan record is kept.
+  `/forget` trusts the same signer that started the deletion to acknowledge
+  a definitive storage result; seeing another upload does not tell the
+  gateway whether the original delete finished. Unconfirmed deletes and
+  legacy marks are never taken over automatically; see
+  [recovery](#recovering-an-interrupted-gateway-cleanup). In direct mode
+  there is no fence.
 - **Orphaned packs.** A push uploads its pack before the refs are decided.
   When nothing is recorded, the gateway records the pack as an orphan, and
   maintenance deletes it once it is past the grace period and live in no

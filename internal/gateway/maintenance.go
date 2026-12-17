@@ -511,17 +511,23 @@ func (s *Server) getPrepared(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "pack", fi.ModTime(), f)
 }
 
-// commitPrepared swaps in a prepared pack an admin stored: it must be a
-// file of the organization's account, uploaded by a key linked to it.
-func (s *Server) commitPrepared(w http.ResponseWriter, r *http.Request) {
-	var req CommitRequest
-	c, err := s.authJSON(r, &req)
-	var resp *RepackResponse
-	if err == nil {
-		resp, err = s.doCommitPrepared(r.Context(), c, r.PathValue("org"), r.PathValue("name"), r.PathValue("id"), !req.NoSweep)
-		s.logf("repack %s/%s commit by %s: %v", r.PathValue("org"), r.PathValue("name"), c.User, err)
+// commitPrepared swaps in a prepared pack an admin stored. Only the new
+// route can return deletion claims: older clients would delete without
+// first starting their claims.
+func (s *Server) commitPrepared(canSweep bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req CommitRequest
+		c, err := s.authJSON(r, &req)
+		var resp *RepackResponse
+		if err == nil && !canSweep && !req.NoSweep {
+			err = errLegacyCleanup
+		}
+		if err == nil {
+			resp, err = s.doCommitPrepared(r.Context(), c, r.PathValue("org"), r.PathValue("name"), r.PathValue("id"), !req.NoSweep)
+			s.logf("repack %s/%s commit by %s: %v", r.PathValue("org"), r.PathValue("name"), c.User, err)
+		}
+		s.reply(w, resp, err)
 	}
-	s.reply(w, resp, err)
 }
 
 func (s *Server) doCommitPrepared(ctx context.Context, c caller, orgName, name, id string, sweep bool) (*RepackResponse, error) {
@@ -563,24 +569,16 @@ func (s *Server) doCommitPrepared(ctx context.Context, c caller, orgName, name, 
 	}
 	os.RemoveAll(s.preparedPath(t, id))
 	repack.Report(s.Log, t.name, len(p.Merged), &entry)
-	if !sweep {
-		return &RepackResponse{Merged: len(p.Merged), Pack: &entry}, nil
-	}
 	resp := &RepackResponse{Merged: len(p.Merged), Pack: &entry}
-	due, err := s.due(ctx, t)
-	if err == nil { // the admin deletes these next
-		resp.Claim = newAttempt()
-		due, resp.Pending, err = s.claim(ctx, t, due, resp.Claim)
-		resp.DeleteWithin = int64(s.grace() / 2 / time.Second)
+	if !sweep {
+		return resp, nil
 	}
 	// The repack is committed whatever happens here: an error is the
 	// cleanup's, answered beside the result rather than in place of it,
 	// which would tell the admin the repack failed (#51).
-	if err != nil {
-		s.logf("repack %s: committed, but listing what is due failed: %v", t.name, err)
+	if err := s.claimDue(ctx, t, c, resp); err != nil {
+		s.logf("repack %s: committed, but claiming what is due failed: %v", t.name, err)
 		resp.CleanupError = err.Error()
-	} else {
-		resp.Due = due
 	}
 	return resp, nil
 }
@@ -641,15 +639,34 @@ func (s *Server) due(ctx context.Context, t *target) ([]string, error) {
 	return dead, nil
 }
 
-// forget drops the records of packs that were deleted (or are live again):
-// the repository's retired entries, and the organization's orphan entries.
-// A claim is dropped only if it is still attempt's (another cleanup may
-// have taken it over since); "" is an older client's, which drops any.
+// forget records completion of this attempt's started deletions without
+// discarding an orphan recorded while a delete was outstanding. Recheck
+// ownership when releasing the claim and writing the fence: a late
+// acknowledgement must not clear another cleanup's mark.
 func (s *Server) forget(ctx context.Context, t *target, ids []string, attempt string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	if err := t.rp.Forget(ctx, ids...); err != nil {
+	started := func(ctx context.Context, tx store.Tx, id string) (deletion, error) {
+		v, found, err := tx.Get(ctx, []byte(deletingPrefix+id))
+		if err != nil {
+			return deletion{}, err
+		}
+		d := claimOf(v)
+		if !found || d.attempt != attempt || (d.phase != deletionStarted && d.phase != deletionStartedWithOrphan) {
+			return deletion{}, fail(http.StatusConflict, "pack %.12s has no started deletion for this cleanup", id)
+		}
+		return d, nil
+	}
+	guard := func(ctx context.Context, tx store.Tx) error {
+		for _, id := range ids {
+			if _, err := started(ctx, tx, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := t.rp.Also(guard).Forget(ctx, ids...); err != nil {
 		return err
 	}
 	return s.Streams.Update(ctx, func(tx store.MultiTx) error {
@@ -666,15 +683,17 @@ func (s *Server) forget(ctx context.Context, t *target, ids []string, attempt st
 			}
 		}
 		for _, id := range ids {
-			if err := tx.Delete(t.org.Stream, []byte("orphan/"+id)); err != nil {
+			d, err := started(ctx, store.TxOn(tx, t.org.Stream), id)
+			if err != nil {
 				return err
 			}
-			if v, found, err := tx.Get(ctx, t.org.Stream, []byte(deletingPrefix+id)); err != nil {
-				return err
-			} else if found && (attempt == "" || claimOf(v).attempt == attempt) {
-				if err := tx.Delete(t.org.Stream, []byte(deletingPrefix+id)); err != nil {
+			if d.phase != deletionStartedWithOrphan {
+				if err := tx.Delete(t.org.Stream, []byte("orphan/"+id)); err != nil {
 					return err
 				}
+			}
+			if err := tx.Delete(t.org.Stream, []byte(deletingPrefix+id)); err != nil {
+				return err
 			}
 			if err := tx.Put(t.org.Stream, []byte(deletedPrefix+id), deletedFence(s.now())); err != nil {
 				return err
@@ -685,8 +704,35 @@ func (s *Server) forget(ctx context.Context, t *target, ids []string, attempt st
 }
 
 // deletingPrefix marks a pack being deleted: deleting/<id> →
-// "<unix time>-<attempt>", the cleanup that claimed it and when.
+// "<unix nanoseconds>ns-<attempt>-<phase>". Older marks may already
+// have been acted on, so they cannot safely be taken over.
 const deletingPrefix = "deleting/"
+
+const (
+	deletionReserved          = "reserved"
+	deletionStarted           = "started"
+	deletionStartedWithOrphan = "started_orphan"
+	deletionAttemptBytes      = 8
+)
+
+// Keep any orphan recorded after a delete was started, including one
+// written in the same second or by a gateway with a different clock.
+func (s *Server) recordPackOrphan(ctx context.Context, rec *org.Record, id string) error {
+	return s.Streams.Update(ctx, func(tx store.MultiTx) error {
+		key := []byte(deletingPrefix + id)
+		v, found, err := tx.Get(ctx, rec.Stream, key)
+		if err != nil {
+			return err
+		}
+		if d := claimOf(v); found && d.phase == deletionStarted {
+			d.phase = deletionStartedWithOrphan
+			if err := tx.Put(rec.Stream, key, d.value()); err != nil {
+				return err
+			}
+		}
+		return org.Orphan(tx, *rec, id, s.now().Unix())
+	})
+}
 
 // deletedPrefix fences a deleted pack: deleted/<id> → "<unix time>-<random>",
 // new at each deletion. A push reads it before it checks its upload and
@@ -705,17 +751,29 @@ func deletedFence(now time.Time) []byte {
 // A claim of a pack for deletion, as deleting/<id> holds it.
 type deletion struct {
 	at      time.Time
-	attempt string // "" for a claim made before attempts were named
+	attempt string
+	phase   string
+}
+
+func (d deletion) value() []byte {
+	return []byte(strconv.FormatInt(d.at.UnixNano(), 10) + "ns-" + d.attempt + "-" + d.phase)
 }
 
 func claimOf(v []byte) deletion {
-	at, attempt, _ := strings.Cut(string(v), "-")
-	n, _ := strconv.ParseInt(at, 10, 64)
-	return deletion{time.Unix(n, 0), attempt}
+	at, rest, precise := strings.Cut(string(v), "ns-")
+	if !precise {
+		return deletion{}
+	}
+	attempt, phase, _ := strings.Cut(rest, "-")
+	n, err := strconv.ParseInt(at, 10, 64)
+	if err != nil || attempt == "" {
+		return deletion{}
+	}
+	return deletion{time.Unix(0, n), attempt, phase}
 }
 
 func newAttempt() string {
-	var b [8]byte
+	var b [deletionAttemptBytes]byte
 	rand.Read(b[:])
 	return hex.EncodeToString(b[:])
 }
@@ -727,14 +785,9 @@ func newAttempt() string {
 // (checked in its own transaction), so a pack cannot become live between
 // this check and its deletion.
 //
-// A claim holds until its cleanup forgets the pack, however long its
-// delete takes: deleting by content id cannot be made conditional, so a
-// delete that started may still land, and a push of the same content
-// meanwhile would be live and then gone (#15). A cleanup whose delete
-// failed keeps its claim too (its outcome is not known), and so does one
-// that went away; another cleanup takes over a claim older than the grace
-// period, deletes the pack again (it is gone, or goes now), and forgets
-// it. Until then the claim shows as pending.
+// Only an unstarted claim can be taken over after the grace period. A
+// started delete may still land, however old its claim or even if the
+// storage call failed: 0G deletes by content ID, unconditionally (#15).
 func (s *Server) claim(ctx context.Context, t *target, ids []string, attempt string) (claimed, pending []string, err error) {
 	if len(ids) == 0 {
 		return nil, nil, nil
@@ -746,18 +799,22 @@ func (s *Server) claim(ctx context.Context, t *target, ids []string, attempt str
 			return err
 		}
 		live := repo.LivePacks(kvs)
-		mark := []byte(strconv.FormatInt(s.now().Unix(), 10) + "-" + attempt)
+		now := s.now()
+		mark := deletion{now, attempt, deletionReserved}.value()
 		for _, id := range ids {
 			if live[id] {
 				continue
 			}
-			// A claim is exclusive while young: the pack is another
-			// cleanup's to delete, which may be doing so now.
-			if v, found, err := tx.Get(ctx, t.org.Stream, []byte(deletingPrefix+id)); err != nil {
+			v, found, err := tx.Get(ctx, t.org.Stream, []byte(deletingPrefix+id))
+			if err != nil {
 				return err
-			} else if found && s.now().Sub(claimOf(v).at) < s.grace() {
-				pending = append(pending, id)
-				continue
+			}
+			if found {
+				d := claimOf(v)
+				if d.phase != deletionReserved || now.Sub(d.at) < s.grace() {
+					pending = append(pending, id)
+					continue
+				}
 			}
 			if err := tx.Put(t.org.Stream, []byte(deletingPrefix+id), mark); err != nil {
 				return err
@@ -776,26 +833,31 @@ func (s *Server) deleting(ctx context.Context, tx store.Tx, id string) (bool, er
 	return found, err
 }
 
-// claimedBy reports whether id is claimed for deletion by attempt.
-func (s *Server) claimedBy(ctx context.Context, t *target, id, attempt string) bool {
-	if attempt == "" {
-		return false
-	}
-	v, found, err := s.Streams.Read(ctx, t.org.Stream, []byte(deletingPrefix+id))
-	return err == nil && found && claimOf(v).attempt == attempt
-}
-
-// claimFresh reports whether attempt's claim of id is still its own and
-// young enough to delete on: under half the grace period old, well before
-// another cleanup may take it over. With no grace period there is nothing
-// to measure against.
-func (s *Server) claimFresh(ctx context.Context, t *target, id, attempt string) bool {
-	v, found, err := s.Streams.Read(ctx, t.org.Stream, []byte(deletingPrefix+id))
-	if err != nil || !found {
-		return false
-	}
-	d := claimOf(v)
-	return d.attempt == attempt && (s.grace() <= 0 || s.now().Sub(d.at) < s.grace()/2)
+// startDelete turns a reservation into a non-expiring claim before the
+// storage call. Taking over a reservation and starting it contend on the
+// same KV key, so only one can win, even on different gateways.
+func (s *Server) startDelete(ctx context.Context, t *target, id, attempt string) (bool, error) {
+	key := []byte(deletingPrefix + id)
+	var started bool
+	err := s.Streams.Update(ctx, func(tx store.MultiTx) error {
+		started = false
+		v, found, err := tx.Get(ctx, t.org.Stream, key)
+		if err != nil || !found {
+			return err
+		}
+		d := claimOf(v)
+		if d.phase != deletionReserved || d.attempt != attempt {
+			return nil
+		}
+		// Round half up so a fresh claim can start even at 1 ns of grace.
+		if grace := s.grace(); grace > 0 && s.now().Sub(d.at) >= grace-grace/2 {
+			return nil
+		}
+		d.phase = deletionStarted
+		started = true
+		return tx.Put(t.org.Stream, key, d.value())
+	})
+	return started, err
 }
 
 // notDeleted is a repack's precondition, checked in the transaction that
@@ -821,28 +883,71 @@ func (s *Server) notDeleted(id string, fence []byte) func(context.Context, store
 	}
 }
 
+// Admins acknowledge their own deletion. Claim marks are visible in KV;
+// knowing the token does not let a different signer finish the attempt.
+func (c caller) deleteAttempt(claim string) string {
+	return c.Signer + ":" + claim
+}
+
+func (s *Server) claimDue(ctx context.Context, t *target, c caller, resp *RepackResponse) error {
+	due, err := s.due(ctx, t)
+	if err != nil {
+		return err
+	}
+	claim := newAttempt()
+	claimed, pending, err := s.claim(ctx, t, due, c.deleteAttempt(claim))
+	if err != nil {
+		return err
+	}
+	resp.Due, resp.Pending, resp.Claim = claimed, pending, claim
+	return nil
+}
+
+var errLegacyCleanup = fail(http.StatusConflict, "pack cleanup requires an updated 0git: upgrade it or use -no-sweep")
+
+func (s *Server) legacyDue(w http.ResponseWriter, _ *http.Request) {
+	s.reply(w, nil, errLegacyCleanup)
+}
+
 func (s *Server) dueHandler(w http.ResponseWriter, r *http.Request) {
-	c, err := s.reader(r)
+	c, err := s.authJSON(r, nil)
 	var t *target
-	var due []string
 	if err == nil {
 		t, err = s.repackAuth(r.Context(), c, r.PathValue("org"), r.PathValue("name"))
 	}
-	if err == nil {
-		due, err = s.due(r.Context(), t)
-	}
 	resp := RepackResponse{}
 	if err == nil {
-		// The admin deletes these next: mark them (claim).
-		resp.Claim = newAttempt()
-		resp.Due, resp.Pending, err = s.claim(r.Context(), t, due, resp.Claim)
-		resp.DeleteWithin = int64(s.grace() / 2 / time.Second)
+		err = s.claimDue(r.Context(), t, c, &resp)
 	}
 	s.reply(w, resp, err)
 }
 
-// forgetHandler forgets packs an admin deleted with their own key: only
-// those due, and only once 0G no longer holds them for the organization.
+func (s *Server) startDeleteHandler(w http.ResponseWriter, r *http.Request) {
+	var req StartDeleteRequest
+	c, err := s.authJSON(r, &req)
+	var t *target
+	if err == nil {
+		t, err = s.repackAuth(r.Context(), c, r.PathValue("org"), r.PathValue("name"))
+	}
+	if err == nil && (req.ID == "" || req.Claim == "") {
+		err = fail(http.StatusBadRequest, "a pack ID and deletion claim are required")
+	}
+	if err == nil && c.KeyOrg != t.org.Name {
+		err = fail(http.StatusForbidden, "sign with a storage key linked to %s to delete packs", t.org.Name)
+	}
+	var started bool
+	if err == nil {
+		started, err = s.startDelete(r.Context(), t, req.ID, c.deleteAttempt(req.Claim))
+		if err == nil && !started {
+			err = fail(http.StatusConflict, "the deletion claim for pack %.12s expired or is no longer available to start", req.ID)
+		}
+	}
+	s.reply(w, StartDeleteResponse{Started: started}, err)
+}
+
+// forgetHandler accepts the deleting client's acknowledgement of a
+// definitive storage result. A new copy may already have been uploaded;
+// its presence tells us nothing about the previous delete.
 func (s *Server) forgetHandler(w http.ResponseWriter, r *http.Request) {
 	var req ForgetRequest
 	c, err := s.authJSON(r, &req)
@@ -850,40 +955,17 @@ func (s *Server) forgetHandler(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		t, err = s.repackAuth(r.Context(), c, r.PathValue("org"), r.PathValue("name"))
 	}
+	if err == nil && req.Claim == "" {
+		err = fail(http.StatusBadRequest, "a started deletion claim is required")
+	}
 	if err == nil {
-		err = s.doForget(r.Context(), t, req.IDs, req.Claim)
+		err = s.forget(r.Context(), t, req.IDs, c.deleteAttempt(req.Claim))
 	}
 	s.reply(w, map[string]int{"forgotten": len(req.IDs)}, err)
 }
 
-func (s *Server) doForget(ctx context.Context, t *target, ids []string, attempt string) error {
-	due, err := s.due(ctx, t)
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		// Due, or claimed for this cleanup: a claimed pack cannot be
-		// pushed live again, though a refused push of it may have put
-		// its orphan record back to not yet due.
-		if !slices.Contains(due, id) && !s.claimedBy(ctx, t, id, attempt) {
-			return fail(http.StatusBadRequest, "pack %s is not due for deletion", id)
-		}
-		up, err := s.Ledger.Uploaders(ctx, id)
-		if err != nil {
-			return err
-		}
-		for _, u := range up {
-			if ko, err := s.registry().KeyOwner(ctx, u); err == nil && ko != nil && ko.Org == t.org.Name {
-				return fail(http.StatusConflict, "pack %s is still stored in %s's account: delete it first", id, t.org.Name)
-			}
-		}
-	}
-	return s.forget(ctx, t, ids, attempt)
-}
-
-// sweep deletes what is due with the maintenance key and forgets it. A
-// pack whose delete failed stays claimed (pending), for a later pass to
-// take over and finish.
+// sweep deletes what is due with the maintenance key and forgets it.
+// An unconfirmed delete stays claimed; it is not safe to take it over.
 func (s *Server) sweep(ctx context.Context, t *target, agent Agent) (repack.SweepResult, error) {
 	var res repack.SweepResult
 	attempt := newAttempt()
@@ -899,20 +981,23 @@ func (s *Server) sweep(ctx context.Context, t *target, agent Agent) (repack.Swee
 	var done []string
 	var errs []error
 	for _, id := range due {
-		// A pass slowed past half the grace period (a stall, a long
-		// queue) leaves the rest: its claims stay, and a later pass
-		// takes them over (#15).
-		if !s.claimFresh(ctx, t, id, attempt) {
-			s.logf("sweep %s: claim of %.12s too old to act on: left for a later pass", t.name, id)
+		started, err := s.startDelete(ctx, t, id, attempt)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("start deleting %.12s: %w", id, err))
 			res.Waiting++
 			continue
 		}
-		err := agent.Delete(ctx, id)
+		if !started {
+			s.logf("sweep %s: claim of %.12s expired or no longer available to start", t.name, id)
+			res.Waiting++
+			continue
+		}
+		err = agent.Delete(ctx, id)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			res.NotOurs++
 		case err != nil:
-			errs = append(errs, fmt.Errorf("delete %.12s (left claimed, for a later pass): %w", id, err))
+			errs = append(errs, fmt.Errorf("delete %.12s (left claimed: the outcome is unconfirmed): %w", id, err))
 			res.Waiting++
 			continue
 		default:
@@ -1400,9 +1485,7 @@ func (s *Server) orphanPrepared(ctx context.Context, dir, id string) error {
 	if err != nil {
 		return err
 	}
-	return s.Streams.Update(ctx, func(tx store.MultiTx) error {
-		return org.Orphan(tx, *rec, id, s.now().Unix())
-	})
+	return s.recordPackOrphan(ctx, rec, id)
 }
 
 func (s *Server) maintainRepo(ctx context.Context, orgName, name string, agent Agent, minPacks int) error {

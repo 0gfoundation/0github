@@ -836,7 +836,7 @@ func TestAdminRepack(t *testing.T) {
 	if pr.Prepared == nil {
 		t.Fatalf("no prepared pack: %+v", pr)
 	}
-	if err := r.alice.post(ctx, r.alice.repoPath("/repack/"+pr.Prepared.ID), nil, nil); err == nil || !strings.Contains(err.Error(), "upload it first") {
+	if err := r.alice.post(ctx, r.alice.repoPath("/repack/"+pr.Prepared.ID+"/commit"), nil, nil); err == nil || !strings.Contains(err.Error(), "upload it first") {
 		t.Fatalf("committed an unstored pack: %v", err)
 	}
 	// Nor can an admin have a live pack forgotten.

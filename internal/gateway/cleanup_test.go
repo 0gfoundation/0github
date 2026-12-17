@@ -62,10 +62,13 @@ func TestDeletionClaimIsExclusive(t *testing.T) {
 	// The claimant deletes and forgets it; a push records the same
 	// content again. The cleanups that lost the claim hold nothing to
 	// delete, so the pack stays readable.
+	if started, err := r.gw.startDelete(ctx, tg, id, "test"); err != nil || !started {
+		t.Fatalf("start deletion: %v %v", started, err)
+	}
 	if err := r.s.As(r.aliceS).Delete(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.gw.forget(ctx, tg, []string{id}, ""); err != nil {
+	if err := r.gw.forget(ctx, tg, []string{id}, "test"); err != nil {
 		t.Fatal(err)
 	}
 	if got := r.push(r.alice, p, repo.RefUpdate{Name: "refs/heads/main", New: c1}); got != "" {
@@ -120,7 +123,7 @@ func stagePrepared(t *testing.T, r *rig) (string, []repo.PackEntry) {
 
 func commitPrepared(r *rig, id string, sweep bool) (*RepackResponse, error) {
 	var resp RepackResponse
-	err := r.alice.post(context.Background(), r.alice.repoPath("/repack/"+id), CommitRequest{NoSweep: !sweep}, &resp)
+	err := r.alice.post(context.Background(), r.alice.repoPath("/repack/"+id+"/commit"), CommitRequest{NoSweep: !sweep}, &resp)
 	return &resp, err
 }
 
@@ -185,10 +188,14 @@ func TestPreparedRepackFencedByDeletion(t *testing.T) {
 		if c, err := r.gw.claimIDs(ctx, tg, []string{id}); err != nil || len(c) != 1 {
 			t.Errorf("claim: %v %v", c, err)
 		}
+		if started, err := r.gw.startDelete(ctx, tg, id, "test"); err != nil || !started {
+			t.Errorf("start deletion: %v %v", started, err)
+			return
+		}
 		if err := r.s.As(r.aliceS).Delete(ctx, id); err != nil {
 			t.Errorf("delete: %v", err)
 		}
-		if err := r.gw.forget(ctx, tg, []string{id}, ""); err != nil {
+		if err := r.gw.forget(ctx, tg, []string{id}, "test"); err != nil {
 			t.Errorf("forget: %v", err)
 		}
 	}}
@@ -264,33 +271,128 @@ func TestNoSweepRepackClaimsNothing(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
 	r.gw.Grace = -time.Minute // the replaced packs are due at once
-	id, before := stagePrepared(t, r)
-	if _, err := commitPrepared(r, id, false); err != nil {
+	if err := r.alice.Create(ctx, "public"); err != nil {
 		t.Fatal(err)
 	}
-	wantPacks(t, r, id)
+	r.pushes(r.alice, 2)
+	before, err := r.alice.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A gateway from before the started-deletion protocol has only the
+	// original prepared-pack commit route.
+	var legacyCommits int
+	r.alice.http.Transport = cleanupTransport(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodPost && strings.HasPrefix(req.URL.Path, r.alice.repoPath("/repack/")) {
+			if strings.HasSuffix(req.URL.Path, "/commit") {
+				return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+			}
+			legacyCommits++
+		}
+		return http.DefaultTransport.RoundTrip(req)
+	})
+	res, err := r.alice.AdminRepack(ctx, false, false, io.Discard)
+	if err != nil || res == nil || res.Pack == nil || legacyCommits != 1 {
+		t.Fatalf("no-sweep on the legacy route: %+v %v (commits %d)", res, err, legacyCommits)
+	}
+	wantPacks(t, r, res.Pack.ID)
 	rec := mustOrg(t, r, "alice")
 	if marks, err := r.s.Scan(ctx, rec.Stream, []byte(deletingPrefix)); err != nil || len(marks) != 0 {
 		t.Fatalf("deletion marks after a -no-sweep repack: %v %v", marks, err)
 	}
-	for _, p := range before {
+	for _, p := range before.Packs {
 		if up, _ := r.s.Uploaders(ctx, p.ID); len(up) == 0 {
 			t.Fatalf("pack %s deleted without sweeping", p.ID)
 		}
 	}
-	// With sweeping, the replaced packs are claimed for the admin to
-	// delete.
 	r.pushes(r.alice, 1)
+	if _, err := r.alice.AdminRepack(ctx, false, true, io.Discard); err == nil || !strings.Contains(err.Error(), "404") || legacyCommits != 1 {
+		t.Fatalf("sweeping repack should fail without falling back: %v (legacy commits %d)", err, legacyCommits)
+	}
+
+	// With sweeping and a current gateway, the replaced packs are
+	// reserved for the admin to delete.
+	r.alice.http.Transport = nil
 	pr, err := r.alice.Repack(ctx, false)
 	if err != nil || pr.Prepared == nil {
 		t.Fatalf("prepare: %+v %v", pr, err)
 	}
-	res, err := r.alice.storePrepared(ctx, pr.Prepared, true, io.Discard)
+	res, err = r.alice.storePrepared(ctx, pr.Prepared, true, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(res.Due) == 0 {
 		t.Fatal("nothing claimed with sweeping")
+	}
+}
+
+func TestLegacyCleanupRequiresUpgrade(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.gw.Grace = -time.Minute
+	id, before := stagePrepared(t, r)
+	var resp RepackResponse
+	if err := r.alice.get(ctx, r.alice.repoPath("/due"), &resp); err == nil || !strings.Contains(err.Error(), "upgrade") {
+		t.Fatalf("legacy due: %+v %v", resp, err)
+	}
+	legacyCommit := r.alice.repoPath("/repack/" + id)
+	if err := r.alice.post(ctx, legacyCommit, CommitRequest{}, &resp); err == nil || !strings.Contains(err.Error(), "upgrade") {
+		t.Fatalf("legacy sweeping commit: %+v %v", resp, err)
+	}
+	wantPacks(t, r, ids(before)...)
+	if err := r.alice.post(ctx, legacyCommit, CommitRequest{NoSweep: true}, &resp); err != nil {
+		t.Fatalf("legacy no-sweep commit: %v", err)
+	}
+	wantPacks(t, r, id)
+	rec := mustOrg(t, r, "alice")
+	if marks, err := r.s.Scan(ctx, rec.Stream, []byte(deletingPrefix)); err != nil || len(marks) != 0 {
+		t.Fatalf("deletion marks from legacy requests: %v %v", marks, err)
+	}
+}
+
+func TestForgetRequiresCurrentStartedClaim(t *testing.T) {
+	r := newRig(t)
+	ctx := t.Context()
+	r.join("admin")
+	r.gw.Grace = -time.Minute
+	if err := r.alice.Create(ctx, "public"); err != nil {
+		t.Fatal(err)
+	}
+	_, _, id := orphanPack(t, r)
+	reserve := func() string {
+		t.Helper()
+		resp, err := r.alice.Due(ctx)
+		if err != nil || len(resp.Due) != 1 || resp.Due[0] != id || resp.Claim == "" {
+			t.Fatalf("reserve %s: %+v %v", id, resp, err)
+		}
+		return resp.Claim
+	}
+	old, current := reserve(), reserve()
+	forget := func(c *Client, claim string) error {
+		return c.postJSON(ctx, c.repoPath("/forget"), ForgetRequest{IDs: []string{id}, Claim: claim})
+	}
+	if err := forget(r.alice, current); err == nil {
+		t.Fatal("an unstarted claim was allowed to finish")
+	}
+	if err := r.alice.startDelete(ctx, id, current); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.alice.startDelete(ctx, id, current); err == nil {
+		t.Fatal("the already started deletion was authorized twice")
+	}
+	if err := forget(r.bob, current); err == nil {
+		t.Fatal("a different signer was allowed to finish the deletion")
+	}
+	if err := r.alice.Uploads.Delete(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	for _, claim := range []string{"", old} {
+		if err := forget(r.alice, claim); err == nil {
+			t.Fatalf("claim %q released another cleanup's mark", claim)
+		}
+	}
+	if err := forget(r.alice, current); err != nil {
+		t.Fatalf("the current cleanup could not finish: %v", err)
 	}
 }
 

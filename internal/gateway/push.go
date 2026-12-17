@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/0gfoundation/0github/internal/gitx"
-	"github.com/0gfoundation/0github/internal/org"
 	"github.com/0gfoundation/0github/internal/packsync"
 	"github.com/0gfoundation/0github/internal/repo"
 	"github.com/0gfoundation/0github/internal/seal"
@@ -213,7 +212,7 @@ func (s *Server) doPush(r *http.Request) (result *PushResponse, _ error) {
 			if d, err := s.deleting(ctx, tx, pack.ID); err != nil {
 				return "cannot check the pack"
 			} else if d {
-				return "its pack is being cleaned up: push again later (an admin's 0git repack finishes the cleanup)"
+				return "its pack is being cleaned up: push again after the cleanup completes"
 			}
 			if now, _, err := tx.Get(ctx, []byte(deletedPrefix+pack.ID)); err != nil {
 				return "cannot check the pack"
@@ -332,9 +331,7 @@ func (s *Server) recordOrphan(ctx context.Context, t *target, stored, packID str
 	if err != nil || id != strings.TrimPrefix(packID, "0x") {
 		return // not the bytes it names: nothing of ours to clean
 	}
-	err = s.Streams.Update(context.WithoutCancel(ctx), func(tx store.MultiTx) error {
-		return org.Orphan(tx, *t.org, id, s.now().Unix())
-	})
+	err = s.recordPackOrphan(context.WithoutCancel(ctx), t.org, id)
 	if err != nil {
 		s.logf("push %s: recording orphan %.12s: %v", t.name, id, err)
 	}

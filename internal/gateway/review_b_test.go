@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -142,24 +141,8 @@ func TestConflictingEditKeepsDraft(t *testing.T) {
 	}
 }
 
-// oldClaims answers every deletion mark as made long ago: a sweep slowed
-// past half the grace period since it claimed.
-type oldClaims struct {
-	store.Streams
-	age time.Duration
-}
-
-func (o oldClaims) Read(ctx context.Context, s store.StreamID, key []byte) ([]byte, bool, error) {
-	v, found, err := o.Streams.Read(ctx, s, key)
-	if found && strings.HasPrefix(string(key), deletingPrefix) {
-		return []byte(strconv.FormatInt(time.Now().Add(-o.age).Unix(), 10)), true, err
-	}
-	return v, found, err
-}
-
-// #15: a sweep deletes only on a claim well within its time; one aged
-// past half the grace period (a push may soon publish the content again)
-// leaves the pack for a later pass.
+// #15: a sweep cannot start an aged reservation, but a later pass can
+// take it over once the reservation expires.
 func TestSweepSkipsAgedClaim(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
@@ -169,29 +152,25 @@ func TestSweepSkipsAgedClaim(t *testing.T) {
 	if _, err := r.wallet(r.aliceK).SetupMaintenance(ctx, "alice", "p-maint", "mk-test"); err != nil {
 		t.Fatal(err)
 	}
-	c1 := r.commit("f", "1\n")
-	p := r.pack([]string{c1}, nil)
-	id, _ := r.s.As(r.aliceS).Put(ctx, p.Path)
+	_, _, id := orphanPack(t, r)
 	rec := mustOrg(t, r, "alice")
-	r.s.Update(ctx, func(tx store.MultiTx) error { return org.Orphan(tx, *rec, id, time.Now().Add(-2*time.Hour).Unix()) })
 	tg, _ := r.gw.resolve(ctx, "alice", "app")
 	agent, _, _ := r.gw.agent(ctx, rec)
-	r.gw.Streams = oldClaims{r.s, 40 * time.Minute}
-	res, err := r.gw.sweep(ctx, tg, agent)
-	if err != nil || res.Deleted != 0 {
-		t.Fatalf("sweep on an aged claim: %+v %v", res, err)
+	now := time.Now().Truncate(time.Second)
+	r.gw.Now = func() time.Time { return now }
+	if got, err := r.gw.claimIDs(ctx, tg, []string{id}); err != nil || len(got) != 1 {
+		t.Fatalf("claim: %v %v", got, err)
 	}
-	if up, _ := r.s.Uploaders(ctx, id); len(up) == 0 {
-		t.Fatal("deleted on an aged claim")
+	now = now.Add(40 * time.Minute)
+	if started, err := r.gw.startDelete(ctx, tg, id, "test"); err != nil || started {
+		t.Fatalf("start on an aged claim: %v %v", started, err)
 	}
-	r.gw.Streams = r.s
 	// The aged claim holds until a pass takes it over, after the grace
 	// period; that pass deletes on its own, fresh claim.
 	if res, err := r.gw.sweep(ctx, tg, agent); err != nil || res.Deleted != 0 || res.Waiting != 1 {
 		t.Fatalf("sweep while the claim holds: %+v %v", res, err)
 	}
-	later := time.Now().Add(r.gw.Grace + time.Minute)
-	r.gw.Now = func() time.Time { return later }
+	now = now.Add(21 * time.Minute)
 	if res, err := r.gw.sweep(ctx, tg, agent); err != nil || res.Deleted != 1 {
 		t.Fatalf("sweep taking the claim over: %+v %v", res, err)
 	}

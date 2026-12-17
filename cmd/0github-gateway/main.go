@@ -4,6 +4,7 @@
 // packs into their organizations' 0G accounts, and the gateway checks them.
 //
 //	0github-gateway -listen 127.0.0.1:8080 -cache /var/lib/0github -principal <id>
+//	0github-gateway recover-delete -registry <id> -org <name> [-pack <id> [-expect <fingerprint> -quiesced]]
 //
 // Its backend is configured as in package config: GIT_0G_KV (its zg_kv
 // instance, whose principal, -principal, organizations make a writer of
@@ -47,6 +48,13 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "operator" {
 		os.Exit(runOperator(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "recover-delete" {
+		if err := runRecoverDelete(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, "0github-gateway: recover-delete:", err)
+			os.Exit(1)
+		}
+		return
 	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "0github-gateway:", err)

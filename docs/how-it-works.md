@@ -49,11 +49,14 @@ repositories under
   bills each organization for those commits. The gateway uploads nothing
   and holds no key of any organization's account.
 - **The pusher creates the data.** Members upload packs with their own
-  storage keys of the organization's account. 0G records each pack's
-  uploading key, and the gateway records each ref update's signed statement.
-  Before recording a push, the gateway checks with 0G that the pack is a
-  file that key uploaded, and that the key is the organization's (checked
-  once, when the key was linked).
+  storage keys of the organization's account, and the gateway records each
+  ref update's signed statement. Before recording a push, the gateway
+  checks with 0G that the pack is a published file of the organization's
+  account, and that the signing key is the organization's (checked once,
+  when the key was linked). 0G shows which key uploaded a file only to that
+  file's own account, so the gateway checks the account, not the exact
+  key: it asks the relayer, with no key, for a read ticket to the pack
+  from that account's copy, which reads nothing.
 - **One person, many organizations.** A person is a 0G user, signed in by
   email or wallet (without an account service, a wallet address). They
   hold one storage key per organization they belong to, since a 0G key

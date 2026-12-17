@@ -24,17 +24,17 @@ import (
 // what a failed commit leaves behind.
 
 // hookLedger runs fn once, the first time a push's upload is checked
-// (Uploaders), after the check has read its answer.
+// (Holds), after the check has read its answer.
 type hookLedger struct {
 	store.Ledger
 	once sync.Once
 	fn   func(id string)
 }
 
-func (h *hookLedger) Uploaders(ctx context.Context, id string) ([]string, error) {
-	up, err := h.Ledger.Uploaders(ctx, id)
+func (h *hookLedger) Holds(ctx context.Context, id, account string) (bool, error) {
+	held, err := h.Ledger.Holds(ctx, id, account)
 	h.once.Do(func() { h.fn(id) })
-	return up, err
+	return held, err
 }
 
 // Issue #15, follow-up: maintenance claims, deletes and forgets a pack

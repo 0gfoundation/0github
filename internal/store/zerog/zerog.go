@@ -31,7 +31,6 @@ import (
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/transfer"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/datahash"
 	kvv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/kvv1"
-	layoutv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/relayauth"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/relaywire"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/sdk"
@@ -73,7 +72,8 @@ type Store struct {
 	cfg    Config
 	domain relayauth.Domain
 	relay  *relayclient.Client
-	conn   *grpc.ClientConn // the zg_kv instance; nil without one
+	anon   *relayclient.Client // keyless: Holds asks as no one, for published copies
+	conn   *grpc.ClientConn    // the zg_kv instance; nil without one
 	kv     *sdk.Client
 	web    *http.Client
 
@@ -397,39 +397,35 @@ func (s *Store) Stream(ctx context.Context, id store.StreamID) (*store.StreamInf
 	return streamInfo(in), nil
 }
 
-// Uploaders asks the layout for the available files with this data hash,
-// and the key that uploaded each.
-func (s *Store) Uploaders(ctx context.Context, id string) ([]string, error) {
+// Holds asks the relayer, anonymously, for a hot ticket to the file with
+// this data hash from the account's copy: only a published copy the
+// account holds answers one (0G names a file's uploader to its own account
+// alone). A ticket reads nothing, so nothing is billed.
+func (s *Store) Holds(ctx context.Context, id, account string) (bool, error) {
 	h, err := dataHash(id)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	conn, err := s.dialLayout(false)
+	if account == "" {
+		return false, nil
+	}
+	s.mu.Lock()
+	if s.anon == nil {
+		s.anon, err = relayclient.New(s.cfg.Relayer, nil, s.domain, relayclient.Options{})
+	}
+	anon := s.anon
+	s.mu.Unlock()
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	lc := layoutv1.NewLayoutServiceClient(conn)
-	byHash, err := lc.GetFileByHash(ctx, &layoutv1.GetFileByHashRequest{DataHash: h})
-	if status.Code(err) == codes.NotFound {
-		return nil, nil
+	_, err = anon.HotWith(relayclient.Access{Owner: account}).Open(ctx, h)
+	if errors.Is(err, transfer.ErrNoSuchFile) {
+		return false, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("zerog: file %s: %w", id, err)
+		return false, fmt.Errorf("zerog: file %s of account %s: %w", id, account, err)
 	}
-	var out []string
-	for _, c := range byHash.GetCopies() {
-		f, err := lc.GetFile(ctx, &layoutv1.GetFileRequest{FileId: c.GetFileId()})
-		if status.Code(err) == codes.NotFound {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("zerog: file %d: %w", c.GetFileId(), err)
-		}
-		if common.IsHexAddress(f.GetUser()) {
-			out = append(out, common.HexToAddress(f.GetUser()).Hex())
-		}
-	}
-	return out, nil
+	return true, nil
 }
 
 // Standing replays a key's standing proof at the relayer.

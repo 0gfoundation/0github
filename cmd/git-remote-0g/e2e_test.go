@@ -139,6 +139,30 @@ func TestCloneFetchPushRoundTrip(t *testing.T) {
 	h.git(d, "fsck", "--strict", "--no-progress")
 }
 
+func TestFetchPreservesLocalRefs(t *testing.T) {
+	h := newHarness(t)
+	a := filepath.Join(h.root, "a")
+	h.git(h.root, "init", "-q", "-b", "main", a)
+	h.commit(a, "f", "1\n")
+	h.git(a, "remote", "add", "origin", "0g://alice/keep")
+	h.git(a, "push", "-q", "-u", "origin", "main")
+	b := filepath.Join(h.root, "b")
+	h.git(h.root, "clone", "-q", "0g://alice/keep", b)
+	const ref = "refs/0g/connected/keep"
+	keep := h.git(b, "rev-parse", "HEAD")
+	h.git(b, "update-ref", ref, keep)
+
+	h.commit(a, "f", "2\n")
+	h.git(a, "push", "-q")
+	h.git(b, "fetch", "origin")
+	if got, want := h.git(b, "rev-parse", "origin/main"), h.git(a, "rev-parse", "HEAD"); got != want {
+		t.Fatalf("fetch reached %s, want %s", got, want)
+	}
+	if got := h.git(b, "rev-parse", "--verify", ref); got != keep {
+		t.Fatalf("fetch moved %s to %s, want %s", ref, got, keep)
+	}
+}
+
 // A fetch from a linked worktree puts the packs where the whole clone sees
 // them (#28).
 func TestFetchInLinkedWorktree(t *testing.T) {

@@ -117,120 +117,30 @@ func (g *Git) CommonDir() (string, error) { return g.gitPath("--git-common-dir")
 // common dir, or GIT_OBJECT_DIRECTORY.
 func (g *Git) ObjectDir() (string, error) { return g.gitPath("--git-path", "objects") }
 
-// ConnectedTo fails unless every object the tips reach is present, short of
-// what the repository's refs reach (which git keeps complete): the check
-// git makes after a fetch. A present tip is not enough, since its history
-// may be in a pack that was never fetched.
+// ConnectedTo checks a clone's wanted history, short of what its refs
+// already reach, without changing any refs or trusting old mirror marks.
 func (g *Git) ConnectedTo(tips []string) error {
-	if len(tips) == 0 {
-		return nil
-	}
-	g.dropStaleMarks()
-	var in, errb bytes.Buffer
-	for _, t := range tips {
-		fmt.Fprintln(&in, t)
-	}
-	c := g.cmd("rev-list", "--objects", "--quiet", "--stdin", "--not", "--all")
-	c.Stdin, c.Stderr = &in, &errb
-	if err := c.Run(); err != nil {
-		return fmt.Errorf("objects are missing: %s", strings.TrimSpace(errb.String()))
+	if err := g.connectedTo(tips, nil, "--not", "--exclude=refs/0g/connected/*", "--all"); err != nil {
+		return fmt.Errorf("objects are missing: %w", err)
 	}
 	return nil
 }
 
-// connectedPrefix holds refs to tips ConnectedTo found complete.
-const connectedPrefix = "refs/0g/connected/"
-
-// connectedPacks, in the git directory, lists the packs present when the
-// marks were made.
-const connectedPacks = "0g-connected-packs"
-
-// dropStaleMarks clears the marks of complete tips if a pack present when
-// they were made is gone, or its index is (or is not an index): what they
-// vouched for may be unreadable now. Marks without the list of their packs
-// say nothing either, and go too.
-func (g *Git) dropStaleMarks() {
-	dir, err := g.GitDir()
-	if err != nil {
-		return
+func (g *Git) connectedTo(tips, bases []string, args ...string) error {
+	if len(tips) == 0 {
+		return nil
 	}
-	b, err := os.ReadFile(filepath.Join(dir, connectedPacks))
-	if err != nil {
-		if marks, _ := g.Output("for-each-ref", "--count=1", "--format=%(refname)", connectedPrefix); marks != "" {
-			g.MarkConnected(nil)
-		}
-		return
-	}
-	packDir, err := g.PackDir()
-	if err != nil {
-		return
-	}
-	for _, name := range strings.Fields(string(b)) {
-		pack := filepath.Join(packDir, name)
-		if _, err := os.Stat(pack); err != nil || !isIndex(strings.TrimSuffix(pack, ".pack")+".idx") {
-			g.MarkConnected(nil)
-			return
-		}
-	}
-}
-
-// isIndex reports whether path starts as a pack index (version 2) does.
-func isIndex(path string) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	var h [8]byte
-	if _, err := io.ReadFull(f, h[:]); err != nil {
-		return false
-	}
-	return bytes.Equal(h[:], []byte{0xff, 't', 'O', 'c', 0, 0, 0, 2})
-}
-
-// MarkConnected records tips as complete, as refs under connectedPrefix
-// (replacing those of earlier tips): ConnectedTo then walks only what is
-// new since (#55). Only for a repository whose packs are never deleted,
-// such as the gateway's mirror, and only after ConnectedTo(tips) passed.
-func (g *Git) MarkConnected(tips []string) error {
-	old, err := g.Output("for-each-ref", "--format=%(refname)", connectedPrefix)
-	if err != nil {
-		return err
-	}
-	// The marks stand for the packs present now: if one of them goes (a
-	// cache cleaned by hand), they no longer say anything (#55).
-	if dir, err := g.GitDir(); err == nil {
-		var names []string
-		if packs, err := g.Packs(); err == nil && len(tips) > 0 {
-			for _, p := range packs {
-				names = append(names, filepath.Base(p))
-			}
-		}
-		path := filepath.Join(dir, connectedPacks)
-		if len(names) == 0 {
-			os.Remove(path)
-		} else if err := os.WriteFile(path, []byte(strings.Join(names, "\n")+"\n"), 0o644); err != nil {
-			return err
-		}
-	}
-	keep := map[string]bool{}
-	var in bytes.Buffer
+	var in, errb bytes.Buffer
 	for _, t := range tips {
-		if !keep[connectedPrefix+t] {
-			keep[connectedPrefix+t] = true
-			fmt.Fprintf(&in, "update %s%s %s\n", connectedPrefix, t, t)
-		}
+		fmt.Fprintln(&in, t)
 	}
-	for _, r := range strings.Fields(old) {
-		if !keep[r] {
-			fmt.Fprintf(&in, "delete %s\n", r)
-		}
+	for _, b := range bases {
+		fmt.Fprintln(&in, "^"+b)
 	}
-	var errb bytes.Buffer
-	c := g.cmd("update-ref", "--stdin")
+	c := g.cmd(append([]string{"rev-list", "--objects", "--quiet", "--stdin"}, args...)...)
 	c.Stdin, c.Stderr = &in, &errb
 	if err := c.Run(); err != nil {
-		return fmt.Errorf("git update-ref: %w: %s", err, strings.TrimSpace(errb.String()))
+		return fmt.Errorf("git rev-list: %w: %s", err, strings.TrimSpace(errb.String()))
 	}
 	return nil
 }
@@ -344,7 +254,10 @@ func (g *Git) IndexPack(path string) error {
 	name := "pack-" + f[len(f)-1]
 	// Both files get the repository's mode for packs (its
 	// core.sharedRepository), whatever mode the download had (#48).
-	mode := g.packMode()
+	mode, err := g.packMode()
+	if err != nil {
+		return err
+	}
 	if installed(packDir, name, scratch) {
 		for _, ext := range []string{".pack", ".idx"} {
 			os.Chmod(filepath.Join(packDir, name+ext), mode)
@@ -378,20 +291,39 @@ func (g *Git) IndexPack(path string) error {
 // its adjust_shared_perm does: created read only under the umask, then,
 // for core.sharedRepository, group (or everybody) read added, or an octal
 // mode's read bits in place of the user's (0640: 0440).
-func (g *Git) packMode() fs.FileMode {
+func (g *Git) packMode() (fs.FileMode, error) {
 	base := 0o444 &^ umask()
-	switch v := strings.ToLower(strings.TrimSpace(g.Config("core.sharedRepository"))); v {
+	c := g.cmd("config", "--null", "--get-regexp", `^core\.sharedrepository$`)
+	var errb bytes.Buffer
+	c.Stderr = &errb
+	out, err := c.Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return base, nil // unset
+		}
+		return 0, fmt.Errorf("git config core.sharedRepository: %w: %s", err, strings.TrimSpace(errb.String()))
+	}
+	// With --null, each record is key NUL (implicit true) or
+	// key LF value NUL. The last occurrence takes precedence.
+	records := strings.TrimSuffix(string(out), "\x00")
+	last := records[strings.LastIndexByte(records, 0)+1:]
+	_, v, explicit := strings.Cut(last, "\n")
+	if !explicit {
+		v = "true"
+	}
+	switch v := strings.ToLower(strings.TrimSpace(v)); v {
 	case "", "umask", "false", "no", "off", "0":
-		return base
+		return base, nil
 	case "group", "true", "yes", "on", "1":
-		return base | 0o440
+		return base | 0o440, nil
 	case "all", "world", "everybody", "2":
-		return base | 0o444
+		return base | 0o444, nil
 	default:
 		if n, err := strconv.ParseUint(v, 8, 32); err == nil {
-			return fs.FileMode(n) & 0o444
+			return fs.FileMode(n) & 0o444, nil
 		}
-		return base
+		return base, nil
 	}
 }
 
@@ -540,8 +472,8 @@ func (g *Git) Repack(keepUnreachable bool) error {
 	return nil
 }
 
-// Packs lists the pack files in the object store. The directory is read,
-// not globbed: its path is taken literally, whatever it contains (a
+// Packs lists the pack files in the object store in filename order. The
+// directory is read literally, not globbed, whatever it contains (a
 // TMPDIR named temp[build] matched nothing as a pattern, #40).
 func (g *Git) Packs() ([]string, error) {
 	dir, err := g.PackDir()
@@ -568,16 +500,8 @@ func (g *Git) Packs() ([]string, error) {
 // reach, is present: what a receiving server checks before it accepts a
 // ref. Bases must be present.
 func (g *Git) Connected(tip string, bases []string) error {
-	var in bytes.Buffer
-	fmt.Fprintln(&in, tip)
-	for _, b := range bases {
-		fmt.Fprintln(&in, "^"+b)
-	}
-	var errb bytes.Buffer
-	c := g.cmd("rev-list", "--objects", "--quiet", "--stdin")
-	c.Stdin, c.Stderr = &in, &errb
-	if err := c.Run(); err != nil {
-		return fmt.Errorf("objects missing below %s: %s", tip, strings.TrimSpace(errb.String()))
+	if err := g.connectedTo([]string{tip}, bases); err != nil {
+		return fmt.Errorf("objects missing below %s: %w", tip, err)
 	}
 	return nil
 }

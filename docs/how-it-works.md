@@ -84,11 +84,15 @@ repositories under
 - **The gateway checks history itself.** It keeps a bare mirror of each
   repository and indexes each pushed pack into it (opened first, for a
   private one). It checks that every new ref's objects are present, and
-  decides fast-forward versus rewrite on its own. The mirror keeps the tips
-  it found complete as refs (`refs/0g/connected/`), so a check walks only
-  what is new. A ref cannot be created beside its own name's parent
-  (`refs/heads/topic` and `refs/heads/topic/sub`), as in git; this holds in
-  direct mode too.
+  decides fast-forward versus rewrite on its own. The mirror caches the tips
+  it found complete separately from Git refs. It checks the index checksums
+  and pack trailers before using those tips to skip history, reindexes
+  damage when possible, and downloads the live packs again if history is
+  missing. Existing mirrors rebuild this cache without changing old marker
+  refs. Fetches into a clone neither use the mirror cache nor change local
+  refs during the connectivity check. A ref cannot be created beside its
+  own name's parent (`refs/heads/topic` and `refs/heads/topic/sub`), as in
+  git; this holds in direct mode too.
 - **Registries stay consistent.** Creating an organization, adding or
   removing a member, and linking a key each write the global registry and
   the organization's stream in one KV transaction across both streams.

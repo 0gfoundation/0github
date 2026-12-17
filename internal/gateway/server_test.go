@@ -275,6 +275,136 @@ func TestMirrorRecoversFromStaleSeen(t *testing.T) {
 	}
 }
 
+func TestMirrorRepairsDamagedIndexes(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	if err := r.alice.Create(ctx, "public"); err != nil {
+		t.Fatal(err)
+	}
+	r.pushes(r.alice, 1)
+	tg, err := r.gw.resolve(ctx, "alice", "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirror := func(t *testing.T) *gitx.Git {
+		t.Helper()
+		st, err := tg.rp.Load(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, _, err := r.gw.mirror(ctx, tg, st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	packs, err := mirror(t).Packs()
+	if err != nil || len(packs) != 1 {
+		t.Fatalf("parent's pack: %v %v", packs, err)
+	}
+	parent := packs[0]
+	originalPack, err := os.ReadFile(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := strings.TrimSuffix(parent, ".pack") + ".idx"
+	original, err := os.ReadFile(idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tip := r.pushes(r.alice, 1)[0]
+	g := mirror(t)
+	packs, err = g.Packs()
+	if err != nil || len(packs) != 2 {
+		t.Fatalf("separate parent and child packs: %v %v", packs, err)
+	}
+	var other []byte
+	for _, p := range packs {
+		if p != parent {
+			other, err = os.ReadFile(strings.TrimSuffix(p, ".pack") + ".idx")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	refs := map[string]string{
+		"refs/0g/connected/keep":   tip,
+		"refs/0g/connected/" + tip: tip, // a mark left by an older gateway
+		"refs/heads/local":         tip,
+	}
+	if err := g.SetRefs(refs); err != nil {
+		t.Fatal(err)
+	}
+	changed := func(b []byte, offset int) []byte {
+		b = bytes.Clone(b)
+		b[offset] ^= 1
+		return b
+	}
+	for _, tc := range []struct {
+		name, path string
+		data, want []byte
+	}{
+		{"index header only", idx, original[:8], original},
+		{"valid index of a different pack", idx, other, original},
+		{"index with same size and mtime but a changed OID", idx, changed(original, 8+256*4), original},
+		{"changed index checksum only", idx, changed(original, len(original)-1), original},
+		{"pack header only", parent, originalPack[:12], originalPack},
+		{"wrong pack trailer", parent, changed(originalPack, len(originalPack)-1), originalPack},
+		{"missing live index", idx, nil, original},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info, err := os.Stat(tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.data == nil {
+				if err := os.Remove(tc.path); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.Chmod(tc.path, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(tc.path, tc.data, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(tc.path, info.ModTime(), info.ModTime()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			g := mirror(t)
+			if got, err := os.ReadFile(tc.path); err != nil || !bytes.Equal(got, tc.want) {
+				t.Fatalf("mirror did not restore %s: %d bytes, %v", filepath.Base(tc.path), len(got), err)
+			}
+			if got, err := g.Output("rev-list", "--count", tip); err != nil || got != "2" {
+				t.Fatalf("repaired mirror cannot walk both commits: %s %v", got, err)
+			}
+			for ref, want := range refs {
+				if got, err := g.Resolve(ref); err != nil || got != want {
+					t.Fatalf("mirror changed the ref %s: %s %v", ref, got, err)
+				}
+			}
+		})
+	}
+	t.Run("retired index may stay missing", func(t *testing.T) {
+		if _, err := r.alice.AdminRepack(ctx, false, false, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		st, err := tg.rp.Load(ctx)
+		if err != nil || len(st.Packs) != 1 {
+			t.Fatalf("repack did not replace the two live packs: %+v %v", st, err)
+		}
+		if err := os.Remove(idx); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		g := mirror(t)
+		if _, err := g.Output("rev-list", "--objects", "--quiet", tip); err != nil {
+			t.Fatalf("mirror cannot walk the tip's history after downloading the live repack: %v", err)
+		}
+	})
+}
+
 func TestPackMustBeThePushers(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()

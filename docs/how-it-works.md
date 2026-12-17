@@ -66,7 +66,11 @@ repositories under
   reads are public, so its packs are encrypted on the pusher's machine,
   and its KV values and names are sealed. The content key is wrapped to
   each member's storage key and to the gateway's key. Removing a member
-  starts a new content key.
+  starts a new content key. Every gateway serving an organization must
+  hold its current content key: gateways sharing streams share one key.
+  A gateway whose key was not given the current content key answers
+  lookups in that organization with an error naming its key provisioning,
+  not with "try again" or "not found", since no retry mends it.
 
 
 ### How it is enforced

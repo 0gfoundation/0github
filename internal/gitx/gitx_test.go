@@ -70,8 +70,15 @@ func TestConnectedToSeesMissingHistory(t *testing.T) {
 	if !bare.Has(oids[2]) || bare.Has(oids[1]) {
 		t.Fatal("setup")
 	}
+	mark := "refs/0g/connected/" + oids[2]
+	if err := bare.SetRefs(map[string]string{mark: oids[2]}); err != nil {
+		t.Fatal(err)
+	}
 	if err := bare.ConnectedTo(oids[2:]); err == nil {
-		t.Fatal("a tip without its history counted as connected")
+		t.Fatal("an old mirror mark hid the missing history")
+	}
+	if got, err := bare.Resolve(mark); err != nil || got != oids[2] {
+		t.Fatalf("the connectivity check changed %s: %s %v", mark, got, err)
 	}
 	if err := bare.IndexPack(packOf(t, src, oids[1:2], nil)); err != nil {
 		t.Fatal(err)
@@ -248,9 +255,8 @@ func TestReadBlobSkipsOversized(t *testing.T) {
 	}
 }
 
-// Issue #55: tips marked connected are refs, so ConnectedTo does not walk
-// them again; marking anew replaces them, and marking nothing clears them.
-func TestMarkConnected(t *testing.T) {
+// Issue #55: a verified cutoff saves a walk through the same history.
+func TestMirrorConnectedReusesCompleteTips(t *testing.T) {
 	src, oids := repoWith(t, 3)
 	bare, err := InitBare(filepath.Join(t.TempDir(), "m.git"), nil)
 	if err != nil {
@@ -259,34 +265,24 @@ func TestMarkConnected(t *testing.T) {
 	if err := bare.IndexPack(packOf(t, src, oids[2:], nil)); err != nil {
 		t.Fatal(err)
 	}
-	refs := func() string {
-		out, _ := bare.Output("for-each-ref", "--format=%(refname)", "refs/0g/")
-		return out
-	}
-	if err := bare.MarkConnected(oids[1:2]); err != nil {
-		t.Fatal(err)
-	}
-	if err := bare.MarkConnected(oids[2:]); err != nil || refs() != connectedPrefix+oids[2] {
-		t.Fatalf("after marking anew: %q %v", refs(), err)
-	}
-	// Pack reads by a check: the whole history unmarked, fewer (the tip
-	// itself) when it is marked.
 	reads := func() int {
 		trace := filepath.Join(t.TempDir(), "trace")
 		t.Setenv("GIT_TRACE_PACK_ACCESS", trace)
-		defer os.Unsetenv("GIT_TRACE_PACK_ACCESS")
-		if err := bare.ConnectedTo(oids[2:]); err != nil {
+		if err := bare.MirrorConnected(oids[2:], nil); err != nil {
 			t.Fatal(err)
 		}
 		tr, _ := os.ReadFile(trace)
 		return strings.Count(string(tr), "\n")
 	}
-	marked := reads()
-	if err := bare.MarkConnected(nil); err != nil || refs() != "" {
-		t.Fatalf("after clearing: %q %v", refs(), err)
+	cold, cached := reads(), reads()
+	if cached >= cold {
+		t.Fatalf("objects read: %d cached, %d cold", cached, cold)
 	}
-	if unmarked := reads(); marked >= unmarked {
-		t.Fatalf("objects read: %d marked, %d unmarked", marked, unmarked)
+	if err := os.WriteFile(filepath.Join(bare.Dir, mirrorTipsFile), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if empty := reads(); empty != cold {
+		t.Fatalf("objects read with an empty cache: %d, want %d", empty, cold)
 	}
 }
 
@@ -438,10 +434,8 @@ func TestIndexPackFollowsSharedMode(t *testing.T) {
 	}
 }
 
-// Issue #55, follow-up: marks of complete tips stand for the packs present
-// when they were made. A pack gone since (a cache cleaned by hand) clears
-// them, and the check sees the history missing again.
-func TestMarksDroppedWhenAPackGoes(t *testing.T) {
+// A cached tip cannot hide missing history after a pack is removed.
+func TestMirrorConnectedChecksHistoryAfterPackGoes(t *testing.T) {
 	src, oids := repoWith(t, 2)
 	bare, err := InitBare(filepath.Join(t.TempDir(), "m.git"), nil)
 	if err != nil {
@@ -454,17 +448,16 @@ func TestMarksDroppedWhenAPackGoes(t *testing.T) {
 	if err := bare.IndexPack(packOf(t, src, oids[1:], oids[:1])); err != nil {
 		t.Fatal(err)
 	}
-	if err := bare.ConnectedTo(oids[1:]); err != nil {
+	if err := bare.MirrorConnected(oids[1:], nil); err != nil {
 		t.Fatal(err)
 	}
-	bare.MarkConnected(oids[1:])
 	// The parent's pack goes.
 	base := strings.TrimSuffix(first[0], ".pack")
 	for _, ext := range []string{".pack", ".idx", ".rev"} {
 		os.Remove(base + ext)
 	}
-	if err := bare.ConnectedTo(oids[1:]); err == nil {
-		t.Fatal("a mark hid the missing parent")
+	if err := bare.MirrorConnected(oids[1:], nil); err == nil {
+		t.Fatal("a cached tip hid the missing parent")
 	}
 }
 
@@ -502,73 +495,73 @@ func TestIndexPackModesMatchGit(t *testing.T) {
 	pack := packOf(t, src, oids, nil)
 	old := syscall.Umask(0o077)
 	defer syscall.Umask(old)
-	for _, shared := range []string{"group", "umask", "0640", "all"} {
-		native := filepath.Join(t.TempDir(), "n.git")
-		ours := filepath.Join(t.TempDir(), "o.git")
-		run(t, t.TempDir(), nil, "init", "-q", "--bare", "--shared="+shared, native)
-		run(t, t.TempDir(), nil, "init", "-q", "--bare", "--shared="+shared, ours)
-		c := exec.Command("git", "index-pack", "--stdin")
-		c.Dir = native
-		f, _ := os.Open(pack)
-		c.Stdin = f
-		if out, err := c.CombinedOutput(); err != nil {
-			t.Fatalf("native: %v %s", err, out)
-		}
-		f.Close()
-		g := &Git{Dir: ours, Isolated: true}
-		if err := g.IndexPack(pack); err != nil {
-			t.Fatal(err)
-		}
-		for _, ext := range []string{".pack", ".idx"} {
-			n, _ := filepath.Glob(filepath.Join(native, "objects", "pack", "*"+ext))
-			o, _ := filepath.Glob(filepath.Join(ours, "objects", "pack", "*"+ext))
-			if len(n) != 1 || len(o) != 1 {
-				t.Fatalf("%s: %v %v", shared, n, o)
-			}
-			ni, _ := os.Stat(n[0])
-			oi, _ := os.Stat(o[0])
-			if ni.Mode().Perm() != oi.Mode().Perm() {
-				t.Errorf("--shared=%s %s: git %v, ours %v", shared, ext, ni.Mode().Perm(), oi.Mode().Perm())
-			}
-		}
+	for _, tc := range []struct {
+		name, shared, config string
+	}{
+		{name: "unset"},
+		{name: "implicit true", config: "[core]\n\tsharedRepository\n"},
+		{name: "explicit empty", config: "[core]\n\tsharedRepository =\n"},
+		{name: "implicit overrides all", shared: "all", config: "[core]\n\tsharedRepository\n"},
+		{name: "group", shared: "group"},
+		{name: "umask", shared: "umask"},
+		{name: "octal", shared: "0640"},
+		{name: "all", shared: "all"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testIndexPackMode(t, pack, tc.shared, tc.config)
+		})
 	}
 }
 
-// Review of #55: marks are dropped when a pack's index goes (or is
-// damaged) though the pack stays, and when their list of packs goes: the
-// check then sees the parent unreadable.
-func TestMarksDroppedWhenAnIndexGoes(t *testing.T) {
-	for _, damage := range []string{"idx removed", "idx zeroed", "list removed"} {
-		t.Run(damage, func(t *testing.T) {
-			src, oids := repoWith(t, 2)
-			bare, err := InitBare(filepath.Join(t.TempDir(), "m.git"), nil)
+func testIndexPackMode(t *testing.T, pack, shared, config string) {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	native := filepath.Join(t.TempDir(), "n.git")
+	ours := filepath.Join(t.TempDir(), "o.git")
+	for _, dir := range []string{native, ours} {
+		args := []string{"init", "-q", "--bare"}
+		if shared != "" {
+			args = append(args, "--shared="+shared)
+		}
+		run(t, t.TempDir(), nil, append(args, dir)...)
+		if config != "" {
+			path := filepath.Join(dir, "config")
+			b, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			bare.IndexPack(packOf(t, src, oids[:1], nil))
-			first, _ := bare.Packs()
-			bare.IndexPack(packOf(t, src, oids[1:], oids[:1]))
-			if err := bare.ConnectedTo(oids[1:]); err != nil {
+			if err := os.WriteFile(path, append(b, config...), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			bare.MarkConnected(oids[1:])
-			idx := strings.TrimSuffix(first[0], ".pack") + ".idx"
-			switch damage {
-			case "idx removed":
-				os.Remove(idx)
-			case "idx zeroed":
-				fi, _ := os.Stat(idx)
-				os.Chmod(idx, 0o644)
-				os.WriteFile(idx, make([]byte, fi.Size()), 0o644)
-				// The list stays; the parent is unreadable all the same.
-			case "list removed":
-				os.Remove(filepath.Join(bare.Dir, connectedPacks))
-				os.Remove(idx)
-			}
-			if err := bare.ConnectedTo(oids[1:]); err == nil {
-				t.Fatal("a mark hid the unreadable parent")
-			}
-		})
+		}
+	}
+	c := exec.Command("git", "index-pack", "--stdin")
+	c.Dir = native
+	f, err := os.Open(pack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	c.Stdin = f
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("native: %v %s", err, out)
+	}
+	g := &Git{Dir: ours, Isolated: true}
+	if err := g.IndexPack(pack); err != nil {
+		t.Fatal(err)
+	}
+	for _, ext := range []string{".pack", ".idx"} {
+		n, _ := filepath.Glob(filepath.Join(native, "objects", "pack", "*"+ext))
+		o, _ := filepath.Glob(filepath.Join(ours, "objects", "pack", "*"+ext))
+		if len(n) != 1 || len(o) != 1 {
+			t.Fatalf("%s: %v %v", ext, n, o)
+		}
+		ni, _ := os.Stat(n[0])
+		oi, _ := os.Stat(o[0])
+		if ni.Mode().Perm() != oi.Mode().Perm() {
+			t.Errorf("%s: git %v, ours %v", ext, ni.Mode().Perm(), oi.Mode().Perm())
+		}
 	}
 }
 

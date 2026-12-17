@@ -830,22 +830,14 @@ func (s *Server) seenFile(t *target) string {
 	return filepath.Join(s.mirrorDir(t), "0g-seen")
 }
 
-// complete reports whether the mirror holds everything each ref reaches,
-// history included: a present tip whose parent is in a pack the seen file
-// wrongly skipped is not complete. Tips found complete are recorded in the
-// mirror (whose packs are never deleted), so the next check walks only
-// what is new rather than the whole history at every page view (#55).
-func complete(g *gitx.Git, st *repo.State) bool {
+// checkMirror checks history as well as tips: a seen pack can be missing
+// even when all tips are present.
+func (s *Server) checkMirror(g *gitx.Git, st *repo.State) error {
 	oids := make([]string, 0, len(st.Refs))
 	for _, e := range st.Refs {
 		oids = append(oids, e.OID)
 	}
-	if g.ConnectedTo(oids) != nil {
-		g.MarkConnected(nil) // the next check walks everything again
-		return false
-	}
-	g.MarkConnected(oids) // best effort: the next check is only slower
-	return true
+	return g.MirrorConnected(oids, s.logf)
 }
 
 // mirror brings the repository's mirror up to date with st (listing again
@@ -860,16 +852,16 @@ func (s *Server) mirror(ctx context.Context, t *target, st *repo.State) (*gitx.G
 	}
 	for attempt := 1; ; attempt++ {
 		err := packsync.Sync(ctx, g, s.tmpDir(), s.seenFile(t), st.Packs, s.packGetter(t, st), nil)
-		if err == nil && !complete(g, st) {
-			// The seen file trusted a pruned repack's coverage (recorded
-			// before packs were marked Pruned): download every pack again.
-			s.logf("mirror %s: objects are missing; downloading every pack again", t.name)
-			err = packsync.Resync(ctx, g, s.tmpDir(), s.seenFile(t), st.Packs, s.packGetter(t, st), nil)
-			if err == nil && !complete(g, st) {
-				// Downloaded whole and still missing objects: the
-				// mirror's own files are damaged, or the store lacks
-				// them. Not reported restored (#47).
-				err = fmt.Errorf("mirror %s: objects are still missing after downloading every pack", t.name)
+		if err == nil {
+			if checkErr := s.checkMirror(g, st); checkErr != nil {
+				// A stale seen file or a damaged cache can hide a live pack.
+				s.logf("mirror %s: %v; downloading every pack again", t.name, checkErr)
+				err = packsync.Resync(ctx, g, s.tmpDir(), s.seenFile(t), st.Packs, s.packGetter(t, st), nil)
+				if err == nil {
+					if checkErr := s.checkMirror(g, st); checkErr != nil {
+						err = fmt.Errorf("mirror %s still incomplete after downloading every pack: %w", t.name, checkErr)
+					}
+				}
 			}
 		}
 		if err == nil {

@@ -214,9 +214,10 @@ type StandingProof struct {
 type Ledger interface {
 	// Stream is a stream's owner and members; ErrNotFound if none.
 	Stream(ctx context.Context, s StreamID) (*StreamInfo, error)
-	// Uploaders are the addresses of the keys that uploaded an available
-	// file with this blob id: one per account holding those bytes.
-	Uploaders(ctx context.Context, id string) ([]string, error)
+	// Holds is whether the 0G account holds an available, published copy
+	// of the file with this blob id. 0G shows which key uploaded a file
+	// only to that key's own account, so a third party checks the account.
+	Holds(ctx context.Context, id, account string) (bool, error)
 	// Standing replays a key's standing proof: which key signed it, and its
 	// account and principal.
 	Standing(ctx context.Context, p StandingProof) (KeyInfo, error)

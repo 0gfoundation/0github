@@ -216,6 +216,28 @@ func (s *Store) Stream(ctx context.Context, id store.StreamID) (*store.StreamInf
 	return out, err
 }
 
+// Holds is whether a key of account uploaded the blob, which is still
+// there.
+func (s *Store) Holds(ctx context.Context, id, account string) (bool, error) {
+	if account == "" {
+		return false, nil
+	}
+	up, err := s.Uploaders(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	var held bool
+	err = s.layout(func(d *layoutData) (bool, error) {
+		for _, a := range up {
+			if k, ok := d.Keys[a]; ok && k.Account == account {
+				held = true
+			}
+		}
+		return false, nil
+	})
+	return held, err
+}
+
 // Uploaders are the keys that uploaded the blob.
 func (s *Store) Uploaders(ctx context.Context, id string) ([]string, error) {
 	if _, err := os.Stat(s.blobPath(id)); err != nil {

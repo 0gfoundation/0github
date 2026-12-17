@@ -12,7 +12,6 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -35,11 +34,12 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 //     statement;
 //  2. refuse at once a caller who could not write (the decisive check is
 //     step 6's);
-//  3. check, with 0G, that the pack the body carries is a file the signing
-//     key uploaded: its bytes have the blob id the request names, and that
-//     key is among the id's uploaders. The key is the organization's
-//     account's (checked when it was linked), so the organization owns and
-//     pays for the file, and the member created it;
+//  3. check, with 0G, that the pack the body carries is a file the
+//     organization's account holds: its bytes have the blob id the request
+//     names, and the account holds a published copy. The signing key is
+//     the account's (checked when it was linked), so the organization owns
+//     and pays for the file. 0G shows a file's uploading key only to its
+//     own account, so the key itself is not checked;
 //  4. open a private repository's sealed pack, under the current epoch;
 //  5. bring the repository's mirror up to date and index the pack into it:
 //     this validates the pack, and gives the gateway the objects to check
@@ -262,12 +262,12 @@ func (s *Server) checkPack(ctx context.Context, t *target, c caller, id, stored,
 	if got != strings.TrimPrefix(id, "0x") {
 		return nil, "", fail(http.StatusBadRequest, "the pack's bytes are blob %s, not %s", got, id)
 	}
-	uploaders, err := s.Ledger.Uploaders(ctx, got)
+	held, err := s.Ledger.Holds(ctx, got, t.org.Account)
 	if err != nil {
 		return nil, "", err
 	}
-	if !slices.Contains(uploaders, c.Signer) {
-		return nil, "", fail(http.StatusBadRequest, "pack %s was not uploaded by %s: upload it with that key first", got, c.Signer)
+	if !held {
+		return nil, "", fail(http.StatusBadRequest, "pack %s is not a published file of %s's 0G account: upload it with a key of that account first", got, t.org.Name)
 	}
 	fi, err := os.Stat(stored)
 	if err != nil {

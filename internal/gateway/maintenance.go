@@ -546,18 +546,12 @@ func (s *Server) doCommitPrepared(ctx context.Context, c caller, orgName, name, 
 	if err != nil {
 		return nil, err
 	}
-	uploaders, err := s.Ledger.Uploaders(ctx, id)
+	ours, err := s.Ledger.Holds(ctx, id, t.org.Account)
 	if err != nil {
 		return nil, err
 	}
-	ours := false
-	for _, u := range uploaders {
-		if ko, err := s.registry().KeyOwner(ctx, u); err == nil && ko != nil && ko.Org == t.org.Name {
-			ours = true
-		}
-	}
 	if !ours {
-		return nil, fail(http.StatusBadRequest, "pack %s is not stored by a key of %s: upload it first", id, t.org.Name)
+		return nil, fail(http.StatusBadRequest, "pack %s is not a published file of %s's 0G account: upload it with a key of that account first", id, t.org.Name)
 	}
 	unlock := s.lock(t.org.Name + "/" + t.rr.ID)
 	defer unlock()

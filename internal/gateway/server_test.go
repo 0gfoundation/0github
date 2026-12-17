@@ -413,13 +413,17 @@ func TestPackMustBeThePushers(t *testing.T) {
 	c1 := r.commit("f", "1\n")
 	pack := r.pack([]string{c1}, nil)
 
-	// Bob claims a pack only alice uploaded.
-	id, _ := r.s.As(r.aliceS).Put(ctx, pack.Path)
+	// Bob claims a pack only another account holds: 0G shows a file's
+	// uploader only to its own account, so the organization's account is
+	// what is checked.
+	carolS, _ := crypto.GenerateKey()
+	r.s.RegisterKey(addrOf(carolS), "acct-carol", "p-carol")
+	id, _ := r.s.As(carolS).Put(ctx, pack.Path)
 	r.bob.Load(ctx)
 	signed, _ := repo.NewSigner(r.bobS).Sign(repo.Update{Repo: "alice/app", Ref: "refs/heads/main", New: c1, Pack: pack.SHA256, Time: time.Now().Unix()})
 	_, err := r.bob.pushRequest(ctx, PushRequest{Pack: id, Updates: []WireUpdate{{Ref: "refs/heads/main", New: c1, Signed: signed}}}, pack.Path)
-	if err == nil || !strings.Contains(err.Error(), "was not uploaded by") {
-		t.Fatalf("someone else's upload: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "not a published file of alice's 0G account") {
+		t.Fatalf("another account's upload: %v", err)
 	}
 	// Bob names one id and sends other bytes.
 	other := r.pack([]string{r.commit("g", "x\n")}, nil)
@@ -966,7 +970,7 @@ func TestAdminRepack(t *testing.T) {
 	if pr.Prepared == nil {
 		t.Fatalf("no prepared pack: %+v", pr)
 	}
-	if err := r.alice.post(ctx, r.alice.repoPath("/repack/"+pr.Prepared.ID+"/commit"), nil, nil); err == nil || !strings.Contains(err.Error(), "upload it first") {
+	if err := r.alice.post(ctx, r.alice.repoPath("/repack/"+pr.Prepared.ID+"/commit"), nil, nil); err == nil || !strings.Contains(err.Error(), "not a published file of") {
 		t.Fatalf("committed an unstored pack: %v", err)
 	}
 	// Nor can an admin have a live pack forgotten.

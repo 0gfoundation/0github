@@ -898,6 +898,38 @@ func PutWrap(tx store.MultiTx, rec Record, w Wrap) error {
 	return tx.Put(rec.Stream, []byte(fmt.Sprintf("crypt/%d/%s", w.Epoch, repo.Addr(w.Address))), w.Wrapped)
 }
 
+// KeyState reads, from one snapshot, the organization's current epoch
+// (found false before its first private repository) and whether that
+// epoch's content key is wrapped to addr. An epoch is made current in the
+// same transaction that wraps its key to every key it is for, so a
+// current epoch without addr's wrap in one snapshot is not a rotation
+// under way: addr was never given that key (#96).
+func KeyState(ctx context.Context, m store.Streams, rec Record, addr string) (epoch uint32, found, wrapped bool, err error) {
+	if rec.Pending() {
+		return 0, false, false, nil
+	}
+	kvs, err := m.Scan(ctx, rec.Stream, []byte("crypt/"))
+	if err != nil {
+		return 0, false, false, err
+	}
+	have := map[uint32]bool{}
+	addr = repo.Addr(addr)
+	for _, kv := range kvs {
+		if string(kv.Key) == currentEpochKey {
+			if epoch, found, err = parseEpoch(kv.Value, true, nil); err != nil {
+				return 0, false, false, err
+			}
+			continue
+		}
+		e, a, ok := strings.Cut(strings.TrimPrefix(string(kv.Key), "crypt/"), "/")
+		n, perr := strconv.ParseUint(e, 10, 32)
+		if ok && perr == nil && repo.Addr(a) == addr {
+			have[uint32(n)] = true
+		}
+	}
+	return epoch, found, found && have[epoch], nil
+}
+
 // Wraps lists every wrapped content key of the organization.
 func Wraps(ctx context.Context, m store.Streams, rec Record) ([]Wrap, error) {
 	if rec.Pending() {

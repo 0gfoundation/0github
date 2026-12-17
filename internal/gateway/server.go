@@ -334,19 +334,27 @@ func (s *Server) resolve(ctx context.Context, orgName, repoName string) (*target
 			if _, keyErr := ring.Content(rr.Epoch); keyErr == nil {
 				break
 			}
-		} else if errors.Is(err, org.ErrNoRepo) {
+		} else if !errors.Is(err, org.ErrNoRepo) {
+			return nil, err
+		}
+		// The keyring may be stale (a rotation under way), or this gateway
+		// may never have been given the current key, which no retry mends.
+		// One snapshot tells them apart (#96).
+		epoch, found, wrapped, stateErr := org.KeyState(ctx, s.Streams, *rec, s.address())
+		if stateErr != nil {
+			return nil, stateErr
+		}
+		if found && !wrapped {
+			s.logf("%s: no content key of epoch %d is wrapped to this gateway (%s): check its key provisioning", orgName, epoch, s.address())
+			return nil, fail(http.StatusInternalServerError, "this gateway holds no content key of %s's current epoch %d: its operator must check the gateway's key provisioning", orgName, epoch)
+		}
+		if err != nil {
 			// FindRepo retries moves within its candidates, not moves to an
 			// epoch that was absent when the keyring was read.
-			epoch, found, epochErr := org.ReadEpoch(ctx, s.Streams, *rec)
-			if epochErr != nil {
-				return nil, epochErr
-			}
 			epochs := ring.Epochs()
 			if (!found && len(epochs) == 0) || (found && len(epochs) > 0 && epochs[0] == epoch) {
 				return nil, err
 			}
-		} else {
-			return nil, err
 		}
 		if attempt == attempts-1 {
 			return nil, fail(http.StatusServiceUnavailable, "the organization's content keys are not current: try again")

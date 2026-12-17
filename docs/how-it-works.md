@@ -91,7 +91,13 @@ repositories under
   it found complete separately from Git refs. It checks the index checksums
   and pack trailers before using those tips to skip history, reindexes
   damage when possible, and downloads the live packs again if history is
-  missing. Existing mirrors rebuild this cache without changing old marker
+  missing. A full index hash is reused (`0g-verified-indexes`) only while
+  the index still names its pack and its device, inode, size, mtime and
+  ctime are unchanged, and for at most 24 hours; an edit that puts the
+  mtime back still changes the ctime. Corruption that leaves all of that
+  metadata unchanged, such as bits flipped on the disk, is therefore found
+  by the next full check, up to 24 hours later. Where that metadata is not
+  available, every check hashes every index. Existing mirrors rebuild this cache without changing old marker
   refs. Fetches into a clone neither use the mirror cache nor change local
   refs during the connectivity check. A ref cannot be created beside its
   own name's parent (`refs/heads/topic` and `refs/heads/topic/sub`), as in

@@ -1,0 +1,14 @@
+{{define "content"}}
+{{$d := .Data}}
+<div class="narrow" style="max-width:820px">
+<h2 class="page">Your edit of issue #{{$d.N}} was not saved</h2>
+<div class="box pad">
+  <div class="flash err" role="alert">This issue was edited since you opened it, and it is changing right now, so your edit cannot be shown beside the latest version. Copy your text below, reload the issue, and apply your changes again.</div>
+  {{with $d.Draft}}
+  {{if .TitleMine}}<div class="field"><label for="title">Title (your edit, not saved)</label><input class="title" type="text" id="title" value="{{.Title}}" readonly></div>{{end}}
+  {{if .BodyMine}}<div class="field"><label for="body">Description (your edit, not saved)</label><textarea id="body" readonly>{{.Body}}</textarea></div>{{end}}
+  {{end}}
+  <div class="actions"><a class="btn primary" href="{{$d.Base}}{{$d.N}}">Reload the issue</a></div>
+</div>
+</div>
+{{end}}

@@ -330,17 +330,40 @@ deletion list or run an old gateway against streams with new claims. In
 direct mode, the repacker's key pays for the repacked pack and can delete
 only packs it uploaded itself.
 
+Gateway cleanup acknowledges each pack in one guarded transaction: it
+removes the retired record and the claim, keeps any newly recorded orphan,
+and writes the publication fence together. Reservations and old fence
+pruning are also bounded; these cleanup transactions write at most four
+keys each. A fence pruning error does not undo an acknowledged deletion.
+
 ### Recovering an interrupted gateway cleanup
 
-If a cleanup started a delete but did not confirm completion, future
-cleanups leave that claim pending. The same applies to claims left by
-v0.1.6. The site's operator can release one abandoned claim without the
-original cleaner, its key, or its attempt token:
+If a cleanup started a delete but did not confirm completion, it remains
+pending even if its orphan timestamp was refreshed or no orphan or retired
+record remains. This includes claims left by v0.1.6. Admin repacks report
+the unfinished cleanup separately from the repack result, and maintenance
+logs a count of the organization's started or legacy claims.
+
+If a gateway maintenance delete call **returned an error** and the gateway
+recorded that failure, a later maintenance pass may retry the storage
+delete once, provided there is no newly recorded orphan for that same
+content. It consumes the retry before sending it, so a delayed ordinary
+acknowledgement or a pre-retry recovery fingerprint cannot release the
+claim. A return error does not prove that the original storage request
+cannot still land. The retry never releases the claim, even when it
+succeeds. Admin deletes, in-flight calls, and claims left by a crash
+before the failure was recorded are not retried this way. Publication
+stays fenced in all cases; storage deletes by content ID, so a copy
+uploaded while a delete is in flight may still need to be uploaded again.
+
+The site's operator can release one abandoned claim without the original
+cleaner, its key, or its attempt token:
 
 1. Stop the gateways running maintenance and all admin cleanup processes
    sharing the storage, including any paused clients that could still act
    on an earlier authorization. Leave the site's `zg_kv` running. Confirm
-   with 0G that old delete requests are terminal or were never submitted.
+   with 0G that all original and retry requests are terminal or were
+   never submitted.
    A killed process, SDK timeout, elapsed grace period, or an absent
    pack does **not** prove a storage request can no longer land. If
    you cannot establish that, leave the claim pending.
@@ -488,8 +511,8 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
   outstanding but could not publish it, its orphan record is kept.
   `/forget` trusts the same signer that started the deletion to acknowledge
   a definitive storage result; seeing another upload does not tell the
-  gateway whether the original delete finished. Unconfirmed deletes and
-  legacy marks are never taken over automatically; see
+  gateway whether the original delete finished. Unconfirmed claims are
+  never released automatically, including after a maintenance retry; see
   [recovery](#recovering-an-interrupted-gateway-cleanup). In direct mode
   there is no fence.
 - **Orphaned packs.** A push uploads its pack before the refs are decided.

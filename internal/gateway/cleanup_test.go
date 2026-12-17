@@ -3,6 +3,8 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -393,6 +395,105 @@ func TestForgetRequiresCurrentStartedClaim(t *testing.T) {
 	}
 	if err := forget(r.alice, current); err != nil {
 		t.Fatalf("the current cleanup could not finish: %v", err)
+	}
+}
+
+func TestCleanupFitsSinglePackCommitBudget(t *testing.T) {
+	r := newRig(t)
+	ctx := t.Context()
+	if err := r.alice.Create(ctx, "public"); err != nil {
+		t.Fatal(err)
+	}
+	r.gw.Grace = 10 * time.Second
+	now := time.Now().Truncate(time.Second)
+	r.gw.Now = func() time.Time { return now }
+	r.pushes(r.alice, 8)
+	r.gw.Streams = &capStreams{Streams: r.s, max: 20}
+	if res, err := r.alice.AdminRepack(ctx, false, false, io.Discard); err != nil || res == nil || res.Merged != 8 {
+		t.Fatalf("repack: %+v %v", res, err)
+	}
+	rec := mustOrg(t, r, "alice")
+	if err := r.s.Update(ctx, func(tx store.MultiTx) error {
+		for i := range 12 {
+			key := []byte(fmt.Sprintf("%sold-%d", deletedPrefix, i))
+			if err := tx.Put(rec.Stream, key, deletedFence(now.Add(-time.Hour))); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := r.alice.Load(ctx)
+	if err != nil || len(before.Retired) != 8 {
+		t.Fatalf("retired packs: %+v %v", before, err)
+	}
+	now = now.Add(15 * time.Second)
+	r.gw.Streams = &capStreams{Streams: r.s, max: 4}
+	if _, err := r.alice.AdminRepack(ctx, false, true, io.Discard); err != nil {
+		t.Fatalf("cleanup: %v", err)
+	}
+	if st, err := r.alice.Load(ctx); err != nil || len(st.Retired) != 0 {
+		t.Fatalf("retired packs after cleanup: %+v %v", st, err)
+	}
+	if marks, err := r.s.Scan(ctx, rec.Stream, []byte(deletingPrefix)); err != nil || len(marks) != 0 {
+		t.Fatalf("claims after cleanup: %+v %v", marks, err)
+	}
+	if fences, err := r.s.Scan(ctx, rec.Stream, []byte(deletedPrefix)); err != nil || len(fences) != len(before.Retired) {
+		t.Fatalf("expected only the new fences: %+v %v", fences, err)
+	}
+	for _, p := range before.Retired {
+		gone(t, r.s, p.ID)
+		if _, found, err := r.s.Read(ctx, rec.Stream, []byte(deletedPrefix+p.ID)); err != nil || !found {
+			t.Fatalf("missing fence for %s: %v", p.ID, err)
+		}
+	}
+}
+
+func TestFailedAcknowledgementKeepsRetiredAndClaim(t *testing.T) {
+	r := newRig(t)
+	ctx := t.Context()
+	r.gw.Grace = -time.Minute
+	if err := r.alice.Create(ctx, "public"); err != nil {
+		t.Fatal(err)
+	}
+	r.pushes(r.alice, 2)
+	if _, err := r.alice.AdminRepack(ctx, false, false, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := r.alice.Due(ctx)
+	if err != nil || len(claims.Due) != 2 {
+		t.Fatalf("due: %+v %v", claims, err)
+	}
+	for _, id := range claims.Due {
+		if err := r.alice.startDelete(ctx, id, claims.Claim); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.alice.Uploads.Delete(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	capped := &capStreams{Streams: r.s}
+	capped.failAt.Store(2)
+	r.gw.Streams = capped
+	err = r.alice.postJSON(ctx, r.alice.repoPath("/forget"), ForgetRequest{IDs: claims.Due, Claim: claims.Claim})
+	if err == nil || !strings.Contains(err.Error(), "commit lost") {
+		t.Fatalf("expected second acknowledgement to fail: %v", err)
+	}
+	want := claims.Due[1]
+	if st, err := r.alice.Load(ctx); err != nil || len(st.Retired) != 1 || st.Retired[0].ID != want {
+		t.Fatalf("only the unacknowledged pack should be retired: %+v %v", st, err)
+	}
+	rec := mustOrg(t, r, "alice")
+	if marks, err := r.s.Scan(ctx, rec.Stream, []byte(deletingPrefix)); err != nil || len(marks) != 1 || string(marks[0].Key) != deletingPrefix+want {
+		t.Fatalf("only the unacknowledged claim should remain: %+v %v", marks, err)
+	}
+	if _, found, err := r.s.Read(ctx, rec.Stream, []byte(deletedPrefix+want)); err != nil || found {
+		t.Fatalf("the unacknowledged pack must not have a new fence: %v %v", found, err)
+	}
+	var cleanup *CleanupError
+	if res, err := r.alice.AdminRepack(ctx, false, true, io.Discard); res == nil || !errors.As(err, &cleanup) {
+		t.Fatalf("a retry must report unfinished cleanup: %+v %v", res, err)
 	}
 }
 

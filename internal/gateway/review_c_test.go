@@ -276,8 +276,12 @@ func (f cleanupTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 func TestCompletedDeleteKeepsNewlyUploadedOrphan(t *testing.T) {
 	r := newRig(t)
 	ctx := t.Context()
-	rival, _ := cleanupRival(t, r)
+	r.maintenance()
+	rival, age := cleanupRival(t, r)
 	if err := r.alice.Create(ctx, "public"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.wallet(r.aliceK).SetupMaintenance(ctx, "alice", "p-maint", "mk-test"); err != nil {
 		t.Fatal(err)
 	}
 	c1, p, id := orphanPack(t, r)
@@ -286,7 +290,11 @@ func TestCompletedDeleteKeepsNewlyUploadedOrphan(t *testing.T) {
 	r.alice.http.Transport = cleanupTransport(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path == r.alice.repoPath("/forget") {
 			gone(t, r.s, id)
+			age()
 			wantRefused(t, r.push(rival, p, update), "being cleaned up")
+			if err := r.gw.Maintain(ctx, 2); err != nil {
+				t.Fatal(err)
+			}
 			reuploaded = true
 		}
 		return http.DefaultTransport.RoundTrip(req)
@@ -398,10 +406,14 @@ func TestCleanupStartsFreshClaimWithShortGrace(t *testing.T) {
 // pending, even after the grace period.
 func TestCleanupRetryReportsPending(t *testing.T) {
 	r := newRig(t)
-	ctx := context.Background()
+	ctx := t.Context()
+	now := time.Now().Truncate(time.Second)
+	r.gw.Now = func() time.Time { return now }
 	r.gw.Grace = 10 * time.Second
-	r.alice.Create(ctx, "public")
-	_, _, id := orphanPack(t, r)
+	if err := r.alice.Create(ctx, "public"); err != nil {
+		t.Fatal(err)
+	}
+	oid, pack, id := orphanPack(t, r)
 	up := r.alice.Uploads
 	r.alice.Uploads = failingDeletes{up}
 	_, err := r.alice.AdminRepack(ctx, false, true, io.Discard)
@@ -413,10 +425,14 @@ func TestCleanupRetryReportsPending(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "claimed by an earlier cleanup") {
 		t.Fatalf("a retry at once: %v", err)
 	}
-	later := time.Now().Add(time.Minute)
-	r.gw.Now = func() time.Time { return later }
-	if _, err := r.alice.AdminRepack(ctx, false, true, io.Discard); err == nil || !strings.Contains(err.Error(), "claimed by an earlier cleanup") {
-		t.Fatalf("a retry after the grace period should still report pending: %v", err)
+	for range 4 {
+		now = now.Add(9 * time.Second)
+		wantRefused(t, r.push(r.alice, pack, repo.RefUpdate{Name: "refs/heads/main", New: oid}), "being cleaned up")
+		var cleanup *CleanupError
+		res, err := r.alice.AdminRepack(ctx, false, true, io.Discard)
+		if res == nil || !errors.As(err, &cleanup) || !strings.Contains(err.Error(), "claimed by an earlier cleanup") {
+			t.Fatalf("refreshing an orphan must not hide its claim: %+v %v", res, err)
+		}
 	}
 	if up, err := r.s.Uploaders(ctx, id); err != nil || !slices.Contains(up, addrOf(r.aliceS)) {
 		t.Fatalf("the claimed pack's uploaders: %v %v", up, err)

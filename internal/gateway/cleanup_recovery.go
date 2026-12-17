@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -22,6 +23,10 @@ func (s *Server) RecoverableDeletes(ctx context.Context, orgName string) ([]stri
 	if err != nil {
 		return nil, err
 	}
+	return s.interruptedDeletes(ctx, rec)
+}
+
+func (s *Server) interruptedDeletes(ctx context.Context, rec *org.Record) ([]string, error) {
 	marks, err := s.Streams.Scan(ctx, rec.Stream, []byte(deletingPrefix))
 	if err != nil {
 		return nil, err
@@ -39,8 +44,9 @@ func (s *Server) RecoverableDeletes(ctx context.Context, orgName string) ([]stri
 
 // RecoverDelete inspects one interrupted deletion when expected is empty.
 // With the returned fingerprint, it releases exactly that claim. The site
-// operator must first stop the old cleaners and establish that no old
-// delete can still run or land. There is no storage delete in this command.
+// operator must first stop the cleaners and establish that no authorized
+// delete (including a maintenance retry) can still run or land. There is
+// no storage delete in this command.
 func (s *Server) RecoverDelete(ctx context.Context, orgName, id, expected string) (string, error) {
 	if !lowerHex(id, sha256.Size) {
 		return "", fmt.Errorf("pack ID must be 64 lowercase hex digits")
@@ -124,7 +130,10 @@ func (s *Server) recoveryOrg(ctx context.Context, orgName string) (*org.Record, 
 
 func interruptedDelete(mark []byte) bool {
 	d := claimOf(mark)
-	if d.phase == deletionStarted || d.phase == deletionStartedWithOrphan {
+	switch d.phase {
+	case deletionRetryable, deletionRetrySpent:
+		return lowerHex(d.attempt, deletionAttemptBytes) && bytes.Equal(mark, d.value())
+	case deletionStarted, deletionStartedWithOrphan:
 		if !bytes.Equal(mark, d.value()) {
 			return false
 		}
@@ -141,6 +150,84 @@ func interruptedDelete(mark []byte) bool {
 	at, token, _ := strings.Cut(string(mark), "-")
 	n, err := strconv.ParseInt(at, 10, 64)
 	return err == nil && at == strconv.FormatInt(n, 10) && lowerHex(token, deletionAttemptBytes)
+}
+
+// Queue only a maintenance call that returned an error, never one whose
+// caller may still be using its authorization. The storage outcome can
+// still be unknown, so neither retry phase allows a normal acknowledgement.
+func (s *Server) queueDeleteRetry(ctx context.Context, rec *org.Record, id, attempt string) error {
+	key := []byte(deletingPrefix + id)
+	err := s.Streams.Update(ctx, func(tx store.MultiTx) error {
+		v, found, err := tx.Get(ctx, rec.Stream, key)
+		if err != nil || !found {
+			return err
+		}
+		d := claimOf(v)
+		if d.attempt != attempt {
+			return nil
+		}
+		switch d.phase {
+		case deletionStarted:
+			d.phase = deletionRetryable
+		case deletionStartedWithOrphan:
+			d.phase = deletionRetrySpent // keep the reupload, without granting a retry
+		default:
+			return nil
+		}
+		return tx.Put(rec.Stream, key, d.value())
+	})
+	if err != nil {
+		return fmt.Errorf("queuing one retry of deletion %.12s: %w", id, err)
+	}
+	return nil
+}
+
+// Retry once, on a later pass, without ever releasing the claim. Consume
+// the retry before touching storage: a competing retry or recovery using
+// the previous mark cannot win too, and /forget cannot release either
+// retry phase. If the gateway stops here, recovery still requires
+// quiescence, just as for an interrupted first deletion.
+func (s *Server) retryDeletes(ctx context.Context, rec *org.Record, agent Agent) error {
+	marks, err := s.Streams.Scan(ctx, rec.Stream, []byte(deletingPrefix))
+	if err != nil {
+		return fmt.Errorf("listing deletion retries: %w", err)
+	}
+	var errs []error
+	for _, mark := range marks {
+		d := claimOf(mark.Value)
+		id := strings.TrimPrefix(string(mark.Key), deletingPrefix)
+		if d.phase != deletionRetryable || !interruptedDelete(mark.Value) || !lowerHex(id, sha256.Size) {
+			continue
+		}
+		d.phase = deletionRetrySpent
+		var retry bool
+		err := s.Streams.Update(ctx, func(tx store.MultiTx) error {
+			retry = false
+			v, found, err := tx.Get(ctx, rec.Stream, mark.Key)
+			if err != nil || !found || !bytes.Equal(v, mark.Value) {
+				return err
+			}
+			kvs, err := tx.Scan(ctx, rec.Stream, []byte("r/"))
+			if err != nil {
+				return err
+			}
+			if repo.LivePacks(kvs)[id] {
+				return fmt.Errorf("pack %s is live in a repository", id)
+			}
+			retry = true
+			return tx.Put(rec.Stream, mark.Key, d.value())
+		})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("starting retry of deletion %.12s: %w", id, err))
+		} else if retry {
+			if err := agent.Delete(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+				errs = append(errs, fmt.Errorf("retrying deletion %.12s (left claimed): %w", id, err))
+			} else {
+				s.logf("sweep %s: storage retry for %.12s complete; claim left for recover-delete", rec.Name, id)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func lowerHex(s string, size int) bool {

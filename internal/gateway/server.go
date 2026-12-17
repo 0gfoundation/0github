@@ -78,7 +78,10 @@ type Server struct {
 	// and seeing and funding its balance (zg.go); nil turns that off.
 	Accounts *account.Client
 
-	locks sync.Map // repository → *sync.Mutex
+	// locksMu guards locks: the mutexes of s.lock by key, each kept only
+	// while it is held or waited for (#103).
+	locksMu sync.Mutex
+	locks   map[string]*keyLock
 	// bgMu guards rewrites, stopping and bgCtx: the background re-seals
 	// running here (org/id → asked again while running), whether
 	// StopBackground has been called, and their context (which it ends).
@@ -815,11 +818,38 @@ func (s *Server) tmpDir() string {
 	return d
 }
 
+// keyLock is one key's mutex in s.locks, with the number of callers
+// holding or waiting for it.
+type keyLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lock takes key's mutex, returning its unlock. An entry is removed only
+// when no caller holds or waits for it, so every caller for a key shares
+// one mutex while any is interested, and keys used once (each preparation
+// directory) are not kept forever (#103).
 func (s *Server) lock(key string) func() {
-	m, _ := s.locks.LoadOrStore(key, &sync.Mutex{})
-	mu := m.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
+	s.locksMu.Lock()
+	if s.locks == nil {
+		s.locks = map[string]*keyLock{}
+	}
+	l := s.locks[key]
+	if l == nil {
+		l = &keyLock{}
+		s.locks[key] = l
+	}
+	l.refs++
+	s.locksMu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		s.locksMu.Lock()
+		if l.refs--; l.refs == 0 {
+			delete(s.locks, key)
+		}
+		s.locksMu.Unlock()
+	}
 }
 
 func (s *Server) mirrorDir(t *target) string {

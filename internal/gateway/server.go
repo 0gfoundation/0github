@@ -309,13 +309,45 @@ func (s *Server) resolve(ctx context.Context, orgName, repoName string) (*target
 	if rec.Pending() {
 		return nil, fmt.Errorf("%w: %s/%s", repo.ErrNoRepo, orgName, repoName)
 	}
-	ring, err := s.keyring(ctx, rec)
-	if err != nil {
-		return nil, err
-	}
-	rr, err := org.FindRepo(ctx, s.Streams, *rec, repoName, ring.NameHMACs())
-	if err != nil {
-		return nil, err
+	const attempts = 3
+	var ring *org.Keyring
+	var rr *org.RepoRec
+	for attempt := range attempts {
+		ring, err = s.keyring(ctx, rec)
+		if err != nil {
+			return nil, err
+		}
+		rr, err = org.FindRepo(ctx, s.Streams, *rec, repoName, ring.NameHMACs())
+		if err == nil {
+			if rr.Visibility != org.Private {
+				break
+			}
+			// A matched name can move before its record is read.
+			if _, keyErr := ring.Content(rr.Epoch); keyErr == nil {
+				break
+			}
+		} else if errors.Is(err, org.ErrNoRepo) {
+			// FindRepo retries moves within its candidates, not moves to an
+			// epoch that was absent when the keyring was read.
+			epoch, found, epochErr := org.ReadEpoch(ctx, s.Streams, *rec)
+			if epochErr != nil {
+				return nil, epochErr
+			}
+			epochs := ring.Epochs()
+			if (!found && len(epochs) == 0) || (found && len(epochs) > 0 && epochs[0] == epoch) {
+				return nil, err
+			}
+		} else {
+			return nil, err
+		}
+		if attempt == attempts-1 {
+			return nil, fail(http.StatusServiceUnavailable, "the organization's content keys are not current: try again")
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(10 * time.Millisecond << attempt):
+		}
 	}
 	name := orgName + "/" + repoName
 	t := &target{org: rec, rr: rr, name: name, ring: ring, rp: &repo.Repo{

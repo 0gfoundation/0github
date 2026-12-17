@@ -481,6 +481,10 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
   each value replaced only if it is unchanged: by the first write's
   gateway, and by each maintenance pass. A repository reads whole whatever
   that has reached, and a re-seal cut short is carried on by the next.
+  If a name lookup races a move to a new epoch, the gateway refreshes its
+  keys and retries. If the keys keep changing, a fetch fails with a
+  retryable error instead of seeing an empty repository. A home-page
+  card whose state could not be read shows as temporarily unavailable.
   Until a value is re-sealed, a removed member who copied the old key
   could still read it, as they could before the removal. The removed
   member's writes are refused in the same transaction. The next

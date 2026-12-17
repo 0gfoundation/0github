@@ -418,9 +418,12 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request) (*browse, bool) {
 	user, _ := s.sessionUser(r)
 	t, err := s.readable(r.Context(), caller{Signer: user, User: user}, r.PathValue("ns"), r.PathValue("name"))
 	if err != nil {
-		if statusOf(err) == http.StatusInternalServerError {
+		switch statusOf(err) {
+		case http.StatusInternalServerError:
 			s.uiError(w, err)
-		} else {
+		case http.StatusServiceUnavailable:
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		default:
 			s.notFound(w, r, page{}, "No repository named "+r.PathValue("ns")+"/"+r.PathValue("name")+".")
 		}
 		return nil, false
@@ -587,10 +590,11 @@ type homeData struct {
 }
 
 type homeRow struct {
-	Name, Head string
-	Private    bool
-	Refs       int
-	Pushed     time.Time
+	Name, Head  string
+	Private     bool
+	Unavailable bool
+	Refs        int
+	Pushed      time.Time
 }
 
 // uiHome lists every organization and the repositories the signed-in user
@@ -613,13 +617,19 @@ func (s *Server) uiHome(w http.ResponseWriter, r *http.Request) {
 		ho := homeOrg{Org: rec, Role: v.Role}
 		for _, rs := range v.Repos {
 			row := homeRow{Name: rec.Name + "/" + rs.Name, Private: rs.Visibility == org.Private}
-			if t, err := s.resolve(ctx, rec.Name, rs.Name); err == nil {
-				if st, err := t.rp.Load(ctx); err == nil {
-					row.Refs, row.Head = len(st.Refs), strings.TrimPrefix(st.Head, "refs/heads/")
-					for _, e := range st.Refs {
-						if e.Update != nil && time.Unix(e.Update.Time, 0).After(row.Pushed) {
-							row.Pushed = time.Unix(e.Update.Time, 0)
-						}
+			t, err := s.resolve(ctx, rec.Name, rs.Name)
+			var st *repo.State
+			if err == nil {
+				st, err = t.rp.Load(ctx)
+			}
+			if err != nil {
+				row.Unavailable = true
+				s.logf("home %s: %v", row.Name, err)
+			} else {
+				row.Refs, row.Head = len(st.Refs), strings.TrimPrefix(st.Head, "refs/heads/")
+				for _, e := range st.Refs {
+					if e.Update != nil && time.Unix(e.Update.Time, 0).After(row.Pushed) {
+						row.Pushed = time.Unix(e.Update.Time, 0)
 					}
 				}
 			}
@@ -1264,7 +1274,11 @@ func (s *Server) uiSettingsPost(w http.ResponseWriter, r *http.Request, action s
 	c := caller{Signer: user, User: user}
 	t, err := s.writable(r.Context(), c, r.PathValue("ns"), r.PathValue("name"))
 	if err != nil {
-		http.NotFound(w, r)
+		if statusOf(err) == http.StatusServiceUnavailable {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		} else {
+			http.NotFound(w, r)
+		}
 		return
 	}
 	rp := t.rp

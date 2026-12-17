@@ -84,3 +84,6 @@ clients cannot run cleanup on the updated gateway, but can still use
 
 To deploy the gateway build after draining cleanup: replace
 `/opt/0github/0github-gateway`, then `systemctl restart 0github-gateway`.
+At shutdown, the gateway cancels maintenance and request-started re-seals
+and starts no more of them. These tasks and in-flight HTTP requests share
+one 30-second shutdown deadline.

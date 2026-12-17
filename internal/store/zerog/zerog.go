@@ -83,10 +83,11 @@ type Store struct {
 }
 
 var (
-	_ store.Blobs   = (*Store)(nil)
-	_ store.Streams = (*Store)(nil)
-	_ store.Ledger  = (*Store)(nil)
-	_ store.Admin   = (*Store)(nil)
+	_ store.Blobs     = (*Store)(nil)
+	_ store.Publisher = (*Store)(nil)
+	_ store.Streams   = (*Store)(nil)
+	_ store.Ledger    = (*Store)(nil)
+	_ store.Admin     = (*Store)(nil)
 )
 
 // Open connects to the relayer and, if configured, the KV instance. Dials
@@ -111,7 +112,9 @@ func Open(c Config) (*Store, error) {
 		if s.conn, err = grpc.NewClient(c.KV, grpc.WithTransportCredentials(insecure.NewCredentials())); err != nil {
 			return nil, fmt.Errorf("zerog: kv instance %s: %w", c.KV, err)
 		}
-		s.kv = sdk.New(s.conn)
+		if s.kv, err = sdk.New(s.conn); err != nil {
+			return nil, fmt.Errorf("zerog: kv instance %s: %w", c.KV, err)
+		}
 	}
 	return s, nil
 }
@@ -146,7 +149,13 @@ func dataHash(id string) ([]byte, error) {
 
 // --- blobs ---
 
-// Put uploads the file through the relayer; its id is the data hash.
+// Put uploads the file through the relayer, and publishes it; its id is the
+// data hash. Since 0G Storage v0.4.0 a file is private to the account that
+// stores it: published, the gateway (whose key is another account's) and
+// readers without a key can download it, billed to the storing account.
+// Every blob 0github stores is a pack, sealed when its repository is
+// private, so publishing one shows its bytes to no one who could not read
+// them from the storage providers already.
 func (s *Store) Put(ctx context.Context, path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -161,7 +170,29 @@ func (s *Store) Put(ctx context.Context, path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("zerog: upload %s: %w", path, err)
 	}
-	return strings.TrimPrefix(m.DataHash, "0x"), nil
+	id := strings.TrimPrefix(m.DataHash, "0x")
+	// Not deleted when publishing fails: the same content may be another
+	// upload's of the account. Storing it again publishes it.
+	if err := s.Publish(ctx, id); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// Publish makes the caller's account's file with this data hash readable by
+// anyone, billed to the account. Publishing a public file again is a no-op.
+func (s *Store) Publish(ctx context.Context, id string) error {
+	h, err := dataHash(id)
+	if err != nil {
+		return err
+	}
+	if _, err := s.relay.SetPublic(ctx, h, true); err != nil {
+		if errors.Is(err, transfer.ErrNoSuchFile) {
+			return fmt.Errorf("%w: %s", store.ErrNotFound, id)
+		}
+		return fmt.Errorf("zerog: publish %s: %w", id, err)
+	}
+	return nil
 }
 
 // ID is the file's data hash, at the layout's chunk size.
@@ -194,17 +225,23 @@ func (s *Store) ID(ctx context.Context, path string) (string, error) {
 	return hex.EncodeToString(r.DataHash[:]), nil
 }
 
-// Get downloads the file with this data hash; the relay client checks the
-// bytes against it.
+// Get downloads the file with this data hash, a hot download through the
+// relayer, which checks the bytes against it. The key reads its own
+// account's files and published ones; without a key, published ones only.
+// A file it may not read is ErrNotFound, as 0G answers.
 func (s *Store) Get(ctx context.Context, id string, w io.Writer) error {
 	h, err := dataHash(id)
 	if err != nil {
 		return err
 	}
-	if err := s.relay.Download(ctx, h, w); err != nil {
-		if errors.Is(err, transfer.ErrNoSuchFile) {
-			return fmt.Errorf("%w: %s", store.ErrNotFound, id)
-		}
+	f, err := s.relay.Hot().Open(ctx, h)
+	if err == nil {
+		err = f.ReadRange(ctx, 0, f.Size(), w)
+	}
+	if errors.Is(err, transfer.ErrNoSuchFile) {
+		return fmt.Errorf("%w: %s (not stored, or private to another 0G account: an account member publishes it with 0git repo publish)", store.ErrNotFound, id)
+	}
+	if err != nil {
 		return fmt.Errorf("zerog: download %s: %w", id, err)
 	}
 	return nil

@@ -44,6 +44,14 @@ type Blobs interface {
 	Delete(ctx context.Context, id string) error
 }
 
+// Publisher is a Blobs whose blobs are private to the account that stored
+// them until published (0G Storage since v0.4.0). Publish makes the
+// caller's account's blob readable by anyone, billed to the account:
+// ErrNotFound when the account holds no blob with this id.
+type Publisher interface {
+	Publish(ctx context.Context, id string) error
+}
+
 // KeyValue is one entry of a Scan.
 type KeyValue struct {
 	Key   []byte

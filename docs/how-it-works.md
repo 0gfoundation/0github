@@ -426,8 +426,8 @@ of them. It is the simplest way to see the storage model at work.
 The `client` and `kvload` tools below come from the SDK:
 
 ```bash
-go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/cmd/client@v0.3.1
-go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0.3.1
+go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/cmd/client@v0.4.0
+go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0.4.0
 ```
 
 1. **Register keys and have the account funded.** Since 0G Storage v0.2.0,
@@ -438,7 +438,7 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
    `register` prints. The account needs an email login and a balance.
 
 2. **Run a KV instance.** Follow the
-   [KV guide](https://github.com/0gfoundation/0g-storage-v2-sdk/blob/v0.3.1/0g-storage-kv/README.md): start
+   [KV guide](https://github.com/0gfoundation/0g-storage-v2-sdk/blob/v0.4.0/0g-storage-kv/README.md): start
    `zg_kv` with `kv.key`, then create a stream and make the instance's
    principal a writer:
 
@@ -467,7 +467,20 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
 
 ## Known limits
 
-- **Private means sealed, not hidden.** 0G reads are public. A private
+- **Packs are published, and reads are billed to the organization.** Since
+  0G Storage v0.4.0 a file is private to the 0G account that stores it, and
+  every download is billed to that account, whoever reads it. 0github
+  publishes each pack as it stores it, so the gateway (whose key belongs to
+  the operator's account) and readers without a key can download it; the
+  organization pays for those downloads, which the gateway's pack cache
+  keeps down. A private repository's packs are sealed before they are
+  stored, so publishing them shows nothing the storage providers could not
+  already see. Packs stored before v0.4.0 are private to their account:
+  an organization member publishes a repository's packs with
+  `0git repo publish 0g://org/name`, the storage key of the organization's
+  account paying from then on. Until then the gateway answers their
+  downloads 404.
+- **Private means sealed, not hidden.** 0G KV reads are public. A private
   repository's packs, values and names are encrypted, but anyone reading its
   organization's stream sees that it exists, how many refs and packs it
   has, and when they change. A removed member keeps what they downloaded

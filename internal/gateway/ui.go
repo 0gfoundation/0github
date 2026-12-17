@@ -66,6 +66,7 @@ func init() {
 		"size":      humanSize,
 		"join":      func(a, b string) string { return strings.TrimPrefix(a+"/"+b, "/") },
 		"pe":        pathEscape,
+		"full":      fullRef,
 		"nsURL":     nsURL,
 		"textHash":  textHash,
 		"hasPrefix": strings.HasPrefix,
@@ -348,9 +349,6 @@ type browse struct {
 	st *repo.State
 	g  *gitx.Git
 	rv *repoView
-
-	names map[string]int // every branch's and tag's short and full name, counted (linkRef)
-	order []string       // the same names, sorted
 }
 
 // refLink is a branch as listed: Link names it in URLs, Label as shown.
@@ -376,40 +374,36 @@ func (b *browse) shadowed(full string) bool {
 }
 
 // linkRef is how the pages link to a branch or tag (full is its full
-// name): by its short name only when that cannot read as anything else in
-// a URL, else by its full name. A short name another ref shares or
-// extends (a tag main/docs over branch main's docs folder, #63; a branch
-// named refs/tags/v1 beside tag v1, #68), one that starts like a commit
-// id (#67) or like a full name is not used.
+// name) when no path follows: a branch by its short name, which no ref
+// added later can take over (a branch wins over a tag of its name, and a
+// longer name never matches it exactly), unless the short name starts
+// like a full name (#68) or a commit id (#67); a tag always by its full
+// name, since a branch of its name made later would take the short one
+// (#101). Before a path, pages name the revision in full (fullRef).
 func (b *browse) linkRef(full string) string {
-	if b.names == nil {
-		b.names = map[string]int{}
-		for name := range b.st.Refs {
-			if strings.HasPrefix(name, "refs/heads/") || strings.HasPrefix(name, "refs/tags/") {
-				b.names[name]++
-				if !b.shadowed(name) {
-					b.names[shortName(name)]++
-				}
-			}
-		}
-		for name := range b.names {
-			b.order = append(b.order, name)
-		}
-		sort.Strings(b.order)
-	}
-	short := shortName(full)
-	if short == full {
+	short, ok := strings.CutPrefix(full, "refs/heads/")
+	if !ok {
 		return full
 	}
 	first, _, _ := strings.Cut(short, "/")
-	if b.shadowed(full) || strings.HasPrefix(short, "refs/") || gitx.SHARE.MatchString(first) || b.names[short] > 1 {
-		return full
-	}
-	i := sort.SearchStrings(b.order, short+"/")
-	if i < len(b.order) && strings.HasPrefix(b.order[i], short+"/") {
+	if strings.HasPrefix(short, "refs/") || gitx.SHARE.MatchString(first) {
 		return full
 	}
 	return short
+}
+
+// fullRef is the revision ref (as linkRef gives it, or a commit id)
+// names, as the pages put it before a path: a full ref name or a commit
+// id, never a short name. A short name could lose the boundary between
+// ref and path to a ref made later (tag main/docs over branch main's
+// docs/notes.txt, #101); a full name cannot, as no ref sits beside one
+// it would be a parent of (repo.refConflict), and a full name is matched
+// among full names only (resolve).
+func fullRef(ref string) string {
+	if ref == "" || strings.HasPrefix(ref, "refs/") || gitx.SHARE.MatchString(ref) {
+		return ref
+	}
+	return "refs/heads/" + ref
 }
 
 // open resolves the page's repository for the signed-in user: a private

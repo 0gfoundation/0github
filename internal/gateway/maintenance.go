@@ -443,27 +443,48 @@ func (s *Server) prepare(ctx context.Context, t *target, st *repo.State, b *repa
 	// A preparation made again (the same id) gets its full time anew.
 	now := s.now()
 	defer os.Chtimes(dir, now, now)
-	js, _ := json.Marshal(p)
-	if err := os.WriteFile(filepath.Join(dir, "meta.json"), js, 0o600); err != nil {
-		return nil, err
-	}
+	// Both files are written aside and renamed into place, never
+	// rewritten: a download of the same id already under way keeps
+	// reading the file it opened (#100), and a commit never reads a
+	// half-written meta.json. The pack goes first, so a meta.json always
+	// has its pack.
 	in, err := os.Open(stored)
 	if err != nil {
 		return nil, err
 	}
 	defer in.Close()
-	out, err := os.Create(filepath.Join(dir, "pack"))
-	if err != nil {
+	if err := s.replaceFile(dir, "pack", in); err != nil {
 		return nil, err
 	}
-	_, err = io.Copy(out, in)
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
+	js, _ := json.Marshal(p)
+	if err := s.replaceFile(dir, "meta.json", bytes.NewReader(js)); err != nil {
 		return nil, err
 	}
 	return &RepackResponse{Prepared: &Prepared{ID: id, Size: size, Merged: len(st.Packs)}}, nil
+}
+
+// replaceFile atomically replaces dir/name with src's contents: written to
+// a temporary file in dir, then renamed over it. Readers that already
+// opened the old file keep reading it whole.
+func (s *Server) replaceFile(dir, name string, src io.Reader) error {
+	out, err := os.CreateTemp(dir, "."+name+".tmp-*")
+	if err != nil {
+		return err
+	}
+	if s.preparedWriting != nil {
+		s.preparedWriting(name)
+	}
+	_, err = io.Copy(out, src)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(out.Name(), filepath.Join(dir, name))
+	}
+	if err != nil {
+		os.Remove(out.Name())
+	}
+	return err
 }
 
 func (s *Server) loadPrepared(t *target, id string) (*prepared, string, error) {
@@ -506,6 +527,9 @@ func (s *Server) getPrepared(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
+	if s.preparedServing != nil {
+		s.preparedServing()
+	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	fi, _ := f.Stat()
 	http.ServeContent(w, r, "pack", fi.ModTime(), f)

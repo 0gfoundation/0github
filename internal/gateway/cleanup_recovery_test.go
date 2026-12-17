@@ -2,10 +2,13 @@ package gateway
 
 import (
 	"bytes"
+	"context"
+	"crypto/ecdsa"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,7 +20,7 @@ import (
 )
 
 func TestRecoverInterruptedDelete(t *testing.T) {
-	for _, source := range []string{"maintenance", "lost-admin-start-response", "legacy"} {
+	for _, source := range []string{"maintenance", "lost-admin-start-response", "mark-only", "legacy"} {
 		t.Run(source, func(t *testing.T) {
 			r := newRig(t)
 			ctx := t.Context()
@@ -55,14 +58,18 @@ func TestRecoverInterruptedDelete(t *testing.T) {
 				r.alice.http.Transport = nil
 				// The refused upload updates the mark to started_orphan.
 				wantRefused(t, r.push(r.alice, p, ref), "being cleaned up")
-			case "legacy":
-				// v0.1.6 could leave a claim after partially forgetting it.
+			case "mark-only", "legacy":
+				// An older gateway could partially forget the pack.
 				if err := r.s.Update(ctx, func(tx store.MultiTx) error {
 					if err := tx.Delete(rec.Stream, []byte("orphan/"+id)); err != nil {
 						return err
 					}
-					mark := fmt.Sprintf("%d-%s", now.Add(-time.Hour).Unix(), newAttempt())
-					return tx.Put(rec.Stream, []byte(deletingPrefix+id), []byte(mark))
+					at := now.Add(-time.Hour)
+					mark := (deletion{at, newAttempt(), deletionStarted}).value()
+					if source == "legacy" {
+						mark = []byte(fmt.Sprintf("%d-%s", at.Unix(), newAttempt()))
+					}
+					return tx.Put(rec.Stream, []byte(deletingPrefix+id), mark)
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -73,13 +80,22 @@ func TestRecoverInterruptedDelete(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, recorded := before[id]; recorded {
-				if _, err := r.alice.AdminRepack(ctx, false, true, io.Discard); err == nil || !strings.Contains(err.Error(), "claimed by an earlier cleanup") {
-					t.Fatalf("interrupted claim should still be pending: %v", err)
+			if _, err := r.alice.AdminRepack(ctx, false, false, io.Discard); err != nil {
+				t.Fatalf("-no-sweep must ignore the claim: %v", err)
+			}
+			res, err := r.alice.AdminRepack(ctx, false, true, io.Discard)
+			if source == "mark-only" || source == "legacy" {
+				if err != nil || res == nil {
+					t.Fatalf("a claim with no related record should not affect the repack: %+v %v", res, err)
 				}
+			} else if err == nil || !strings.Contains(err.Error(), "claimed by an earlier cleanup") {
+				t.Fatalf("the interrupted orphan deletion should still be pending: %v", err)
 			}
 			// A fresh operator process knows the site and pack but no attempt token.
 			operator := &Server{Streams: r.s, Registry: r.gw.Registry, Now: r.gw.Now}
+			if ids, err := operator.RecoverableDeletes(ctx, "alice"); err != nil || !slices.Equal(ids, []string{id}) {
+				t.Fatalf("interrupted claim missing from recovery list: %v %v", ids, err)
+			}
 			expected, err := operator.RecoverDelete(ctx, "alice", id, "")
 			if err != nil || expected == "" {
 				t.Fatalf("inspect: %q %v", expected, err)
@@ -109,6 +125,116 @@ func TestRecoverInterruptedDelete(t *testing.T) {
 			var pack bytes.Buffer
 			if err := r.alice.GetPack(ctx, id, &pack); err != nil || !bytes.HasPrefix(pack.Bytes(), []byte("PACK")) {
 				t.Fatalf("republished pack: %v", err)
+			}
+		})
+	}
+}
+
+type hookedCleanupAgent struct {
+	Agent
+	delete func(context.Context, string) error
+}
+
+func (a hookedCleanupAgent) Delete(ctx context.Context, id string) error { return a.delete(ctx, id) }
+
+func TestMaintenanceRetriesFailedDeleteWithoutReleasingClaim(t *testing.T) {
+	for _, reupload := range []bool{false, true} {
+		t.Run(map[bool]string{false: "retry-once", true: "preserve-reupload"}[reupload], func(t *testing.T) {
+			r := newRig(t)
+			ctx := t.Context()
+			r.maintenance()
+			if err := r.alice.Create(ctx, "public"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.wallet(r.aliceK).SetupMaintenance(ctx, "alice", "p-maint", "mk-test"); err != nil {
+				t.Fatal(err)
+			}
+			oid, pack, id := orphanPack(t, r)
+			rec := mustOrg(t, r, "alice")
+			target, err := r.gw.resolve(ctx, "alice", "app")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var log bytes.Buffer
+			r.gw.Log = &log
+			as := r.gw.As
+			failure := errors.New("relayer down")
+			var calls int
+			var beforeRetry, attempt string
+			r.gw.As = func(key *ecdsa.PrivateKey) (Agent, error) {
+				agent, err := as(key)
+				if err != nil {
+					return nil, err
+				}
+				return hookedCleanupAgent{agent, func(ctx context.Context, deleting string) error {
+					calls++
+					if deleting != id {
+						t.Fatalf("unexpected deletion of %s", deleting)
+					}
+					if calls == 1 {
+						return failure
+					}
+					if calls != 2 || reupload {
+						t.Fatalf("unexpected retry %d", calls)
+					}
+					if err := r.gw.forget(ctx, target, []string{id}, attempt); err == nil {
+						t.Fatal("late acknowledgement released an active retry")
+					}
+					if _, err := r.gw.RecoverDelete(ctx, "alice", id, beforeRetry); err == nil || !strings.Contains(err.Error(), "changed") {
+						t.Fatalf("a recovery inspected before the retry must not release it: %v", err)
+					}
+					return agent.Delete(ctx, deleting)
+				}}, nil
+			}
+
+			if err := r.gw.Maintain(ctx, 2); !errors.Is(err, failure) || calls != 1 {
+				t.Fatalf("first pass: %v, %d delete calls", err, calls)
+			}
+			if !strings.Contains(log.String(), "1 started or legacy deletion claim(s) still pending") {
+				t.Fatalf("no pending claim in maintenance summary: %s", log.String())
+			}
+			beforeRetry, err = r.gw.RecoverDelete(ctx, "alice", id, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			mark, found, err := r.s.Read(ctx, rec.Stream, []byte(deletingPrefix+id))
+			if err != nil || !found {
+				t.Fatalf("missing claim: %q %v", mark, err)
+			}
+			attempt = claimOf(mark).attempt
+
+			ref := repo.RefUpdate{Name: "refs/heads/main", New: oid}
+			if reupload {
+				wantRefused(t, r.push(r.alice, pack, ref), "being cleaned up")
+			}
+			for range 3 {
+				if err := r.gw.Maintain(ctx, 2); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if reupload {
+				if calls != 1 {
+					t.Fatalf("retried a pack with a new orphan: %d calls", calls)
+				}
+				if up, err := r.s.Uploaders(ctx, id); err != nil || len(up) == 0 {
+					t.Fatalf("reupload was lost: %v %v", up, err)
+				}
+			} else {
+				if calls != 2 {
+					t.Fatalf("expected exactly one retry: %d calls", calls)
+				}
+				gone(t, r.s, id)
+				wantRefused(t, r.push(r.alice, pack, ref), "being cleaned up")
+			}
+			current, err := r.gw.RecoverDelete(ctx, "alice", id, "")
+			if err != nil {
+				t.Fatalf("maintenance released the claim: %v", err)
+			}
+			if _, err := r.gw.RecoverDelete(ctx, "alice", id, current); err != nil {
+				t.Fatal(err)
+			}
+			if got := r.push(r.alice, pack, ref); got != "" {
+				t.Fatalf("publish after manual recovery: %s", got)
 			}
 		})
 	}
@@ -196,7 +322,7 @@ func TestRecoverDeleteFencesOldUploadCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	attempt := newAttempt()
-	if claimed, _, err := r.gw.claim(ctx, tg, []string{id}, attempt); err != nil || len(claimed) != 1 {
+	if claimed, err := r.gw.claim(ctx, tg, []string{id}, attempt); err != nil || len(claimed) != 1 {
 		t.Fatalf("claim: %v %v", claimed, err)
 	}
 	if started, err := r.gw.startDelete(ctx, tg, id, attempt); err != nil || !started {

@@ -216,8 +216,8 @@ type RepackResponse struct {
 	// Claim names the cleanup; return it when starting or forgetting a
 	// deletion.
 	Claim string `json:"claim,omitempty"`
-	// Pending are packs due that another cleanup claimed and has not
-	// finished. Only reservations that have not started can expire.
+	// Pending are this repository's retired packs or organization
+	// orphans with a deletion claim beyond an unstarted reservation.
 	Pending []string `json:"pending,omitempty"`
 	// CleanupError says the repack is committed, but finding or claiming
 	// what is due for deletion failed (#51): nothing is lost, the next

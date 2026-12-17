@@ -322,7 +322,7 @@ func TestPackMustBeThePushers(t *testing.T) {
 	}
 	r.gw.Grace = -time.Hour // everything is past the grace period
 	tg, _ := r.gw.resolve(ctx, "alice", "app")
-	if due, err := r.gw.due(ctx, tg); err != nil || slices.Contains(due, id3) {
+	if due, _, err := r.gw.due(ctx, tg); err != nil || slices.Contains(due, id3) {
 		t.Fatalf("a live pack is due for deletion: %v %v", due, err)
 	}
 }

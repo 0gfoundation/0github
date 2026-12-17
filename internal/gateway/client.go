@@ -337,7 +337,7 @@ func (c *Client) AdminRepack(ctx context.Context, prune, sweep bool, log io.Writ
 	if sweep && len(claims.Pending) > 0 {
 		// Not done, and not this cleanup's to do yet: say so, rather
 		// than answer a cleanup that left them as complete (#51).
-		problems = append(problems, fmt.Sprintf("%d pack(s) due are claimed by an earlier cleanup that has not finished", len(claims.Pending)))
+		problems = append(problems, fmt.Sprintf("%d pack(s) are claimed by an earlier cleanup that has not finished", len(claims.Pending)))
 	}
 	if len(problems) > 0 {
 		return r, &CleanupError{Problems: problems}

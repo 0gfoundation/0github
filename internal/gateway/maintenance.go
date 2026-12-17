@@ -600,26 +600,29 @@ func (s *Server) stale(t *target, st *repo.State) bool {
 
 // --- deleting what is no longer needed ---
 
-// due lists the packs past the grace period that may be deleted: retired
-// ones and recorded orphans, neither live in any repository of the
-// organization.
-func (s *Server) due(ctx context.Context, t *target) ([]string, error) {
+// due lists this repository's retired packs and the organization's
+// orphans that are past grace and not live. It also returns all those
+// pack IDs before filtering, to identify related deletion claims.
+func (s *Server) due(ctx context.Context, t *target) ([]string, map[string]bool, error) {
 	st, err := t.rp.Load(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	orphans, err := org.Orphans(ctx, s.Streams, *t.org)
+	if err != nil {
+		return nil, nil, err
 	}
 	cutoff := s.now().Add(-s.grace()).Unix()
+	related := make(map[string]bool, len(st.Retired)+len(orphans))
 	var out []string
 	for _, r := range st.Retired {
+		related[r.ID] = true
 		if r.Time <= cutoff {
 			out = append(out, r.ID)
 		}
 	}
-	orphans, err := org.Orphans(ctx, s.Streams, *t.org)
-	if err != nil {
-		return nil, err
-	}
 	for id, at := range orphans {
+		related[id] = true
 		if at <= cutoff && !slices.Contains(out, id) {
 			out = append(out, id)
 		}
@@ -630,77 +633,96 @@ func (s *Server) due(ctx context.Context, t *target) ([]string, error) {
 	for _, id := range out {
 		live, err := repo.PackInUse(ctx, kv, id)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !live {
 			dead = append(dead, id)
 		}
 	}
-	return dead, nil
+	return dead, related, nil
 }
 
-// forget records completion of this attempt's started deletions without
-// discarding an orphan recorded while a delete was outstanding. Recheck
-// ownership when releasing the claim and writing the fence: a late
-// acknowledgement must not clear another cleanup's mark.
+// Four keys are needed to acknowledge one retired pack with an orphan
+// record. Stay within that minimum budget for reservations and fence
+// pruning too, without probing the store or retrying failed commits.
+const cleanupBatchKeys = 4
+
+// forget acknowledges each pack in one guarded repo transaction. A
+// failed commit must not lose its retired record while leaving the claim
+// behind. Nor may a late acknowledgement clear another cleanup's mark.
 func (s *Server) forget(ctx context.Context, t *target, ids []string, attempt string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	started := func(ctx context.Context, tx store.Tx, id string) (deletion, error) {
-		v, found, err := tx.Get(ctx, []byte(deletingPrefix+id))
-		if err != nil {
-			return deletion{}, err
-		}
-		d := claimOf(v)
-		if !found || d.attempt != attempt || (d.phase != deletionStarted && d.phase != deletionStartedWithOrphan) {
-			return deletion{}, fail(http.StatusConflict, "pack %.12s has no started deletion for this cleanup", id)
-		}
-		return d, nil
-	}
-	guard := func(ctx context.Context, tx store.Tx) error {
-		for _, id := range ids {
-			if _, err := started(ctx, tx, id); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	if err := t.rp.Also(guard).Forget(ctx, ids...); err != nil {
-		return err
-	}
-	return s.Streams.Update(ctx, func(tx store.MultiTx) error {
-		old, err := tx.Scan(ctx, t.org.Stream, []byte(deletedPrefix))
-		if err != nil {
-			return err
-		}
-		for _, kv := range old {
-			at, _, _ := strings.Cut(string(kv.Value), "-")
-			if n, _ := strconv.ParseInt(at, 10, 64); s.now().Sub(time.Unix(n, 0)) > 2*s.grace() {
-				if err := tx.Delete(t.org.Stream, kv.Key); err != nil {
-					return err
-				}
-			}
-		}
-		for _, id := range ids {
-			d, err := started(ctx, store.TxOn(tx, t.org.Stream), id)
+	for done, id := range ids {
+		finish := func(ctx context.Context, tx store.Tx) error {
+			key := []byte(deletingPrefix + id)
+			v, found, err := tx.Get(ctx, key)
 			if err != nil {
 				return err
 			}
+			d := claimOf(v)
+			if !found || d.attempt != attempt || (d.phase != deletionStarted && d.phase != deletionStartedWithOrphan) {
+				return fail(http.StatusConflict, "pack %.12s has no started deletion for this cleanup", id)
+			}
 			if d.phase != deletionStartedWithOrphan {
-				if err := tx.Delete(t.org.Stream, []byte("orphan/"+id)); err != nil {
+				if err := tx.Delete([]byte("orphan/" + id)); err != nil {
 					return err
 				}
 			}
-			if err := tx.Delete(t.org.Stream, []byte(deletingPrefix+id)); err != nil {
+			if err := tx.Delete(key); err != nil {
 				return err
 			}
-			if err := tx.Put(t.org.Stream, []byte(deletedPrefix+id), deletedFence(s.now())); err != nil {
-				return err
-			}
+			return tx.Put([]byte(deletedPrefix+id), deletedFence(s.now()))
 		}
-		return nil
-	})
+		if err := t.rp.Also(finish).Forget(ctx, id); err != nil {
+			return fmt.Errorf("acknowledging deletions (%d of %d already confirmed): %w", done, len(ids), err)
+		}
+	}
+	if err := s.pruneDeletedFences(ctx, t.org, ids); err != nil {
+		return fmt.Errorf("deletions acknowledged, but pruning old fences failed: %w", err)
+	}
+	return nil
+}
+
+// Prune independently of acknowledgements, so a backlog or a failed
+// pruning commit cannot strand a pack whose deletion was confirmed.
+func (s *Server) pruneDeletedFences(ctx context.Context, rec *org.Record, keep []string) error {
+	fences, err := s.Streams.Scan(ctx, rec.Stream, []byte(deletedPrefix))
+	if err != nil {
+		return err
+	}
+	kept := make(map[string]bool, len(keep))
+	for _, id := range keep {
+		kept[deletedPrefix+id] = true
+	}
+	now := s.now()
+	expired := fences[:0]
+	for _, fence := range fences {
+		at, _, _ := strings.Cut(string(fence.Value), "-")
+		if n, err := strconv.ParseInt(at, 10, 64); err == nil && now.Sub(time.Unix(n, 0)) > 2*s.grace() && !kept[string(fence.Key)] {
+			expired = append(expired, fence)
+		}
+	}
+	for batch := range slices.Chunk(expired, cleanupBatchKeys) {
+		if err := s.Streams.Update(ctx, func(tx store.MultiTx) error {
+			for _, fence := range batch {
+				v, found, err := tx.Get(ctx, rec.Stream, fence.Key)
+				if err != nil {
+					return err
+				}
+				if found && bytes.Equal(v, fence.Value) {
+					if err := tx.Delete(rec.Stream, fence.Key); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // deletingPrefix marks a pack being deleted: deleting/<id> →
@@ -712,6 +734,8 @@ const (
 	deletionReserved          = "reserved"
 	deletionStarted           = "started"
 	deletionStartedWithOrphan = "started_orphan"
+	deletionRetryable         = "retryable"
+	deletionRetrySpent        = "retry_spent"
 	deletionAttemptBytes      = 8
 )
 
@@ -724,8 +748,13 @@ func (s *Server) recordPackOrphan(ctx context.Context, rec *org.Record, id strin
 		if err != nil {
 			return err
 		}
-		if d := claimOf(v); found && d.phase == deletionStarted {
-			d.phase = deletionStartedWithOrphan
+		d := claimOf(v)
+		if found && (d.phase == deletionStarted || d.phase == deletionRetryable) {
+			if d.phase == deletionStarted {
+				d.phase = deletionStartedWithOrphan
+			} else {
+				d.phase = deletionRetrySpent // do not retry against a known reupload
+			}
 			if err := tx.Put(rec.Stream, key, d.value()); err != nil {
 				return err
 			}
@@ -778,52 +807,85 @@ func newAttempt() string {
 	return hex.EncodeToString(b[:])
 }
 
-// claim marks the due packs ids for deletion by attempt (a cleanup), in one
-// transaction that checks that none is live in any repository of the
-// organization; it returns those it marked, and those another cleanup
-// holds (pending). A push that would record a claimed pack is refused
-// (checked in its own transaction), so a pack cannot become live between
-// this check and its deletion.
+// claim reserves due packs in bounded transactions that check whether
+// they are live anywhere in the organization.
 //
-// Only an unstarted claim can be taken over after the grace period. A
-// started delete may still land, however old its claim or even if the
-// storage call failed: 0G deletes by content ID, unconditionally (#15).
-func (s *Server) claim(ctx context.Context, t *target, ids []string, attempt string) (claimed, pending []string, err error) {
-	if len(ids) == 0 {
-		return nil, nil, nil
-	}
-	err = s.Streams.Update(ctx, func(tx store.MultiTx) error {
-		claimed, pending = claimed[:0], pending[:0]
-		kvs, err := tx.Scan(ctx, t.org.Stream, []byte("r/"))
-		if err != nil {
-			return err
-		}
-		live := repo.LivePacks(kvs)
-		now := s.now()
-		mark := deletion{now, attempt, deletionReserved}.value()
-		for _, id := range ids {
-			if live[id] {
-				continue
-			}
-			v, found, err := tx.Get(ctx, t.org.Stream, []byte(deletingPrefix+id))
+// Only an unstarted claim can be taken over after the grace period. An
+// unconfirmed delete may still land, however old its claim: 0G deletes
+// by content ID, unconditionally (#15).
+func (s *Server) claim(ctx context.Context, t *target, ids []string, attempt string) ([]string, error) {
+	var claimed []string
+	for batch := range slices.Chunk(ids, cleanupBatchKeys) {
+		var reserved []string
+		err := s.Streams.Update(ctx, func(tx store.MultiTx) error {
+			reserved = reserved[:0]
+			kvs, err := tx.Scan(ctx, t.org.Stream, []byte("r/"))
 			if err != nil {
 				return err
 			}
-			if found {
-				d := claimOf(v)
-				if d.phase != deletionReserved || now.Sub(d.at) < s.grace() {
-					pending = append(pending, id)
+			live := repo.LivePacks(kvs)
+			now := s.now()
+			mark := deletion{now, attempt, deletionReserved}.value()
+			for _, id := range batch {
+				if live[id] {
 					continue
 				}
+				v, found, err := tx.Get(ctx, t.org.Stream, []byte(deletingPrefix+id))
+				if err != nil {
+					return err
+				}
+				if found {
+					d := claimOf(v)
+					if d.phase != deletionReserved || now.Sub(d.at) < s.grace() {
+						continue
+					}
+				}
+				if err := tx.Put(t.org.Stream, []byte(deletingPrefix+id), mark); err != nil {
+					return err
+				}
+				reserved = append(reserved, id)
 			}
-			if err := tx.Put(t.org.Stream, []byte(deletingPrefix+id), mark); err != nil {
-				return err
-			}
-			claimed = append(claimed, id)
+			return nil
+		})
+		if err != nil {
+			// Do not hand out a partial deletion list. Any reservations
+			// that committed can expire and be taken over normally.
+			return nil, fmt.Errorf("reserving packs for deletion: %w", err)
 		}
-		return nil
-	})
-	return claimed, pending, err
+		claimed = append(claimed, reserved...)
+	}
+	return claimed, nil
+}
+
+// claimCleanup reports only claims related to this repository's cleanup.
+// An active reservation is a wait for maintenance, not an admin error.
+func (s *Server) claimCleanup(ctx context.Context, t *target, attempt string) (claimed, pending []string, heldReservations int, err error) {
+	due, related, err := s.due(ctx, t)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	claimed, err = s.claim(ctx, t, due, attempt)
+	if err != nil || len(related) == 0 {
+		return claimed, nil, 0, err
+	}
+	marks, err := s.Streams.Scan(ctx, t.org.Stream, []byte(deletingPrefix))
+	if err != nil {
+		return nil, nil, 0, fmt.Errorf("listing pending deletions: %w", err)
+	}
+	now := s.now()
+	for _, mark := range marks {
+		id := strings.TrimPrefix(string(mark.Key), deletingPrefix)
+		if !related[id] {
+			continue
+		}
+		d := claimOf(mark.Value)
+		if d.phase != deletionReserved {
+			pending = append(pending, id)
+		} else if d.attempt != attempt && now.Sub(d.at) < s.grace() {
+			heldReservations++
+		}
+	}
+	return claimed, pending, heldReservations, nil
 }
 
 // deleting reports, in a push's transaction on the organization's stream,
@@ -890,12 +952,8 @@ func (c caller) deleteAttempt(claim string) string {
 }
 
 func (s *Server) claimDue(ctx context.Context, t *target, c caller, resp *RepackResponse) error {
-	due, err := s.due(ctx, t)
-	if err != nil {
-		return err
-	}
 	claim := newAttempt()
-	claimed, pending, err := s.claim(ctx, t, due, c.deleteAttempt(claim))
+	claimed, pending, _, err := s.claimCleanup(ctx, t, c.deleteAttempt(claim))
 	if err != nil {
 		return err
 	}
@@ -969,15 +1027,11 @@ func (s *Server) forgetHandler(w http.ResponseWriter, r *http.Request) {
 func (s *Server) sweep(ctx context.Context, t *target, agent Agent) (repack.SweepResult, error) {
 	var res repack.SweepResult
 	attempt := newAttempt()
-	due, err := s.due(ctx, t)
-	var pending []string
-	if err == nil {
-		due, pending, err = s.claim(ctx, t, due, attempt)
-	}
+	due, pending, heldReservations, err := s.claimCleanup(ctx, t, attempt)
 	if err != nil {
 		return res, err
 	}
-	res.Waiting += len(pending)
+	res.Waiting = len(pending) + heldReservations
 	var done []string
 	var errs []error
 	for _, id := range due {
@@ -998,6 +1052,7 @@ func (s *Server) sweep(ctx context.Context, t *target, agent Agent) (repack.Swee
 			res.NotOurs++
 		case err != nil:
 			errs = append(errs, fmt.Errorf("delete %.12s (left claimed: the outcome is unconfirmed): %w", id, err))
+			errs = append(errs, s.queueDeleteRetry(ctx, t.org, id, attempt))
 			res.Waiting++
 			continue
 		default:
@@ -1321,19 +1376,30 @@ func (s *Server) Maintain(ctx context.Context, minPacks int) error {
 	var errs []error
 	for i := range recs {
 		rec := &recs[i]
-		agent, _, err := s.agent(ctx, rec)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", rec.Name, err))
+		if rec.Pending() {
 			continue
 		}
-		if agent == nil {
+		agent, _, err := s.agent(ctx, rec)
+		switch {
+		case err != nil:
+			errs = append(errs, fmt.Errorf("%s: %w", rec.Name, err))
+		case agent == nil:
 			// No maintenance key: no blobs to repack or delete, but
 			// values under an older key are still re-sealed (#87).
 			errs = append(errs, s.rewriteOrg(ctx, rec)...)
-			continue
+		default:
+			if err := s.retryDeletes(ctx, rec, agent); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", rec.Name, err))
+			}
+			errs = append(errs, s.maintainOrg(ctx, rec, agent, minPacks)...)
+			closeAgent(agent)
 		}
-		errs = append(errs, s.maintainOrg(ctx, rec, agent, minPacks)...)
-		closeAgent(agent)
+		ids, err := s.interruptedDeletes(ctx, rec)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: listing interrupted deletions: %w", rec.Name, err))
+		} else if len(ids) > 0 {
+			s.logf("sweep %s: %d started or legacy deletion claim(s) still pending; see recover-delete", rec.Name, len(ids))
+		}
 	}
 	s.sweepPrepared(ctx)
 	return errors.Join(errs...)

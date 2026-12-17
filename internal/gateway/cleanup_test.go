@@ -3,10 +3,13 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -396,6 +399,189 @@ func TestForgetRequiresCurrentStartedClaim(t *testing.T) {
 	}
 }
 
+func TestCleanupReportsOnlyRelatedClaims(t *testing.T) {
+	r := newRig(t)
+	ctx := t.Context()
+	if err := r.alice.Create(ctx, "public"); err != nil {
+		t.Fatal(err)
+	}
+	agent := r.s.As(r.aliceS)
+	other, err := NewClient(r.srv.URL, r.aliceS, "alice/other", agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Create(ctx, "public"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Second)
+	r.gw.Now = func() time.Time { return now }
+	r.gw.Grace = 10 * time.Second
+	r.pushes(r.alice, 2)
+	r.pushes(other, 2)
+	if res, err := other.AdminRepack(ctx, false, false, io.Discard); err != nil || res.Merged != 2 {
+		t.Fatalf("repack other: %+v %v", res, err)
+	}
+	app, err := r.gw.resolve(ctx, "alice", "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherTarget, err := r.gw.resolve(ctx, "alice", "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(15 * time.Second)
+	held, err := other.Due(ctx)
+	if err != nil || len(held.Due) != 2 || len(held.Pending) != 0 {
+		t.Fatalf("reserve other's retired packs: %+v %v", held, err)
+	}
+
+	check := func(t *testing.T, c *Client, tg *target, pending []string, waiting int) *RepackResponse {
+		t.Helper()
+		if got, err := c.Due(ctx); err != nil || len(got.Due) != 0 || !slices.Equal(got.Pending, pending) {
+			t.Fatalf("%s due: %+v %v, want only pending %v", c.Name(), got, err, pending)
+		}
+		if got, err := r.gw.sweep(ctx, tg, agent); err != nil || got.Waiting != waiting || got.Deleted+got.NotOurs != 0 {
+			t.Fatalf("%s sweep: %+v %v, want only %d waiting", c.Name(), got, err, waiting)
+		}
+		repacked, err := c.AdminRepack(ctx, false, true, io.Discard)
+		var cleanup *CleanupError
+		if repacked == nil || (len(pending) == 0 && err != nil) || (len(pending) > 0 && !errors.As(err, &cleanup)) {
+			t.Fatalf("%s admin repack: %+v %v, pending %v", c.Name(), repacked, err, pending)
+		}
+		return repacked
+	}
+
+	t.Run("reserved", func(t *testing.T) {
+		if res := check(t, r.alice, app, nil, 0); res.Merged != 2 || res.Pack == nil {
+			t.Fatalf("app's repack did not commit: %+v", res)
+		}
+		check(t, other, otherTarget, nil, 2)
+	})
+	for _, id := range held.Due {
+		if err := other.startDelete(ctx, id, held.Claim); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("started", func(t *testing.T) {
+		check(t, r.alice, app, nil, 0)
+		check(t, other, otherTarget, held.Due, 2)
+		if ids, err := r.gw.RecoverableDeletes(ctx, "alice"); err != nil || !slices.Equal(ids, held.Due) {
+			t.Fatalf("organization-wide recovery list: %v %v, want %v", ids, err, held.Due)
+		}
+	})
+	for _, id := range held.Due {
+		if err := other.Uploads.Delete(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := other.postJSON(ctx, other.repoPath("/forget"), ForgetRequest{IDs: held.Due, Claim: held.Claim}); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("completed", func(t *testing.T) {
+		check(t, r.alice, app, nil, 0)
+		check(t, other, otherTarget, nil, 0)
+	})
+}
+
+func TestCleanupFitsSinglePackCommitBudget(t *testing.T) {
+	r := newRig(t)
+	ctx := t.Context()
+	if err := r.alice.Create(ctx, "public"); err != nil {
+		t.Fatal(err)
+	}
+	r.gw.Grace = 10 * time.Second
+	now := time.Now().Truncate(time.Second)
+	r.gw.Now = func() time.Time { return now }
+	r.pushes(r.alice, 8)
+	r.gw.Streams = &capStreams{Streams: r.s, max: 20}
+	if res, err := r.alice.AdminRepack(ctx, false, false, io.Discard); err != nil || res == nil || res.Merged != 8 {
+		t.Fatalf("repack: %+v %v", res, err)
+	}
+	rec := mustOrg(t, r, "alice")
+	if err := r.s.Update(ctx, func(tx store.MultiTx) error {
+		for i := range 12 {
+			key := []byte(fmt.Sprintf("%sold-%d", deletedPrefix, i))
+			if err := tx.Put(rec.Stream, key, deletedFence(now.Add(-time.Hour))); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := r.alice.Load(ctx)
+	if err != nil || len(before.Retired) != 8 {
+		t.Fatalf("retired packs: %+v %v", before, err)
+	}
+	now = now.Add(15 * time.Second)
+	r.gw.Streams = &capStreams{Streams: r.s, max: 4}
+	if _, err := r.alice.AdminRepack(ctx, false, true, io.Discard); err != nil {
+		t.Fatalf("cleanup: %v", err)
+	}
+	if st, err := r.alice.Load(ctx); err != nil || len(st.Retired) != 0 {
+		t.Fatalf("retired packs after cleanup: %+v %v", st, err)
+	}
+	if marks, err := r.s.Scan(ctx, rec.Stream, []byte(deletingPrefix)); err != nil || len(marks) != 0 {
+		t.Fatalf("claims after cleanup: %+v %v", marks, err)
+	}
+	if fences, err := r.s.Scan(ctx, rec.Stream, []byte(deletedPrefix)); err != nil || len(fences) != len(before.Retired) {
+		t.Fatalf("expected only the new fences: %+v %v", fences, err)
+	}
+	for _, p := range before.Retired {
+		gone(t, r.s, p.ID)
+		if _, found, err := r.s.Read(ctx, rec.Stream, []byte(deletedPrefix+p.ID)); err != nil || !found {
+			t.Fatalf("missing fence for %s: %v", p.ID, err)
+		}
+	}
+}
+
+func TestFailedAcknowledgementKeepsRetiredAndClaim(t *testing.T) {
+	r := newRig(t)
+	ctx := t.Context()
+	r.gw.Grace = -time.Minute
+	if err := r.alice.Create(ctx, "public"); err != nil {
+		t.Fatal(err)
+	}
+	r.pushes(r.alice, 2)
+	if _, err := r.alice.AdminRepack(ctx, false, false, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := r.alice.Due(ctx)
+	if err != nil || len(claims.Due) != 2 {
+		t.Fatalf("due: %+v %v", claims, err)
+	}
+	for _, id := range claims.Due {
+		if err := r.alice.startDelete(ctx, id, claims.Claim); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.alice.Uploads.Delete(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	capped := &capStreams{Streams: r.s}
+	capped.failAt.Store(2)
+	r.gw.Streams = capped
+	err = r.alice.postJSON(ctx, r.alice.repoPath("/forget"), ForgetRequest{IDs: claims.Due, Claim: claims.Claim})
+	if err == nil || !strings.Contains(err.Error(), "commit lost") {
+		t.Fatalf("expected second acknowledgement to fail: %v", err)
+	}
+	want := claims.Due[1]
+	if st, err := r.alice.Load(ctx); err != nil || len(st.Retired) != 1 || st.Retired[0].ID != want {
+		t.Fatalf("only the unacknowledged pack should be retired: %+v %v", st, err)
+	}
+	rec := mustOrg(t, r, "alice")
+	if marks, err := r.s.Scan(ctx, rec.Stream, []byte(deletingPrefix)); err != nil || len(marks) != 1 || string(marks[0].Key) != deletingPrefix+want {
+		t.Fatalf("only the unacknowledged claim should remain: %+v %v", marks, err)
+	}
+	if _, found, err := r.s.Read(ctx, rec.Stream, []byte(deletedPrefix+want)); err != nil || found {
+		t.Fatalf("the unacknowledged pack must not have a new fence: %v %v", found, err)
+	}
+	var cleanup *CleanupError
+	if res, err := r.alice.AdminRepack(ctx, false, true, io.Discard); res == nil || !errors.As(err, &cleanup) {
+		t.Fatalf("a retry must report unfinished cleanup: %+v %v", res, err)
+	}
+}
+
 // Issue #40, related: dropping an organization's stale maintenance key
 // files reads the folder literally (a name with glob metacharacters), and
 // touches only <org>-<address>.key files: not another organization's whose
@@ -456,8 +642,7 @@ func TestMirrorRecordsCompleteTips(t *testing.T) {
 
 // claimIDs claims ids for a test's cleanup, answering those it claimed.
 func (s *Server) claimIDs(ctx context.Context, t *target, ids []string) ([]string, error) {
-	got, _, err := s.claim(ctx, t, ids, "test")
-	return got, err
+	return s.claim(ctx, t, ids, "test")
 }
 
 // unclaim drops the claims of ids, as a cleanup that knows its delete did

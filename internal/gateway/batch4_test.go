@@ -38,8 +38,11 @@ func TestSetupInstructionsFollowLogin(t *testing.T) {
 		}
 		r.alice.Create(context.Background(), "public")
 		home := r.page("/", quick...)
-		empty := r.page("/alice/app", "git remote add origin 0g://alice/app", "0git push -u origin main")
+		empty := r.page("/alice/app", "git remote add origin 0g://alice/app", "0git push -u origin HEAD:refs/heads/main")
 		_, _, script := r.get("/install.sh")
+		if strings.Contains(empty, "branch -M") {
+			t.Fatalf("an existing project's main must not be renamed over (#109):\n%s", empty)
+		}
 		if strings.Contains(home, "commit -am") {
 			t.Fatalf("quick start commits nothing:\n%s", home)
 		}

@@ -8,6 +8,7 @@ require (
 	github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv v0.4.0
 	github.com/ethereum/go-ethereum v1.15.11
 	github.com/yuin/goldmark v1.7.8
+	golang.org/x/net v0.51.0
 	google.golang.org/grpc v1.81.1
 )
 
@@ -32,7 +33,6 @@ require (
 	github.com/tklauser/go-sysconf v0.3.12 // indirect
 	github.com/tklauser/numcpus v0.6.1 // indirect
 	golang.org/x/crypto v0.48.0 // indirect
-	golang.org/x/net v0.51.0 // indirect
 	golang.org/x/sync v0.20.0 // indirect
 	golang.org/x/sys v0.42.0 // indirect
 	golang.org/x/text v0.34.0 // indirect

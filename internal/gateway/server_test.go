@@ -35,18 +35,19 @@ import (
 // a test makes him one. aliceK and bobK are their wallets (their 0github
 // identities); aliceS and bobS their storage keys.
 type rig struct {
-	t      *testing.T
-	s      *local.Store
-	gw     *Server
-	srv    *httptest.Server
-	src    string // a working repository the pushes are built from
-	g      *gitx.Git
-	alice  *Client // as alice's storage key
-	bob    *Client // as bob's storage key
-	aliceK *ecdsa.PrivateKey
-	bobK   *ecdsa.PrivateKey
-	aliceS *ecdsa.PrivateKey
-	bobS   *ecdsa.PrivateKey
+	t        *testing.T
+	s        *local.Store
+	storeDir string
+	gw       *Server
+	srv      *httptest.Server
+	src      string // a working repository the pushes are built from
+	g        *gitx.Git
+	alice    *Client // as alice's storage key
+	bob      *Client // as bob's storage key
+	aliceK   *ecdsa.PrivateKey
+	bobK     *ecdsa.PrivateKey
+	aliceS   *ecdsa.PrivateKey
+	bobS     *ecdsa.PrivateKey
 }
 
 const orgAccount = "acct-alice-org"
@@ -54,7 +55,8 @@ const orgAccount = "acct-alice-org"
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	ctx := context.Background()
-	s, err := local.Open(t.TempDir())
+	storeDir := t.TempDir()
+	s, err := local.Open(storeDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +70,7 @@ func newRig(t *testing.T) *rig {
 	t.Cleanup(gw.WaitBackground) // background re-seals finish before the store goes
 	srv := httptest.NewServer(gw.Handler())
 	t.Cleanup(srv.Close)
-	r := &rig{t: t, s: s, gw: gw, srv: srv, src: t.TempDir()}
+	r := &rig{t: t, s: s, storeDir: storeDir, gw: gw, srv: srv, src: t.TempDir()}
 	r.aliceK, _ = crypto.GenerateKey()
 	r.bobK, _ = crypto.GenerateKey()
 	r.aliceS, _ = crypto.GenerateKey()
@@ -129,13 +131,18 @@ func (r *rig) git(args ...string) string {
 	r.t.Helper()
 	c := exec.Command("git", args...)
 	c.Dir = r.src
-	c.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
-		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@e", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@e")
+	c.Env = fixtureGitEnv()
 	out, err := c.CombinedOutput()
 	if err != nil {
 		r.t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+func fixtureGitEnv() []string {
+	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_") })
+	return append(env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@e", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@e")
 }
 
 func (r *rig) commit(file, content string) string {

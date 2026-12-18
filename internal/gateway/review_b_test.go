@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/html"
+
 	"github.com/0gfoundation/0github/internal/org"
 	"github.com/0gfoundation/0github/internal/repo"
 	"github.com/0gfoundation/0github/internal/store"
@@ -192,8 +194,30 @@ func TestConflictingEditOnBusyIssueKeepsDraft(t *testing.T) {
 			t.Errorf("comment: %v", err)
 		}
 	}
-	// A leading newline must survive too: HTML drops one right after <textarea>.
-	second := url.Values{"title": {"Original"}, "body": {"\na draft that <must> survive"}, "csrf": {alice.csrf("/")}}
+	const draft = "\n\na draft that <must> survive & keep &amp;, \"+%\" and 'quotes'\n\tlast line\n"
+	checkDraft := func(page string, wantReadonly bool) {
+		t.Helper()
+		doc, err := html.Parse(strings.NewReader(page))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for n := range doc.Descendants() {
+			if n.Type != html.ElementNode || n.Data != "textarea" ||
+				!slices.Contains(n.Attr, html.Attribute{Key: "id", Val: "body"}) {
+				continue
+			}
+			readonly := slices.ContainsFunc(n.Attr, func(a html.Attribute) bool { return a.Key == "readonly" })
+			if readonly != wantReadonly {
+				t.Errorf("draft textarea readonly = %t; want %t", readonly, wantReadonly)
+			}
+			if got := nodeText(n); got != draft {
+				t.Errorf("draft textarea (readonly=%t) = %q; want %q", readonly, got, draft)
+			}
+			return
+		}
+		t.Fatal("response has no draft textarea")
+	}
+	second := url.Values{"title": {"Original"}, "body": {draft}, "csrf": {alice.csrf("/")}}
 	for k, v := range shown {
 		second[k] = v
 	}
@@ -206,8 +230,8 @@ func TestConflictingEditOnBusyIssueKeepsDraft(t *testing.T) {
 	if code != http.StatusConflict {
 		t.Fatalf("a conflicting edit on a busy issue: %d\n%s", code, page)
 	}
-	wantIn(t, page, "a draft that &lt;must&gt; survive", "not saved", "<textarea id=\"body\" readonly>\n\na draft",
-		`href="/alice/app/-/issues/1"`)
+	wantIn(t, page, "not saved", `href="/alice/app/-/issues/1"`)
+	checkDraft(page, true)
 	for _, bad := range []string{"was_title", "was_body", `action="/alice/app/-/issues/1/edit"`, "already saved"} {
 		if strings.Contains(page, bad) {
 			t.Fatalf("the recovery page holds %q:\n%s", bad, page)
@@ -227,8 +251,9 @@ func TestConflictingEditOnBusyIssueKeepsDraft(t *testing.T) {
 	if code != http.StatusConflict {
 		t.Fatalf("a conflicting edit: %d", code)
 	}
-	wantIn(t, page, "a draft that &lt;must&gt; survive", "Current description", "already saved",
+	wantIn(t, page, "Current description", "already saved",
 		`name="was_body" value="`+textHash("already saved")+`"`)
+	checkDraft(page, false)
 }
 
 // #15: a sweep cannot start an aged reservation, but a later pass can

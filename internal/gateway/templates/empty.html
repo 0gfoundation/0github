@@ -12,8 +12,7 @@ git config --global zerog.keyFile ~/.0g/storage.key
 {{end}}<span class="p"># then, if the folder has no commits yet</span>
 0git init &amp;&amp; 0git add . &amp;&amp; 0git commit -m "First commit"
 <span class="p"># and push what is checked out as main (add -u to make this branch track it)</span>
-0git remote add origin 0g://{{.Repo.Name}}
-0git push origin HEAD:refs/heads/main</pre>
+0git remote add origin 0g://{{.Repo.Name}} &amp;&amp; 0git push origin HEAD:refs/heads/main</pre>
   <p class="muted small">The first line installs <code>0git</code> (macOS and Linux). Plain <code>git</code> works too.</p>
 </div></div>
 {{end}}

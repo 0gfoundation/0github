@@ -898,36 +898,67 @@ func PutWrap(tx store.MultiTx, rec Record, w Wrap) error {
 	return tx.Put(rec.Stream, []byte(fmt.Sprintf("crypt/%d/%s", w.Epoch, repo.Addr(w.Address))), w.Wrapped)
 }
 
-// KeyState reads, from one snapshot, the organization's current epoch
-// (found false before its first private repository) and whether that
-// epoch's content key is wrapped to addr. An epoch is made current in the
-// same transaction that wraps its key to every key it is for, so a
+// KeyStatus is what one snapshot of an organization's content keys says
+// about one key's address.
+type KeyStatus struct {
+	// Epoch is the current epoch; Found is false before the organization's
+	// first private repository.
+	Epoch uint32
+	Found bool
+	// Held is the epochs whose content key is wrapped to the address.
+	Held map[uint32]bool
+}
+
+// Wrapped reports whether the current epoch's content key is wrapped to
+// the address.
+func (k KeyStatus) Wrapped() bool { return k.Found && k.Held[k.Epoch] }
+
+// KeyState reads, from one snapshot, the organization's current epoch and
+// the epochs whose content key is wrapped to addr. An epoch is made current
+// in the same transaction that wraps its key to every key it is for, so a
 // current epoch without addr's wrap in one snapshot is not a rotation
 // under way: addr was never given that key (#96).
-func KeyState(ctx context.Context, m store.Streams, rec Record, addr string) (epoch uint32, found, wrapped bool, err error) {
+func KeyState(ctx context.Context, m store.Streams, rec Record, addr string) (KeyStatus, error) {
+	st := KeyStatus{Held: map[uint32]bool{}}
 	if rec.Pending() {
-		return 0, false, false, nil
+		return st, nil
 	}
 	kvs, err := m.Scan(ctx, rec.Stream, []byte("crypt/"))
 	if err != nil {
-		return 0, false, false, err
+		return KeyStatus{}, err
 	}
-	have := map[uint32]bool{}
 	addr = repo.Addr(addr)
 	for _, kv := range kvs {
 		if string(kv.Key) == currentEpochKey {
-			if epoch, found, err = parseEpoch(kv.Value, true, nil); err != nil {
-				return 0, false, false, err
+			if st.Epoch, st.Found, err = parseEpoch(kv.Value, true, nil); err != nil {
+				return KeyStatus{}, err
 			}
 			continue
 		}
 		e, a, ok := strings.Cut(strings.TrimPrefix(string(kv.Key), "crypt/"), "/")
 		n, perr := strconv.ParseUint(e, 10, 32)
 		if ok && perr == nil && repo.Addr(a) == addr {
-			have[uint32(n)] = true
+			st.Held[uint32(n)] = true
 		}
 	}
-	return epoch, found, found && have[epoch], nil
+	return st, nil
+}
+
+// NameEpochs are the epochs whose name HMACs index the organization's
+// private repositories: a private name is indexed under its record's epoch,
+// and a re-seal moves both in one commit.
+func NameEpochs(ctx context.Context, m store.Streams, rec Record) (map[uint32]bool, error) {
+	rrs, err := Repos(ctx, m, rec)
+	if err != nil {
+		return nil, err
+	}
+	out := map[uint32]bool{}
+	for _, rr := range rrs {
+		if rr.Visibility == Private {
+			out[rr.Epoch] = true
+		}
+	}
+	return out, nil
 }
 
 // Wraps lists every wrapped content key of the organization.

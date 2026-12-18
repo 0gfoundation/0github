@@ -477,8 +477,9 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
    # zerog.kv defaults to 127.0.0.1:7600; zerog.relayer, zerog.chainId and
    # zerog.payouts default to the testnet's.
 
-   git remote add origin 0g://alice/hello
-   git push -u origin main
+   # -u makes the current branch track origin; leave it out to keep an
+   # existing upstream
+   git remote add origin 0g://alice/hello && git push -u origin main
    git clone 0g://alice/hello copy
    ```
 

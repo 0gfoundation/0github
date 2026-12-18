@@ -1,8 +1,7 @@
 // Command git-remote-0g is a git remote helper for repositories stored on 0G
 // Storage v2. Git runs it for remotes whose URL is 0g://<repo>:
 //
-//	git remote add origin 0g://alice/hello
-//	git push origin main
+//	git remote add origin 0g://alice/hello && git push origin main
 //	git clone 0g://alice/hello
 //
 // With a gateway configured (zerog.gateway), the repository is <org>/<name>:

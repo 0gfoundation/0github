@@ -305,6 +305,37 @@ func (s *Server) keyring(ctx context.Context, rec *org.Record) (*org.Keyring, er
 	return org.OpenKeyring(wraps, s.address(), s.Key)
 }
 
+// unprovisioned is the error of a gateway missing a content key it needs:
+// the current epoch's, or an earlier one's that names still use.
+func (s *Server) unprovisioned(orgName string, epoch uint32, current bool) error {
+	if current {
+		s.logf("%s: no content key of epoch %d is wrapped to this gateway (%s): check its key provisioning", orgName, epoch, s.address())
+		return fail(http.StatusInternalServerError, "this gateway holds no content key of %s's current epoch %d: its operator must check the gateway's key provisioning", orgName, epoch)
+	}
+	s.logf("%s: a content key of an epoch before %d that repository names still use is not wrapped to this gateway (%s): check its key provisioning", orgName, epoch, s.address())
+	return fail(http.StatusInternalServerError, "this gateway lacks a content key of an earlier epoch of %s that its repository names still use: its operator must check the gateway's key provisioning", orgName)
+}
+
+// missingNameKey reports whether a private name may be indexed under an
+// epoch whose content key ks does not hold. An epoch newer than ks's
+// current one is a rotation since ks was read: retry.
+func (s *Server) missingNameKey(ctx context.Context, rec *org.Record, ks org.KeyStatus) (missing, retry bool, err error) {
+	epochs, err := org.NameEpochs(ctx, s.Streams, *rec)
+	if err != nil {
+		return false, false, err
+	}
+	for e := range epochs {
+		if ks.Held[e] {
+			continue
+		}
+		if !ks.Found || e > ks.Epoch {
+			return false, true, nil
+		}
+		missing = true
+	}
+	return missing, false, nil
+}
+
 // resolve finds orgName/repoName.
 func (s *Server) resolve(ctx context.Context, orgName, repoName string) (*target, error) {
 	if !org.LookupName(orgName) || !org.LookupName(repoName) {
@@ -340,20 +371,32 @@ func (s *Server) resolve(ctx context.Context, orgName, repoName string) (*target
 		// The keyring may be stale (a rotation under way), or this gateway
 		// may never have been given the current key, which no retry mends.
 		// One snapshot tells them apart (#96).
-		epoch, found, wrapped, stateErr := org.KeyState(ctx, s.Streams, *rec, s.address())
+		ks, stateErr := org.KeyState(ctx, s.Streams, *rec, s.address())
 		if stateErr != nil {
 			return nil, stateErr
 		}
-		if found && !wrapped {
-			s.logf("%s: no content key of epoch %d is wrapped to this gateway (%s): check its key provisioning", orgName, epoch, s.address())
-			return nil, fail(http.StatusInternalServerError, "this gateway holds no content key of %s's current epoch %d: its operator must check the gateway's key provisioning", orgName, epoch)
+		if ks.Found && !ks.Wrapped() {
+			return nil, s.unprovisioned(orgName, ks.Epoch, true)
 		}
 		if err != nil {
 			// FindRepo retries moves within its candidates, not moves to an
 			// epoch that was absent when the keyring was read.
 			epochs := ring.Epochs()
-			if (!found && len(epochs) == 0) || (found && len(epochs) > 0 && epochs[0] == epoch) {
-				return nil, err
+			if (!ks.Found && len(epochs) == 0) || (ks.Found && len(epochs) > 0 && epochs[0] == ks.Epoch) {
+				// A miss is believed only if this gateway could search
+				// every name index still in use: a name indexed under an
+				// epoch whose key it was never given would read as an
+				// empty repository, and a fetch would prune its refs.
+				missing, retry, nameErr := s.missingNameKey(ctx, rec, ks)
+				if nameErr != nil {
+					return nil, nameErr
+				}
+				if !retry {
+					if missing {
+						return nil, s.unprovisioned(orgName, ks.Epoch, false)
+					}
+					return nil, err
+				}
 			}
 		}
 		if attempt == attempts-1 {

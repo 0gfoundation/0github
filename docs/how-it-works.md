@@ -70,7 +70,11 @@ repositories under
   hold its current content key: gateways sharing streams share one key.
   A gateway whose key was not given the current content key answers
   lookups in that organization with an error naming its key provisioning,
-  not with "try again" or "not found", since no retry mends it.
+  not with "try again" or "not found", since no retry mends it. The same
+  holds for an earlier content key that repository names are still
+  indexed under until their re-seal finishes: without it, "not found"
+  would read as an empty repository and a `fetch --prune` would drop its
+  refs.
 
 
 ### How it is enforced

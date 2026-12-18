@@ -7,8 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/net/html"
 
 	"github.com/0gfoundation/0github/internal/repo"
 )
@@ -131,6 +134,187 @@ func TestUIEmptyRepo(t *testing.T) {
 	r.alice.Create(context.Background(), "public")
 	r.page("/alice/app", "This repository is empty", "git remote add origin 0g://alice/app")
 	r.page("/", "alice/app", "empty")
+}
+
+func TestUIEmptyRepoExistingProjectGuidance(t *testing.T) {
+	r := newRig(t)
+	if err := r.alice.Create(t.Context(), "public"); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := html.Parse(strings.NewReader(r.page("/alice/app", "This repository is empty")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var steps string
+	for n := range doc.Descendants() {
+		if n.Type == html.ElementNode && n.Data == "pre" && slices.Contains(n.Attr, html.Attribute{Key: "class", Val: "steps"}) {
+			steps = nodeText(n)
+			break
+		}
+	}
+	if steps == "" {
+		t.Fatal("empty repository page has no setup steps")
+	}
+	const repoURL = "0g://alice/app"
+	for _, tc := range []struct {
+		name     string
+		occupied bool
+	}{
+		{name: "occupied origin", occupied: true},
+		{name: "free origin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work, prior, intended := t.TempDir(), t.TempDir(), t.TempDir()
+			env := append(fixtureGitEnv(), "GIT_ALLOW_PROTOCOL=file")
+			runGit := func(dir string, args ...string) (string, error) {
+				cmd := exec.CommandContext(t.Context(), "git", append([]string{"-c", "url." + intended + ".insteadOf=" + repoURL}, args...)...)
+				cmd.Dir, cmd.Env = dir, env
+				out, err := cmd.CombinedOutput()
+				return strings.TrimSpace(string(out)), err
+			}
+			git := func(dir string, args ...string) string {
+				t.Helper()
+				out, err := runGit(dir, args...)
+				if err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+				return out
+			}
+			commit := func(msg string) string {
+				git(work, "commit", "-qm", msg, "--allow-empty")
+				return git(work, "rev-parse", "HEAD")
+			}
+			refs := func(dir string) string {
+				return git(dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/")
+			}
+			var addErr error
+			var pushAttempted bool
+			publish := func() []string {
+				return runProjectPublishSteps(t, steps, repoURL, func(args ...string) (string, error) {
+					out, err := runGit(work, args...)
+					switch args[0] {
+					case "remote":
+						addErr = err
+					case "push":
+						pushAttempted = true
+					}
+					return out, err
+				})
+			}
+			git(prior, "init", "-q", "--bare", "-b", "main")
+			git(intended, "init", "-q", "--bare", "-b", "main")
+			git(work, "init", "-q", "-b", "main")
+			base := commit("base")
+			if tc.occupied {
+				git(work, "remote", "add", "origin", prior)
+				git(work, "push", "-q", "origin", "main")
+				commit("would fast-forward origin")
+				git(work, "push", "--dry-run", "origin", "HEAD:refs/heads/main")
+				failures := publish()
+				if addErr == nil || pushAttempted {
+					t.Errorf("occupied origin: want failed remote add and no push; add error = %v, push attempted = %t", addErr, pushAttempted)
+				}
+				if got := refs(prior); got != "refs/heads/main "+base {
+					t.Errorf("occupied origin changed to %q; publish failures: %v", got, failures)
+				}
+				if got := refs(intended); got != "" {
+					t.Errorf("intended repository is not empty: %q", got)
+				}
+				return
+			}
+
+			commit("main only")
+			git(work, "switch", "-qc", "topic", base)
+			topic := commit("topic only")
+			git(work, "remote", "add", "prior", prior)
+			git(work, "push", "-qu", "prior", "topic")
+			localBranches := func() string {
+				return git(work, "for-each-ref", "--format=%(refname) %(objectname) %(upstream)", "refs/heads/")
+			}
+			before := localBranches()
+			if failures := publish(); len(failures) != 0 {
+				t.Errorf("publishing to a free origin: %v", failures)
+			}
+			if got := git(work, "branch", "--show-current"); got != "topic" {
+				t.Errorf("checked-out branch after publishing = %q; want topic", got)
+			}
+			if got := localBranches(); got != before {
+				t.Errorf("local branches or upstreams changed:\n%s\nwant:\n%s", got, before)
+			}
+			wantPublished := "refs/heads/main " + topic
+			if got := refs(intended); got != wantPublished {
+				t.Errorf("published refs = %q; want %q", got, wantPublished)
+			}
+			next := commit("after publishing")
+			git(work, "push")
+			if got := refs(prior); got != "refs/heads/topic "+next {
+				t.Errorf("ordinary push left prior refs at %q; want topic at %s", got, next)
+			}
+			if got := refs(intended); got != wantPublished {
+				t.Errorf("ordinary push changed the published refs to %q; want %q", got, wantPublished)
+			}
+		})
+	}
+}
+
+func nodeText(n *html.Node) string {
+	var text strings.Builder
+	for child := range n.Descendants() {
+		if child.Type == html.TextNode {
+			text.WriteString(child.Data)
+		}
+	}
+	return text.String()
+}
+
+// Only the existing project's publishing commands run, as Git argv rather
+// than shell source. New lines are independent; && stops its own line.
+func runProjectPublishSteps(t *testing.T, steps, repoURL string, git func(...string) (string, error)) []string {
+	t.Helper()
+	var failures []string
+	var added, pushed bool
+	for line := range strings.SplitSeq(steps, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || !slices.Contains([]string{"git", "0git"}, fields[0]) ||
+			!slices.Contains([]string{"branch", "remote", "push"}, fields[1]) {
+			continue
+		}
+		failed := false
+		for command := range strings.SplitSeq(line, "&&") {
+			argv := strings.Fields(command)
+			if len(argv) < 2 || !slices.Contains([]string{"git", "0git"}, argv[0]) {
+				t.Fatalf("unexpected publishing command %q", command)
+			}
+			args := argv[1:]
+			switch {
+			case slices.Equal(args, []string{"remote", "add", "origin", repoURL}):
+				added = true
+			case len(args) == 3 && args[0] == "branch" && (args[1] == "-m" || args[1] == "-M") && args[2] == "main":
+			case args[0] == "push":
+				ref := args[1:]
+				if len(ref) > 0 && (ref[0] == "-u" || ref[0] == "--set-upstream") {
+					ref = ref[1:]
+				}
+				if len(ref) != 2 || ref[0] != "origin" ||
+					!slices.Contains([]string{"main", "HEAD:main", "HEAD:refs/heads/main"}, ref[1]) {
+					t.Fatalf("unexpected push in %q", command)
+				}
+				pushed = true
+			default:
+				t.Fatalf("unexpected publishing command %q", command)
+			}
+			if !failed {
+				if out, err := git(args...); err != nil {
+					failures = append(failures, strings.TrimSpace(command)+": "+out)
+					failed = true
+				}
+			}
+		}
+	}
+	if !added || !pushed {
+		t.Fatal("expected remote-add and push commands in the setup guidance")
+	}
+	return failures
 }
 
 // The site serves an installer that names it, whatever its Host says.

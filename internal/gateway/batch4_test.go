@@ -38,8 +38,11 @@ func TestSetupInstructionsFollowLogin(t *testing.T) {
 		}
 		r.alice.Create(context.Background(), "public")
 		home := r.page("/", quick...)
-		empty := r.page("/alice/app", "git remote add origin 0g://alice/app", "0git push -u origin HEAD:refs/heads/main")
+		empty := r.page("/alice/app", "git remote add origin 0g://alice/app", "0git push origin HEAD:refs/heads/main")
 		_, _, script := r.get("/install.sh")
+		if strings.Contains(empty, "push -u") {
+			t.Fatalf("an existing project's branch must keep its upstream (#115):\n%s", empty)
+		}
 		if strings.Contains(empty, "branch -M") {
 			t.Fatalf("an existing project's main must not be renamed over (#109):\n%s", empty)
 		}

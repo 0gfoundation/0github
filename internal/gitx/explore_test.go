@@ -1,0 +1,108 @@
+package gitx
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestCompareBlameGrepArchive(t *testing.T) {
+	dir := t.TempDir()
+	run(t, dir, nil, "init", "-q", "-b", "main")
+	write := func(name, body string) {
+		os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755)
+		os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644)
+	}
+	write("a.txt", "one\ntwo\n")
+	write("bin", "x\x00Needle")
+	run(t, dir, nil, "add", "-A")
+	run(t, dir, nil, "commit", "-qm", "first")
+	base := run(t, dir, nil, "rev-parse", "HEAD")
+	write("a.txt", "one\nTwo needle\nthree\n")
+	write("-e.txt", "needle in a file named like an option\n")
+	run(t, dir, nil, "add", "-A")
+	run(t, dir, nil, "commit", "-qm", "second")
+	head := run(t, dir, nil, "rev-parse", "HEAD")
+	g := &Git{Dir: filepath.Join(dir, ".git"), Isolated: true}
+	ctx := context.Background()
+
+	if mb, err := g.MergeBase(base, head); err != nil || mb != base {
+		t.Fatalf("merge-base: %q %v", mb, err)
+	}
+	if cs, err := g.LogRange(base, head, 10); err != nil || len(cs) != 1 || cs[0].OID != head {
+		t.Fatalf("log range: %v %v", cs, err)
+	}
+	if n := g.CountRange(head, base); n != 0 {
+		t.Fatalf("count range: %d", n)
+	}
+
+	lines, err := g.Blame(ctx, head, "a.txt", 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 3 || lines[0].OID != base || lines[1].OID != head || lines[2].OID != head ||
+		!lines[0].First || !lines[1].First || lines[2].First || lines[1].Text != "Two needle" || lines[1].Subject != "second" {
+		t.Fatalf("blame: %+v", lines)
+	}
+	if _, err := g.Blame(ctx, head, "a.txt", 10); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("blame over the limit: %v", err)
+	}
+
+	ms, more, err := g.Grep(ctx, head, "NEEDLE", 10)
+	if err != nil || more {
+		t.Fatal(err, more)
+	}
+	// The binary file is skipped; the case is ignored.
+	if len(ms) != 2 || ms[0].Path != "-e.txt" || ms[1].Path != "a.txt" || ms[1].Line != 2 || ms[1].Text != "Two needle" {
+		t.Fatalf("grep: %+v", ms)
+	}
+	if ms, more, _ := g.Grep(ctx, head, "needle", 1); len(ms) != 1 || !more {
+		t.Fatalf("grep max: %+v %v", ms, more)
+	}
+	if ms, _, err := g.Grep(ctx, head, "-v", 10); err != nil || len(ms) != 0 {
+		t.Fatalf("grep for an option-like query: %+v %v", ms, err)
+	}
+
+	var buf bytes.Buffer
+	if err := g.Archive(ctx, &buf, head, "zip", "r/", 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, f := range zr.File {
+		names = append(names, f.Name)
+	}
+	if strings.Join(names, ",") != "r/,r/-e.txt,r/a.txt,r/bin" {
+		t.Fatalf("zip: %v", names)
+	}
+	buf.Reset()
+	if err := g.Archive(ctx, &buf, head, "tar.gz", "r/", 100); !errors.Is(err, ErrTooLarge) || buf.Len() != 100 {
+		t.Fatalf("archive over the limit: %v %d", err, buf.Len())
+	}
+	cctx, cancel := context.WithTimeout(ctx, time.Nanosecond)
+	defer cancel()
+	time.Sleep(time.Millisecond)
+	if _, err := g.Blame(cctx, head, "a.txt", 1<<20); err == nil {
+		t.Fatal("blame ran past its context")
+	}
+}
+
+func TestMergeBaseUnrelated(t *testing.T) {
+	dir, oids := repoWith(t, 1)
+	run(t, dir, nil, "checkout", "-q", "--orphan", "other")
+	run(t, dir, nil, "commit", "-qm", "other root")
+	other := run(t, dir, nil, "rev-parse", "HEAD")
+	g := &Git{Dir: filepath.Join(dir, ".git")}
+	if mb, err := g.MergeBase(oids[0], other); err != nil || mb != "" {
+		t.Fatalf("merge-base of unrelated histories: %q %v", mb, err)
+	}
+}

@@ -8,6 +8,7 @@
       {{if not (inBranches $r)}}<option selected>{{$r.Ref}}</option>{{end}}
     </select>
     <span class="crumbs"><a href="/{{$r.Name}}/-/tree/{{pe $r.Ref}}"><b>{{$r.Short}}</b></a>{{range crumbs $d.Path}} / <a href="/{{$r.Name}}/-/tree/{{pe (full $r.Ref)}}/{{pe .Path}}">{{.Name}}</a>{{end}}</span>
+    <form class="search" method="get" action="/{{$r.Name}}/-/search/{{pe (full $r.Ref)}}" role="search"><input type="text" name="q" placeholder="Search the code" aria-label="Search the code" maxlength="256"></form>
   </div>
   <div class="box">
     {{with $d.Last}}
@@ -65,8 +66,13 @@
   {{end}}
   {{end}}
   <section>
+    <h3>Download</h3>
+    <p class="small"><a class="btn" href="/{{$r.Name}}/-/archive/{{pe $r.Ref}}.zip">ZIP</a> <a class="btn" href="/{{$r.Name}}/-/archive/{{pe $r.Ref}}.tar.gz">tar.gz</a></p>
+  </section>
+  <section>
     <h3>Branches</h3>
     <p class="small"><a href="/{{$r.Name}}/-/refs">{{template "i-branch"}} {{len $r.Branches}} branch{{if ne (len $r.Branches) 1}}es{{end}} and tags →</a></p>
+    {{if gt (len $r.Branches) 1}}<p class="small"><a href="/{{$r.Name}}/-/compare">Compare branches →</a></p>{{end}}
   </section>
 </aside>
 </div>

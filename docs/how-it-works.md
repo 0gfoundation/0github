@@ -527,6 +527,13 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
   deletes them from 0G. The gateway can read private repositories. Values
   sealed by this version name their epoch; an older gateway cannot read
   them, so upgrade every gateway of a site together.
+- **The heavier pages are bounded.** Compare, blame, code search and
+  archive downloads read the gateway's mirror, never 0G, but each runs git
+  for longer than other pages do. At most four run at once (more are
+  answered 503 with `Retry-After`). Blame and search stop after 20 seconds,
+  archives after 5 minutes or 512 MB (the download is then cut short, not
+  sent incomplete). Search is a literal, case-blind `git grep` of one
+  revision's text files, up to 200 lines, with no index.
 - **Fetch downloads every pack the clone hasn't seen.** Between repacks,
   that is one pack per push. A clone holding only some of a repacked pack's
   covered packs downloads the whole repacked pack.

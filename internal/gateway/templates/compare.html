@@ -1,0 +1,49 @@
+{{define "content"}}
+{{$r := .Repo}}{{$d := .Data}}
+<h2 class="page">Compare</h2>
+<form class="toolbar" method="get" action="/{{$r.Name}}/-/compare">
+  <label class="small muted" for="base">base</label>
+  <select id="base" name="base">
+    {{range $d.Branches}}<option value="{{.Link}}" {{if eq .Link $d.Base}}selected{{end}}>{{.Label}}</option>{{end}}
+    {{if not (branchIn $d.Branches $d.Base)}}<option value="{{$d.Base}}" selected>{{$d.BaseLabel}}</option>{{end}}
+  </select>
+  <span class="muted">←</span>
+  <label class="small muted" for="head">compare</label>
+  <select id="head" name="head">
+    {{range $d.Branches}}<option value="{{.Link}}" {{if eq .Link $d.Head}}selected{{end}}>{{.Label}}</option>{{end}}
+    {{if and $d.Head (not (branchIn $d.Branches $d.Head))}}<option value="{{$d.Head}}" selected>{{$d.HeadLbl}}</option>{{end}}
+  </select>
+  <button class="btn" type="submit">Compare</button>
+</form>
+{{if $d.Picker}}
+<p class="muted">Choose two branches to see what changed from the base to the other. Tags and commit ids work in the address too: <code>/{{$r.Name}}/-/compare/v1.0...main</code>.</p>
+{{else if $d.Unrelated}}
+<div class="box"><div class="empty muted"><b>{{$d.BaseLabel}}</b> and <b>{{$d.HeadLbl}}</b> have entirely different histories.</div></div>
+{{else if $d.Same}}
+<div class="box"><div class="empty muted">There is nothing to compare: <b>{{$d.BaseLabel}}</b> has everything in <b>{{$d.HeadLbl}}</b>.</div></div>
+{{else}}
+<div class="box">
+  <div class="boxhead"><span class="grow"><b>{{$d.Count}} commit{{if ne $d.Count 1}}s{{end}}</b> on <span class="mono">{{$d.HeadLbl}}</span> that <span class="mono">{{$d.BaseLabel}}</span> does not have</span>
+    <a class="btn ghost small" href="/{{$r.Name}}/-/compare/{{pe $d.Head}}...{{pe $d.Base}}">Swap</a></div>
+  <table class="list">
+    {{range $d.Commits}}
+    <tr class="commitrow">
+      <td><a class="subj" href="/{{$r.Name}}/-/commit/{{.OID}}">{{.Subject}}</a>
+        <div class="muted small">{{.Author}} committed {{ago .Time}}</div></td>
+      <td class="right"><a class="sha" href="/{{$r.Name}}/-/commit/{{.OID}}">{{short .OID}}</a></td>
+    </tr>
+    {{end}}
+    {{if gt $d.Count (len $d.Commits)}}<tr><td colspan="2" class="muted small">and {{sub $d.Count (len $d.Commits)}} older…</td></tr>{{end}}
+  </table>
+</div>
+{{if $d.Stat}}<div class="box"><div class="code"><table><tr><td>{{$d.Stat}}</td></tr></table></div></div>{{end}}
+{{range $d.Files}}
+<div class="box">
+  <div class="boxhead"><span class="grow mono">{{.Name}}</span>
+    {{if .LinkRev}}<a class="small" href="/{{$r.Name}}/-/blob/{{.LinkRev}}/{{pe .LinkPath}}">view file</a>{{end}}</div>
+  <div class="code diff"><table>{{range .Lines}}<tr class="{{.Kind}}"><td>{{.Text}}</td></tr>{{end}}</table></div>
+</div>
+{{end}}
+{{if $d.Truncated}}<p class="muted">The diff is too large to show in full. Clone the repository to see all of it.</p>{{end}}
+{{end}}
+{{end}}

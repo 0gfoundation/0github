@@ -316,28 +316,21 @@ func (s *Server) unprovisioned(orgName string, epoch uint32, current bool) error
 	return fail(http.StatusInternalServerError, "this gateway lacks a content key of an earlier epoch of %s that its repository names still use: its operator must check the gateway's key provisioning", orgName)
 }
 
-// keyringCover is keyring, and whether it opens every epoch any content key
-// was ever wrapped for: then it can search every name index the snapshot
-// knows. Wraps are never removed, and a repository's record is never at an
-// epoch without them.
-func (s *Server) keyringCover(ctx context.Context, rec *org.Record) (*org.Keyring, bool, error) {
-	if rec.Pending() {
-		return org.NewKeyring(map[uint32][]byte{}), true, nil
+// holdsAll reports whether ring opens every epoch up to its newest. Epochs
+// count up from 1, one per rotation, so such a keyring can search every
+// name index that existed when it was read. It does not rely on wraps:
+// unlinking a key deletes that key's wraps.
+func holdsAll(ring *org.Keyring) bool {
+	held := ring.Epochs()
+	if len(held) == 0 {
+		return true
 	}
-	wraps, err := org.Wraps(ctx, s.Streams, *rec)
-	if err != nil {
-		return nil, false, err
-	}
-	ring, err := org.OpenKeyring(wraps, s.address(), s.Key)
-	if err != nil {
-		return nil, false, err
-	}
-	for _, w := range wraps {
-		if _, err := ring.Content(w.Epoch); err != nil {
-			return ring, false, nil
+	for e := uint32(1); e <= held[0]; e++ {
+		if _, err := ring.Content(e); err != nil {
+			return false
 		}
 	}
-	return ring, true, nil
+	return true
 }
 
 // missingNameKey reports whether a private name may be indexed under an
@@ -388,8 +381,7 @@ func (s *Server) resolve(ctx context.Context, orgName, repoName string) (*target
 		return false, nil
 	}
 	for attempt := range attempts {
-		var complete bool
-		ring, complete, err = s.keyringCover(ctx, rec)
+		ring, err = s.keyring(ctx, rec)
 		if err != nil {
 			return nil, err
 		}
@@ -418,16 +410,17 @@ func (s *Server) resolve(ctx context.Context, orgName, repoName string) (*target
 				// name index in use: a name indexed under an epoch whose
 				// key this gateway was never given would read as an empty
 				// repository, and a fetch would prune its refs. A keyring
-				// opening every epoch with a wrap sees them all.
-				if complete {
+				// opening every epoch up to the current one sees them all.
+				if holdsAll(ring) {
 					return nil, err
 				}
 				// Otherwise the name epochs must be read before a search
 				// with this keyring, not after: a re-seal finishing, or a
 				// wrap appearing, in between would make a later check pass
 				// for a search that could not see the name. A name leaves
-				// an epoch only for a newer one, so one read before the
-				// search covers every index the search had to see.
+				// an epoch only for a newer one, so the epochs read before
+				// the search, and the current epoch read after it, cover
+				// every index the search had to see.
 				epochs, nameErr := org.NameEpochs(ctx, s.Streams, *rec)
 				if nameErr != nil {
 					return nil, nameErr
@@ -440,6 +433,17 @@ func (s *Server) resolve(ctx context.Context, orgName, repoName string) (*target
 				}
 				if errors.Is(err, org.ErrNoRepo) {
 					missing, retry := missingNameKey(epochs, ring)
+					if !retry {
+						// A name can also have moved to an epoch made
+						// after the name epochs were read: one past ring's
+						// newest is seen in the current epoch now.
+						current, ok, epochErr := org.ReadEpoch(ctx, s.Streams, *rec)
+						if epochErr != nil {
+							return nil, epochErr
+						}
+						held := ring.Epochs()
+						retry = ok && (len(held) == 0 || current > held[0])
+					}
 					if !retry {
 						if missing {
 							return nil, s.unprovisioned(orgName, ks.Epoch, false)

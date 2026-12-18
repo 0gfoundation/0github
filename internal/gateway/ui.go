@@ -89,6 +89,17 @@ func init() {
 			}
 			return ""
 		},
+		"add":  func(a, b int) int { return a + b },
+		"sub":  func(a, b int) int { return a - b },
+		"mark": markMatches,
+		"branchIn": func(bs []refLink, link string) bool {
+			for _, b := range bs {
+				if b.Link == link {
+					return true
+				}
+			}
+			return false
+		},
 		"inBranches": func(rv *repoView) bool {
 			for _, b := range rv.Branches {
 				if b.Link == rv.Ref {
@@ -233,6 +244,18 @@ func (s *Server) uiDispatch(w http.ResponseWriter, r *http.Request) {
 			return
 		case "issues":
 			s.uiIssuesGet(w, r, segs[4:])
+			return
+		case "compare":
+			s.uiCompare(w, r)
+			return
+		case "blame":
+			s.uiBlame(w, r)
+			return
+		case "search":
+			s.uiSearch(w, r)
+			return
+		case "archive":
+			s.uiArchive(w, r)
 			return
 		case "refs", "settings":
 			if rest == "" && segs[3] == "refs" {

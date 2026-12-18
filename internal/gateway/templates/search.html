@@ -1,0 +1,19 @@
+{{define "content"}}
+{{$r := .Repo}}{{$d := .Data}}
+<form class="toolbar search" method="get" action="/{{$r.Name}}/-/search/{{pe (full $r.Ref)}}" role="search">
+  <span class="badge">{{template "i-branch"}}{{$r.Ref}}</span>
+  <input type="text" name="q" value="{{$d.Q}}" placeholder="Search the code" aria-label="Search the code" maxlength="256" autofocus>
+  <button class="btn" type="submit">Search</button>
+</form>
+{{if $d.Short}}<p class="muted">Search for at least two characters.</p>
+{{else if $d.TimedOut}}<p class="muted">The search took too long. Try a longer or rarer text, or clone the repository and use <code>git grep</code>.</p>
+{{else if $d.Q}}
+  <p class="muted small">{{if $d.More}}The first {{$d.Hits}} matching lines{{else}}{{$d.Hits}} matching line{{if ne $d.Hits 1}}s{{end}}{{end}} for <b>{{$d.Q}}</b>.</p>
+  {{range $d.Matches}}{{$f := .}}
+  <div class="box">
+    <div class="boxhead"><a class="grow mono" href="/{{$r.Name}}/-/blob/{{pe (full $r.Ref)}}/{{pe $f.Path}}?plain=1">{{$f.Path}}</a></div>
+    <div class="code"><table>{{range .Lines}}<tr><td class="ln"><a href="/{{$r.Name}}/-/blob/{{pe (full $r.Ref)}}/{{pe $f.Path}}?plain=1#L{{.Line}}">{{.Line}}</a></td><td>{{mark .Text $d.Q}}</td></tr>{{end}}</table></div>
+  </div>
+  {{else}}<div class="box"><div class="empty muted">No text files at {{$r.Ref}} contain <b>{{$d.Q}}</b>.</div></div>{{end}}
+{{else}}<p class="muted">Search the text of every file at {{$r.Ref}}. The search ignores case and takes the text literally.</p>{{end}}
+{{end}}

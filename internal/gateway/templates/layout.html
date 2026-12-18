@@ -223,6 +223,9 @@ aside li .n { display: inline-flex; align-items: center; gap: 8px; min-width: 0;
 .markdown img { max-width: 100%; }
 .code { overflow-x: auto; }
 .code table { border-collapse: collapse; width: 100%; }
+.code.blame td.blamer { width: 1%; max-width: 280px; overflow: hidden; text-overflow: ellipsis; font-family: var(--sans, inherit); border-right: 1px solid var(--border); }
+.code.blame tr.first td { border-top: 1px solid var(--border); }
+.code mark { background: color-mix(in srgb, var(--warn) 28%, transparent); color: inherit; border-radius: 2px; }
 .code td { padding: 0 14px; font-family: var(--mono); font-size: 12.5px; line-height: 21px; white-space: pre; vertical-align: top; }
 .code td.ln { width: 1%; text-align: right; color: var(--fg-muted); user-select: none; padding-left: 18px; opacity: .7; }
 .code td.ln a { color: inherit; }

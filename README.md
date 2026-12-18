@@ -48,7 +48,8 @@ curl -fsSL https://raw.githubusercontent.com/0gfoundation/0github/main/install.s
   a secret that was force-pushed away. Organizations can let the gateway
   repack and clean up on a schedule.
 - **A web UI for all of it.** Browse files, history, diffs, branches and
-  tags. Manage people, invitations, push keys and billing. Pages are
+  tags. Compare two branches, blame a file, search the code and download
+  any revision as a ZIP or tar.gz. Manage people, invitations, push keys and billing. Pages are
   rendered on the server, work at phone width and follow the system light
   or dark setting.
 

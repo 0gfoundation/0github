@@ -8,6 +8,7 @@
       <td><span class="badge">{{if eq .Kind "tag"}}{{template "i-tag"}}{{else}}{{template "i-branch"}}{{end}}{{.Kind}}</span>
         {{if .Link}}<a href="/{{$r.Name}}/-/tree/{{pe .Link}}"><b>{{.Name}}</b></a>{{else}}<b>{{.Name}}</b>{{end}}
         {{if .Default}}<span class="badge">default</span>{{end}}
+        {{if and .Link (eq .Kind "branch") (not .Default) $r.Head}}<a class="small" href="/{{$r.Name}}/-/compare/{{pe $r.Head}}...{{pe .Link}}">compare</a>{{end}}
         {{if .Protected}}<span class="badge warn">protected</span>{{end}}
         {{if .Type}}<div class="small muted">{{.Type}} <span class="sha">{{short .OID}}</span></div>{{end}}
         {{with .Commit}}<div class="small muted"><a class="sha" href="/{{$r.Name}}/-/commit/{{.OID}}">{{short .OID}}</a> {{.Subject}} · {{ago .Time}}</div>{{end}}</td>

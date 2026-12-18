@@ -1,0 +1,21 @@
+{{define "content"}}
+{{$r := .Repo}}{{$d := .Data}}
+<div class="toolbar">
+  <span class="badge">{{template "i-branch"}}{{$r.Ref}}</span>
+  <span class="crumbs"><a href="/{{$r.Name}}/-/tree/{{pe $r.Ref}}"><b>{{$r.Short}}</b></a>{{range crumbs $d.Path}} / <a href="/{{$r.Name}}/-/{{if eq .Path $d.Path}}blob{{else}}tree{{end}}/{{pe (full $r.Ref)}}/{{pe .Path}}">{{.Name}}</a>{{end}}</span>
+</div>
+<div class="box">
+  <div class="boxhead">
+    <span class="grow muted small">Blame{{if $d.Lines}} · {{$d.Lines}} line{{if ne $d.Lines 1}}s{{end}}{{end}}</span>
+    <a class="btn" href="/{{$r.Name}}/-/blob/{{pe (full $r.Ref)}}/{{pe $d.Path}}">File</a>
+    <a class="btn" href="/{{$r.Name}}/-/commits/{{pe (full $r.Ref)}}/{{pe $d.Path}}">History</a>
+  </div>
+  {{if $d.TooLarge}}<div class="empty muted">This file is too large to blame here. Clone the repository and run <code>git blame</code>.</div>
+  {{else if $d.Binary}}<div class="empty muted">Binary file: no lines to blame.</div>
+  {{else}}<div class="code blame"><table>
+    {{range $d.Runs}}{{$run := .}}{{range $i, $l := .Lines}}<tr id="L{{add $run.Start $i}}" {{if eq $i 0}}class="first"{{end}}>
+      <td class="blamer">{{if eq $i 0}}<a class="sha" href="/{{$r.Name}}/-/commit/{{$run.OID}}" title="{{$run.Subject}}">{{short $run.OID}}</a> <span class="muted small">{{$run.Author}} · {{ago $run.Time}}</span>{{end}}</td>
+      <td class="ln"><a href="#L{{add $run.Start $i}}">{{add $run.Start $i}}</a></td><td>{{$l}}</td></tr>{{end}}{{end}}
+  </table></div>{{end}}
+</div>
+{{end}}

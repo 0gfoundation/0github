@@ -181,3 +181,19 @@ func TestMirrorIndexCacheForgetsMissingIndex(t *testing.T) {
 		t.Fatalf("cache kept for a missing index: %v", err)
 	}
 }
+
+// A cache holding JSON null is treated as empty, not as a nil map to
+// write into: the index is verified and the cache rebuilt.
+func TestMirrorIndexCacheNull(t *testing.T) {
+	bare, _, check := indexCacheMirror(t)
+	check()
+	if err := os.WriteFile(filepath.Join(bare.Dir, mirrorIndexCacheFile), []byte("null"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := check(); n != 1 {
+		t.Fatalf("check with a null cache hashed %d indexes, want 1", n)
+	}
+	if n, _ := check(); n != 0 {
+		t.Fatalf("check after rebuilding the cache hashed %d indexes, want 0", n)
+	}
+}

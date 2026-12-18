@@ -1268,8 +1268,10 @@ func (s *Server) uiSettingsPost(w http.ResponseWriter, r *http.Request, action s
 	c := caller{Signer: user, User: user}
 	t, err := s.writable(r.Context(), c, r.PathValue("ns"), r.PathValue("name"))
 	if err != nil {
-		if statusOf(err) == http.StatusServiceUnavailable {
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		// A server-side failure (a busy store, a gateway missing its
+		// content key) is not "not found"; only refusals are hidden.
+		if code := statusOf(err); code >= 500 {
+			http.Error(w, err.Error(), code)
 		} else {
 			http.NotFound(w, r)
 		}

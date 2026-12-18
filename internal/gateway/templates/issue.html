@@ -10,11 +10,13 @@
     <div class="flash err" role="alert">{{.Notice}}</div>
     <div class="field"><label for="title">Title{{if .TitleMine}} (your edit){{end}}</label><input class="title" type="text" id="title" name="title" value="{{.Title}}" required maxlength="256"></div>
     {{if and .TitleMine (ne .Title $is.Title)}}<div class="field"><label>Current title</label><pre class="current">{{$is.Title}}</pre></div>{{end}}
-    <div class="field"><label for="body">Description{{if .BodyMine}} (your edit){{end}}</label><textarea id="body" name="body" maxlength="65536">{{.Body}}</textarea></div>
+    <div class="field"><label for="body">Description{{if .BodyMine}} (your edit){{end}}</label><textarea id="body" name="body" maxlength="65536">
+{{.Body}}</textarea></div>
     {{if and .BodyMine (ne .Body $is.Body)}}<div class="field"><label>Current description</label><pre class="current">{{$is.Body}}</pre></div>{{end}}
     {{else}}
     <div class="field"><label for="title">Title</label><input class="title" type="text" id="title" name="title" value="{{$is.Title}}" required maxlength="256"></div>
-    <div class="field"><label for="body">Description</label><textarea id="body" name="body" maxlength="65536">{{$is.Body}}</textarea></div>
+    <div class="field"><label for="body">Description</label><textarea id="body" name="body" maxlength="65536">
+{{$is.Body}}</textarea></div>
     {{end}}
     <div class="actions"><a class="btn ghost" href="{{$d.Base}}{{$is.N}}">Cancel</a><button class="btn primary">Save</button></div>
   </form>
@@ -57,7 +59,8 @@
       {{else if and .CanEdit (eq $d.Editing (printf "%d" .Seq))}}
       <form class="edit" method="post" action="{{$d.Base}}{{$is.N}}/c/{{.Seq}}/edit">
         <input type="hidden" name="csrf" value="{{$p.CSRF}}">
-        <textarea name="body" maxlength="65536" required>{{.Body}}</textarea>
+        <textarea name="body" maxlength="65536" required>
+{{.Body}}</textarea>
         <div class="actions" style="margin-top:10px"><a class="btn ghost" href="{{$d.Base}}{{$is.N}}#e{{.Seq}}">Cancel</a><button class="btn primary">Save</button></div>
       </form>
       {{else}}<div class="markdown">{{.HTML}}</div>{{end}}

@@ -302,6 +302,10 @@ func loadIndexCache(dir string, logf func(string, ...any)) *indexCache {
 		}
 		c.entries = map[string]indexEntry{}
 	}
+	if c.entries == nil { // the file held JSON null
+		c.entries = map[string]indexEntry{}
+		c.dirty = true
+	}
 	return c
 }
 

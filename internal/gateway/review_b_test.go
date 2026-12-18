@@ -192,7 +192,8 @@ func TestConflictingEditOnBusyIssueKeepsDraft(t *testing.T) {
 			t.Errorf("comment: %v", err)
 		}
 	}
-	second := url.Values{"title": {"Original"}, "body": {"a draft that <must> survive"}, "csrf": {alice.csrf("/")}}
+	// A leading newline must survive too: HTML drops one right after <textarea>.
+	second := url.Values{"title": {"Original"}, "body": {"\na draft that <must> survive"}, "csrf": {alice.csrf("/")}}
 	for k, v := range shown {
 		second[k] = v
 	}
@@ -205,7 +206,7 @@ func TestConflictingEditOnBusyIssueKeepsDraft(t *testing.T) {
 	if code != http.StatusConflict {
 		t.Fatalf("a conflicting edit on a busy issue: %d\n%s", code, page)
 	}
-	wantIn(t, page, "a draft that &lt;must&gt; survive", "not saved", `<textarea id="body" readonly>`,
+	wantIn(t, page, "a draft that &lt;must&gt; survive", "not saved", "<textarea id=\"body\" readonly>\n\na draft",
 		`href="/alice/app/-/issues/1"`)
 	for _, bad := range []string{"was_title", "was_body", `action="/alice/app/-/issues/1/edit"`, "already saved"} {
 		if strings.Contains(page, bad) {

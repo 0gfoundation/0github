@@ -527,6 +527,18 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
   deletes them from 0G. The gateway can read private repositories. Values
   sealed by this version name their epoch; an older gateway cannot read
   them, so upgrade every gateway of a site together.
+- **Pull requests are merged by pushing, not on the web.** The gateway
+  cannot sign or upload for anyone, so there is no merge button: a pull
+  request is marked merged when a push brings its head commit into its
+  base (noticed after the push, and again when the pull request is
+  shown). Squash and rebase merges make new commits and are not noticed;
+  their pull requests are closed by hand. Closed pull requests do not
+  follow their branches. A closed pull request's commits are shown from
+  the commits it last recorded; once no ref reaches them and a repack
+  prunes them, they are gone and only the conversation remains. A pull
+  request is an issue record with a `pr` part, sharing the issues'
+  numbers: a gateway before this version shows it as an issue, so upgrade
+  a site's gateways together.
 - **The heavier pages are bounded.** Compare, blame, code search and
   archive downloads read the gateway's mirror, never 0G, but each runs git
   for longer than other pages do. At most four run at once (more are

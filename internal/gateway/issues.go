@@ -158,6 +158,8 @@ type issuesData struct {
 
 type issueData struct {
 	Issue      *repo.Issue
+	Noun       string    // "issue" or "pull request"
+	Pull       *pullView // set on a pull request
 	Body       template.HTML
 	Events     []eventView
 	Base       string
@@ -217,6 +219,9 @@ func (s *Server) uiIssueList(w http.ResponseWriter, r *http.Request, b *browse, 
 	}
 	q := strings.ToLower(d.Q)
 	for _, is := range all {
+		if is.IsPull() {
+			continue // under Pull requests
+		}
 		if q != "" && !strings.Contains(strings.ToLower(is.Title), q) && "#"+strconv.Itoa(is.N) != q {
 			continue
 		}
@@ -234,31 +239,55 @@ func (s *Server) uiIssueList(w http.ResponseWriter, r *http.Request, b *browse, 
 }
 
 func (s *Server) uiIssue(w http.ResponseWriter, r *http.Request, b *browse, pg page, n int) {
-	s.uiIssueWith(w, r, b, pg, n, nil, http.StatusOK)
+	s.uiIssueWith(w, r, b, pg, n, nil, http.StatusOK, "conversation")
 }
 
 // uiIssueWith shows issue n; with draft, its editor open on the draft: the
 // fields the person changed as they submitted them, the others as they
 // are now, and the form's baseline the current version. An issue too busy
 // to read consistently still answers with the draft: alone, read-only.
-func (s *Server) uiIssueWith(w http.ResponseWriter, r *http.Request, b *browse, pg page, n int, draft *issueDraft, status int) {
+//
+// A pull request is shown the same way, under /-/pulls/ (pg.Tab "pulls"),
+// with its branches, and tab its conversation, commits or files; a number
+// asked for under the other path is sent to its own.
+func (s *Server) uiIssueWith(w http.ResponseWriter, r *http.Request, b *browse, pg page, n int, draft *issueDraft, status int, tab string) {
+	pulls := pg.Tab == "pulls"
+	noun := "issue"
+	if pulls {
+		noun = "pull request"
+	}
 	is, evs, err := b.rp.Issue(r.Context(), n)
 	if errors.Is(err, repo.ErrNoIssue) {
-		s.notFound(w, r, pg, fmt.Sprintf("No issue #%d in %s.", n, b.rp.Name))
+		s.notFound(w, r, pg, fmt.Sprintf("No %s #%d in %s.", noun, n, b.rp.Name))
 		return
+	}
+	if err == nil && is.IsPull() != pulls && draft == nil {
+		kind := "issues"
+		if is.IsPull() {
+			kind = "pulls"
+		}
+		http.Redirect(w, r, fmt.Sprintf("/%s/-/%s/%d", b.rp.Name, kind, n), http.StatusSeeOther)
+		return
+	}
+	if err == nil && is.IsPull() && is.IsOpen() {
+		if _, changed := s.syncPull(r.Context(), b, is); changed {
+			if is2, evs2, err2 := b.rp.Issue(r.Context(), n); err2 == nil {
+				is, evs = is2, evs2
+			}
+		}
 	}
 	if errors.Is(err, repo.ErrIssueBusy) && draft != nil {
 		// The timeline kept changing, so there is no consistent version
 		// to show the draft beside, nor one to base a new form on: the
 		// answer is the refused text alone, to copy, with no form (#102).
-		pg.Title = "Edit not saved · Issue #" + strconv.Itoa(n) + " · " + b.rp.Name
-		pg.Data = issueDraftData{N: n, Base: "/" + b.rp.Name + "/-/issues/", Draft: draft}
+		pg.Title = "Edit not saved · #" + strconv.Itoa(n) + " · " + b.rp.Name
+		pg.Data = issueDraftData{N: n, Base: "/" + b.rp.Name + "/-/" + pg.Tab + "/", Draft: draft}
 		s.render(w, r, status, "issuedraft.html", pg)
 		return
 	}
 	if errors.Is(err, repo.ErrIssueBusy) {
 		w.Header().Set("Retry-After", "1")
-		http.Error(w, "This issue is changing right now: reload in a moment.", http.StatusServiceUnavailable)
+		http.Error(w, "This "+noun+" is changing right now: reload in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	if err != nil {
@@ -268,11 +297,12 @@ func (s *Server) uiIssueWith(w http.ResponseWriter, r *http.Request, b *browse, 
 	user, _ := s.sessionUser(r)
 	me := repo.UserID(user)
 	role := effective(b.st.ACL, b.rv.OrgRole, user)
-	base := "/" + b.rp.Name + "/-/issues/"
+	base := "/" + b.rp.Name + "/-/issues/" // where #12 links go: an issue or a pull request
 	d := issueData{
 		Issue:    is,
 		Body:     issueHTML(base, is.Body),
-		Base:     base,
+		Base:     "/" + b.rp.Name + "/-/" + pg.Tab + "/",
+		Noun:     noun,
 		Editing:  r.URL.Query().Get("edit"),
 		Draft:    draft,
 		CanClose: me != "" && (me == is.Author || role >= repo.RoleWriter),
@@ -282,7 +312,7 @@ func (s *Server) uiIssueWith(w http.ResponseWriter, r *http.Request, b *browse, 
 	switch {
 	case me == "":
 	case is.Locked && role < repo.RoleWriter:
-		d.Locked = "This issue is locked: only people who can push here comment on it."
+		d.Locked = "This " + noun + " is locked: only people who can push here comment on it."
 	default:
 		d.CanComment = true
 	}
@@ -304,7 +334,15 @@ func (s *Server) uiIssueWith(w http.ResponseWriter, r *http.Request, b *browse, 
 			draft.Body = is.Body
 		}
 	}
-	pg.Title = is.Title + " · Issue #" + strconv.Itoa(n) + " · " + b.rp.Name
+	if is.IsPull() {
+		d.Pull = s.pullFor(r.Context(), b, is, tab, user)
+		d.CanClose = d.CanClose && !is.IsMerged() && (is.IsOpen() || !d.Pull.HeadGone)
+	}
+	label := "Issue"
+	if pulls {
+		label = "Pull request"
+	}
+	pg.Title = is.Title + " · " + label + " #" + strconv.Itoa(n) + " · " + b.rp.Name
 	pg.Data = d
 	s.render(w, r, status, "issue.html", pg)
 }
@@ -350,7 +388,9 @@ func (s *Server) issuePost(t *target, user string) (ok bool, refund func()) {
 
 var errTooMany = fmt.Errorf("you posted %d issues and comments here in the last hour: wait a while, or ask to be added to the repository", issuePosts)
 
-func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []string) {
+// uiIssuesPost writes to an issue, or to a pull request when kind is
+// "pulls" (the same actions; opening one is uiPullOpen's).
+func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []string, kind string) {
 	user, ok := s.formUserMax(w, r, issueFormMax)
 	if !ok {
 		return
@@ -368,7 +408,7 @@ func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []str
 		return
 	}
 	me := repo.UserID(user)
-	base := "/" + t.name + "/-/issues"
+	base := "/" + t.name + "/-/" + kind
 	// refund, once a post is counted, makes the limit count it once
 	// though its transaction may run again on a conflict, and takes it
 	// back if the post is not stored after all.
@@ -390,7 +430,7 @@ func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []str
 		return nil
 	}
 
-	if len(rest) == 0 || (len(rest) == 1 && rest[0] == "") {
+	if (len(rest) == 0 || (len(rest) == 1 && rest[0] == "")) && kind == "issues" {
 		var n int
 		n, err = t.rp.OpenIssue(ctx, me, r.PostFormValue("title"), normalizeText(r.PostFormValue("body")), func(tx store.Tx) error {
 			role, err := issueGuard(r, t, tx, user)
@@ -417,7 +457,16 @@ func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []str
 	back := fmt.Sprintf("%s/%d", base, n)
 	anchor := ""
 	var msg string
-	var draft *issueDraft // an edit refused for a conflict
+	var draft *issueDraft                // an edit refused for a conflict
+	var refsNow map[string]repo.RefEntry // a pull request's branches, to reopen it
+	if kind == "pulls" && len(rest) == 2 {
+		st, lerr := t.rp.Load(ctx)
+		if lerr != nil {
+			s.uiError(w, lerr)
+			return
+		}
+		refsNow = st.Refs
+	}
 	switch {
 	case len(rest) == 2:
 		action := rest[1]
@@ -428,6 +477,18 @@ func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []str
 			}
 			author := me == is.Author
 			canClose := author || role >= repo.RoleWriter
+			if is.IsPull() && !is.IsOpen() && (r.PostFormValue("reopen") == "1" || action == "reopen") {
+				// Closed pull requests do not follow their branches: the
+				// head is looked up as it is now.
+				head, ok := refsNow[is.PR.Head]
+				switch {
+				case is.IsMerged():
+					return nil, errors.New("a merged pull request cannot be reopened")
+				case !ok:
+					return nil, errors.New("its branch is deleted: push it again to reopen the pull request")
+				}
+				is.PR.HeadGone, is.PR.HeadOID = false, head.OID
+			}
 			switch action {
 			case "comment":
 				body := normalizeText(r.PostFormValue("body"))
@@ -580,7 +641,7 @@ func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []str
 		// the current version with this person's changes (#60). Nothing
 		// is kept on this gateway for a later request to find.
 		if b, ok := s.open(w, r); ok {
-			s.uiIssueWith(w, r, b, page{Repo: b.rv, Tab: "issues"}, n, draft, http.StatusConflict)
+			s.uiIssueWith(w, r, b, page{Repo: b.rv, Tab: kind}, n, draft, http.StatusConflict, "conversation")
 		}
 		return
 	case err != nil:

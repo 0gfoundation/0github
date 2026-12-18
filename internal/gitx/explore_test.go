@@ -106,3 +106,60 @@ func TestMergeBaseUnrelated(t *testing.T) {
 		t.Fatalf("merge-base of unrelated histories: %q %v", mb, err)
 	}
 }
+
+func TestGitAtLeast(t *testing.T) {
+	for v, want := range map[string]bool{
+		"git version 2.34.1\n": false, "git version 2.38.0": true, "git version 2.43.0": true,
+		"git version 3.0.0": true, "git version 2.39.3 (Apple Git-146)": true, "nonsense": false,
+	} {
+		if gitAtLeast(v, 2, 38) != want {
+			t.Errorf("%q: want %v", v, want)
+		}
+	}
+}
+
+func TestMergeCheck(t *testing.T) {
+	dir := t.TempDir()
+	run(t, dir, nil, "init", "-q", "-b", "main")
+	write := func(name, body string) { os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644) }
+	write("a.txt", "one\n")
+	write("b.txt", "b\n")
+	run(t, dir, nil, "add", "-A")
+	run(t, dir, nil, "commit", "-qm", "base")
+	run(t, dir, nil, "checkout", "-q", "-b", "clean")
+	write("b.txt", "b changed\n")
+	run(t, dir, nil, "commit", "-qam", "clean")
+	clean := run(t, dir, nil, "rev-parse", "HEAD")
+	run(t, dir, nil, "checkout", "-q", "-b", "clash", "main")
+	write("a.txt", "theirs\n")
+	run(t, dir, nil, "commit", "-qam", "clash")
+	clash := run(t, dir, nil, "rev-parse", "HEAD")
+	run(t, dir, nil, "checkout", "-q", "main")
+	write("a.txt", "ours\n")
+	run(t, dir, nil, "commit", "-qam", "main moves")
+	main := run(t, dir, nil, "rev-parse", "HEAD")
+	g := &Git{Dir: filepath.Join(dir, ".git"), Isolated: true}
+	countObjects := func() string { return run(t, dir, nil, "count-objects") }
+	before := countObjects()
+	ctx := context.Background()
+	st, err := g.MergeCheck(ctx, main, clean)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !CanMergeTree() {
+		if st.Known {
+			t.Fatal("an old git claims to know")
+		}
+		t.Skip("git before 2.38: merge-tree --write-tree is missing")
+	}
+	if !st.Known || !st.Clean {
+		t.Fatalf("clean merge: %+v", st)
+	}
+	st, err = g.MergeCheck(ctx, main, clash)
+	if err != nil || !st.Known || st.Clean || len(st.Conflicts) != 1 || st.Conflicts[0] != "a.txt" {
+		t.Fatalf("conflict: %+v %v", st, err)
+	}
+	if after := countObjects(); after != before {
+		t.Fatalf("the check wrote objects into the repository: %s → %s", before, after)
+	}
+}

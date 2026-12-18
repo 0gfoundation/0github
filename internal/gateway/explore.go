@@ -66,6 +66,10 @@ type compareData struct {
 	Stat               string
 	Files              []diffFile
 	Truncated          bool
+	// A pull request may be opened for two branches with something to
+	// merge; OpenPull is the one already open for them.
+	CanPull  bool
+	OpenPull int
 }
 
 // uiCompare shows what head has that base does not: the commits, and
@@ -147,6 +151,19 @@ func (s *Server) uiCompare(w http.ResponseWriter, r *http.Request) {
 		}
 		d.Truncated = truncated
 		d.Stat, d.Files = parseDiff(string(raw), changes, hc, mb)
+		bf, hf := fullRef(bref), fullRef(href)
+		if _, ok := b.st.Refs[bf]; ok && b.rv.IssuesOn && strings.HasPrefix(bf, "refs/heads/") && strings.HasPrefix(hf, "refs/heads/") {
+			if _, ok := b.st.Refs[hf]; ok {
+				d.CanPull = true
+				if rec, err := b.rp.OpenPullsByHead(r.Context()); err == nil {
+					for _, e := range rec[hf] {
+						if e.Base == bf {
+							d.OpenPull = e.N
+						}
+					}
+				}
+			}
+		}
 	}
 	pg.Data = d
 	s.render(w, r, http.StatusOK, "compare.html", pg)

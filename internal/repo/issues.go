@@ -64,6 +64,8 @@ type Issue struct {
 	// comment too): a read that sees the same Rev before and after reading
 	// the timeline read one revision of both (#61).
 	Rev int `json:"rev,omitempty"`
+	// PR is set on a pull request (pulls.go).
+	PR *PullInfo `json:"pr,omitempty"`
 }
 
 // IsOpen reports whether the issue is open.
@@ -74,7 +76,8 @@ type IssueEvent struct {
 	Seq       int    `json:"seq"`
 	Kind      string `json:"kind"`
 	Author    string `json:"author"`
-	Body      string `json:"body,omitempty"` // a comment's text; a retitle's old title
+	Body      string `json:"body,omitempty"`   // a comment's text; a retitle's old title; see pulls.go
+	Forced    bool   `json:"forced,omitempty"` // a head_pushed that rewrote the branch
 	Created   int64  `json:"created"`
 	Edited    int64  `json:"edited,omitempty"`
 	Removed   bool   `json:"removed,omitempty"`
@@ -83,8 +86,9 @@ type IssueEvent struct {
 
 // IssueIndex counts a repository's issues.
 type IssueIndex struct {
-	Last int `json:"last"` // the highest number given
-	Open int `json:"open"`
+	Last      int `json:"last"` // the highest number given, issues and pull requests alike
+	Open      int `json:"open"` // open issues, not pull requests
+	OpenPulls int `json:"openPulls,omitempty"`
 }
 
 func (r *Repo) issuePrefix() string {
@@ -291,7 +295,9 @@ func (r *Repo) OpenIssue(ctx context.Context, author, title, body string, allow 
 
 // UpdateIssue changes issue n in one transaction: fn may change it and
 // returns the timeline entries to add (their Seq and Created are filled
-// in). The open count follows the state.
+// in). The open counts follow the state, and so does the open pull
+// requests' record: reopening a pull request refuses with
+// *PullExistsError while another is open for its branches.
 func (r *Repo) UpdateIssue(ctx context.Context, n int, fn func(tx store.Tx, is *Issue) ([]IssueEvent, error)) error {
 	return r.Update(ctx, func(tx store.Tx) error {
 		var is Issue
@@ -302,7 +308,7 @@ func (r *Repo) UpdateIssue(ctx context.Context, n int, fn func(tx store.Tx, is *
 		if !found {
 			return ErrNoIssue
 		}
-		was := is.State
+		was, wasPull := is.State, is.PR != nil
 		evs, err := fn(tx, &is)
 		if err != nil {
 			return err
@@ -328,15 +334,25 @@ func (r *Repo) UpdateIssue(ctx context.Context, n int, fn func(tx store.Tx, is *
 			}
 		}
 		is.Updated, is.Rev = now, is.Rev+1
+		if wasPull != (is.PR != nil) {
+			return errors.New("repo: an issue cannot become a pull request, nor the reverse")
+		}
 		if was != is.State {
 			var ix IssueIndex
 			if _, err := r.getJSON(ctx, tx, r.indexKey(), &ix); err != nil {
 				return err
 			}
+			count := &ix.Open
+			if is.PR != nil {
+				count = &ix.OpenPulls
+				if err := r.listPull(ctx, tx, n, *is.PR, is.IsOpen()); err != nil {
+					return err
+				}
+			}
 			if is.IsOpen() {
-				ix.Open++
+				*count++
 			} else {
-				ix.Open = max(ix.Open-1, 0)
+				*count = max(*count-1, 0)
 			}
 			if err := r.putJSON(tx, r.indexKey(), ix); err != nil {
 				return err

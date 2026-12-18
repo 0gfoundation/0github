@@ -61,6 +61,9 @@ var pages = map[string]*template.Template{}
 func init() {
 	funcs := template.FuncMap{
 		"short":     func(s string) string { return shorten(s, 7) },
+		"short_ref": shortName,
+		"rangeOld":  func(r string) string { o, _, _ := strings.Cut(r, ".."); return o },
+		"rangeNew":  func(r string) string { _, n, _ := strings.Cut(r, ".."); return n },
 		"shortAddr": shortAddr,
 		"ago":       ago,
 		"size":      humanSize,
@@ -169,7 +172,15 @@ func (s *Server) uiPost(w http.ResponseWriter, r *http.Request) {
 	case len(segs) >= 4 && segs[2] == "-" && segs[3] == "issues":
 		r.SetPathValue("ns", segs[0])
 		r.SetPathValue("name", segs[1])
-		s.uiIssuesPost(w, r, segs[4:])
+		s.uiIssuesPost(w, r, segs[4:], "issues")
+	case len(segs) == 4 && segs[2] == "-" && segs[3] == "pulls":
+		r.SetPathValue("ns", segs[0])
+		r.SetPathValue("name", segs[1])
+		s.uiPullOpen(w, r)
+	case len(segs) > 4 && segs[2] == "-" && segs[3] == "pulls":
+		r.SetPathValue("ns", segs[0])
+		r.SetPathValue("name", segs[1])
+		s.uiIssuesPost(w, r, segs[4:], "pulls")
 	case len(segs) == 5 && segs[2] == "-" && segs[3] == "settings":
 		r.SetPathValue("ns", segs[0])
 		r.SetPathValue("name", segs[1])
@@ -244,6 +255,9 @@ func (s *Server) uiDispatch(w http.ResponseWriter, r *http.Request) {
 			return
 		case "issues":
 			s.uiIssuesGet(w, r, segs[4:])
+			return
+		case "pulls":
+			s.uiPullsGet(w, r, segs[4:])
 			return
 		case "compare":
 			s.uiCompare(w, r)
@@ -342,6 +356,7 @@ type repoView struct {
 	Empty           bool
 	IssuesOn        bool // the repository has issues (made through a gateway, not turned off)
 	OpenIssues      int
+	OpenPulls       int
 }
 
 func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, p page) {
@@ -476,6 +491,7 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request) (*browse, bool) {
 		rv.IssuesOn = true
 		if ix, err := rp.IssueCounts(r.Context()); err == nil {
 			rv.OpenIssues = ix.Open
+			rv.OpenPulls = ix.OpenPulls
 		}
 	}
 	// The default branch is linked by a name that opens it, not an

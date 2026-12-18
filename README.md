@@ -100,8 +100,9 @@ the steps it prints: `curl -fsSL https://<site>/install.sh | sh`.
 4. **Push and clone** with git:
 
    ```bash
-   git remote add origin 0g://<username>/notes
-   git push -u origin main
+   # -u makes the current branch track origin; leave it out to keep an
+   # existing upstream
+   git remote add origin 0g://<username>/notes && git push -u origin main
 
    0git clone <username>/notes          # or: git clone 0g://<username>/notes
    ```

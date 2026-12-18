@@ -276,6 +276,13 @@ input.title { width: 100%; font-size: 16px !important; }
 .state { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 4px 12px; font-weight: 600; font-size: 13px; color: #fff; }
 .state.open { background: var(--ok); }
 .state.closed { background: var(--accent); }
+.state.merged { background: var(--accent); }
+.state.declined { background: var(--bad); }
+.st-declined { color: var(--bad); }
+.prbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.mergebox { display: flex; gap: 12px; align-items: flex-start; }
+.mergebox .dot { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: #fff; flex: none; }
+.mergebox .dot.ok { background: var(--ok); } .mergebox .dot.warn { background: var(--warn); } .mergebox .dot.muted { background: var(--fg-muted); }
 .issuehead h1 { font-size: 26px; letter-spacing: -0.5px; margin: 0 0 10px; font-weight: 650; overflow-wrap: anywhere; }
 .issuehead h1 .n { color: var(--fg-muted); font-weight: 400; }
 .issuehead .meta { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding-bottom: 18px; margin-bottom: 22px; border-bottom: 1px solid var(--border); }
@@ -290,6 +297,7 @@ input.title { width: 100%; font-size: 16px !important; }
 .event .dot { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--bg-muted); color: var(--fg-muted); flex: none; }
 .event .dot.open { background: var(--ok); color: #fff; }
 .event .dot.closed { background: var(--accent); color: #fff; }
+.event .dot.declined { background: var(--bad); color: #fff; }
 .event b { color: var(--fg); }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
 details.more > summary { list-style: none; cursor: pointer; }
@@ -349,7 +357,8 @@ footer .grow { flex: 1; }
     <a href="/{{.Name}}{{if .Ref}}/-/tree/{{pe .Ref}}{{end}}" class="{{if eq $.Tab "code"}}on{{end}}">{{template "i-code"}}Code</a>
     {{if and (not .Empty) (or .Ref .Head)}}<a href="/{{.Name}}/-/commits/{{if .Ref}}{{pe .Ref}}{{else}}{{pe .Head}}{{end}}" class="{{if eq $.Tab "commits"}}on{{end}}">{{template "i-commit"}}Commits</a>
     <a href="/{{.Name}}/-/refs" class="{{if eq $.Tab "refs"}}on{{end}}">{{template "i-branch"}}Branches &amp; tags</a>{{end}}
-    {{if .IssuesOn}}<a href="/{{.Name}}/-/issues" class="{{if eq $.Tab "issues"}}on{{end}}">{{template "i-issue"}}Issues{{if .OpenIssues}} <span class="count">{{.OpenIssues}}</span>{{end}}</a>{{end}}
+    {{if .IssuesOn}}<a href="/{{.Name}}/-/issues" class="{{if eq $.Tab "issues"}}on{{end}}">{{template "i-issue"}}Issues{{if .OpenIssues}} <span class="count">{{.OpenIssues}}</span>{{end}}</a>
+    <a href="/{{.Name}}/-/pulls" class="{{if eq $.Tab "pulls"}}on{{end}}">{{template "i-pull"}}Pull requests{{if .OpenPulls}} <span class="count">{{.OpenPulls}}</span>{{end}}</a>{{end}}
     {{if .ACL}}<a href="/{{.Name}}/-/settings" class="{{if eq $.Tab "settings"}}on{{end}}">{{if $p.IsAdmin}}{{template "i-gear"}}Settings{{else}}{{template "i-users"}}People{{end}}</a>{{end}}
   </nav>
 </div></div>
@@ -460,4 +469,7 @@ document.addEventListener("change", function (e) {
 {{define "i-issue-closed"}}<svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.8"/></svg>{{end}}
 {{define "i-lock2"}}<svg class="i" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>{{end}}
 {{define "i-pencil"}}<svg class="i" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>{{end}}
+{{define "i-pull"}}<svg class="i" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.2"/><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="18" r="2.2"/><path d="M6 8.2v7.6M18 15.8V9a3 3 0 0 0-3-3h-4M13 3.5L10.5 6 13 8.5"/></svg>{{end}}
+{{define "i-merged"}}<svg class="i" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="12" r="2.2"/><path d="M6 7.2v9.6M6 7.5c0 3 3 4.5 9.8 4.5"/></svg>{{end}}
+{{define "i-pull-closed"}}<svg class="i" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.2"/><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="18" r="2.2"/><path d="M6 8.2v7.6M18 15.8V11M15.5 4.5l5 5M20.5 4.5l-5 5"/></svg>{{end}}
 {{define "i-comment"}}<svg class="i" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg>{{end}}

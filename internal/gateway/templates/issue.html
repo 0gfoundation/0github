@@ -24,15 +24,51 @@
   <div class="pagehead" style="margin-bottom:0">
     <div><h1>{{$is.Title}} <span class="n">#{{$is.N}}</span></h1></div>
     {{if $d.CanEdit}}<a class="btn" href="?edit=issue">{{template "i-pencil"}}Edit</a>{{end}}
-    {{if .User}}<a class="btn primary" href="/{{$r.Name}}/-/issues/new">New issue</a>{{end}}
+    {{if and .User (not $d.Pull)}}<a class="btn primary" href="/{{$r.Name}}/-/issues/new">New issue</a>{{end}}
   </div>
   {{end}}
   <div class="meta">
-    {{if $is.IsOpen}}<span class="state open">{{template "i-issue"}}Open</span>{{else}}<span class="state closed">{{template "i-issue-closed"}}Closed</span>{{end}}
+    {{if $d.Pull}}{{if $is.IsOpen}}<span class="state open">{{template "i-pull"}}Open</span>{{else if $is.IsMerged}}<span class="state merged">{{template "i-merged"}}Merged</span>{{else}}<span class="state declined">{{template "i-pull-closed"}}Closed</span>{{end}}
+    {{else if $is.IsOpen}}<span class="state open">{{template "i-issue"}}Open</span>{{else}}<span class="state closed">{{template "i-issue-closed"}}Closed</span>{{end}}
     {{if $is.Locked}}<span class="badge">{{template "i-lock"}}locked</span>{{end}}
-    <span class="muted"><b style="color:var(--fg)">{{$p.Who $is.Author}}</b> opened this {{ago (unix $is.Created)}} · {{$is.Comments}} comment{{if ne $is.Comments 1}}s{{end}}</span>
+    {{with $d.Pull}}<span class="muted"><b style="color:var(--fg)">{{$p.Who $is.Author}}</b>
+      {{if $is.IsMerged}}merged {{.Count}} commit{{if ne .Count 1}}s{{end}} into{{else}}wants to merge {{.Count}} commit{{if ne .Count 1}}s{{end}} into{{end}}
+      {{if .BaseLink}}<a class="badge mono" href="/{{$r.Name}}/-/tree/{{pe .BaseLink}}">{{.Base}}</a>{{else}}<span class="badge mono" title="deleted"><s>{{.Base}}</s></span>{{end}} from
+      {{if .HeadLink}}<a class="badge mono" href="/{{$r.Name}}/-/tree/{{pe .HeadLink}}">{{.Head}}</a>{{else}}<span class="badge mono" title="deleted"><s>{{.Head}}</s></span>{{end}}</span>
+    {{else}}<span class="muted"><b style="color:var(--fg)">{{$p.Who $is.Author}}</b> opened this {{ago (unix $is.Created)}} · {{$is.Comments}} comment{{if ne $is.Comments 1}}s{{end}}</span>{{end}}
   </div>
 </div>
+{{with $d.Pull}}
+<nav class="tabs" style="margin:0 0 18px;border-bottom:1px solid var(--border)">
+  <a href="{{$d.Base}}{{$is.N}}" class="{{if eq .Tab "conversation"}}on{{end}}">{{template "i-comment"}}Conversation{{if $is.Comments}} <span class="count">{{$is.Comments}}</span>{{end}}</a>
+  <a href="{{$d.Base}}{{$is.N}}/commits" class="{{if eq .Tab "commits"}}on{{end}}">{{template "i-commit"}}Commits <span class="count">{{.Count}}</span></a>
+  <a href="{{$d.Base}}{{$is.N}}/files" class="{{if eq .Tab "files"}}on{{end}}">{{template "i-file"}}Files changed</a>
+</nav>
+{{if .CommitsGone}}{{if ne .Tab "conversation"}}<div class="box"><div class="empty muted">This pull request's commits are no longer stored here: its branch was deleted and the repository repacked.</div></div>{{end}}
+{{else if eq .Tab "commits"}}
+<div class="box"><table class="list">
+  {{range .Commits}}
+  <tr class="commitrow">
+    <td><a class="subj" href="/{{$r.Name}}/-/commit/{{.OID}}">{{.Subject}}</a><div class="muted small">{{.Author}} committed {{ago .Time}}</div></td>
+    <td class="right"><a class="sha" href="/{{$r.Name}}/-/commit/{{.OID}}">{{short .OID}}</a>
+      <div class="small" style="margin-top:4px"><a href="/{{$r.Name}}/-/tree/{{.OID}}">Browse files</a></div></td>
+  </tr>
+  {{else}}<tr><td class="muted">No commits.</td></tr>{{end}}
+  {{if gt .Count (len .Commits)}}<tr><td colspan="2" class="muted small">and {{sub .Count (len .Commits)}} older…</td></tr>{{end}}
+</table></div>
+{{else if eq .Tab "files"}}
+{{if .Stat}}<div class="box"><div class="code"><table><tr><td>{{.Stat}}</td></tr></table></div></div>{{end}}
+{{range .Files}}
+<div class="box">
+  <div class="boxhead"><span class="grow mono">{{.Name}}</span>
+    {{if .LinkRev}}<a class="small" href="/{{$r.Name}}/-/blob/{{.LinkRev}}/{{pe .LinkPath}}">view file</a>{{end}}</div>
+  <div class="code diff"><table>{{range .Lines}}<tr class="{{.Kind}}"><td>{{.Text}}</td></tr>{{end}}</table></div>
+</div>
+{{else}}<div class="box"><div class="empty muted">No changes.</div></div>{{end}}
+{{if .Truncated}}<p class="muted">The diff is too large to show in full. Clone the repository to see all of it.</p>{{end}}
+{{end}}
+{{end}}
+{{if or (not $d.Pull) (eq $d.Pull.Tab "conversation")}}
 
 <div class="timeline">
   <div class="comment{{if eq $is.Author (or $p.User "-")}} mine{{end}}" id="e0">
@@ -72,10 +108,37 @@
     {{else if eq .Kind "reopened"}}<span class="dot open">{{template "i-issue"}}</span><span><b>{{$p.Who .Author}}</b> reopened this {{ago (unix .Created)}}</span>
     {{else if eq .Kind "locked"}}<span class="dot">{{template "i-lock2"}}</span><span><b>{{$p.Who .Author}}</b> locked this {{ago (unix .Created)}}</span>
     {{else if eq .Kind "unlocked"}}<span class="dot">{{template "i-lock2"}}</span><span><b>{{$p.Who .Author}}</b> unlocked this {{ago (unix .Created)}}</span>
-    {{else if eq .Kind "retitled"}}<span class="dot">{{template "i-pencil"}}</span><span><b>{{$p.Who .Author}}</b> changed the title from <s>{{.Body}}</s> {{ago (unix .Created)}}</span>{{end}}
+    {{else if eq .Kind "retitled"}}<span class="dot">{{template "i-pencil"}}</span><span><b>{{$p.Who .Author}}</b> changed the title from <s>{{.Body}}</s> {{ago (unix .Created)}}</span>
+    {{else if eq .Kind "merged"}}<span class="dot closed">{{template "i-merged"}}</span><span>{{if .Author}}<b>{{$p.Who .Author}}</b> merged this{{else}}Merged{{end}} in <a class="sha" href="/{{$r.Name}}/-/commit/{{.Body}}">{{short .Body}}</a> {{ago (unix .Created)}}</span>
+    {{else if eq .Kind "head_pushed"}}<span class="dot">{{template "i-commit"}}</span><span>{{if .Author}}<b>{{$p.Who .Author}}</b> {{end}}{{if .Forced}}force-pushed{{else}}pushed to{{end}} the branch: <span class="sha">{{short (rangeOld .Body)}}</span> → <a class="sha" href="/{{$r.Name}}/-/commit/{{rangeNew .Body}}">{{short (rangeNew .Body)}}</a> {{ago (unix .Created)}}</span>
+    {{else if eq .Kind "head_deleted"}}<span class="dot declined">{{template "i-branch"}}</span><span>The branch was deleted {{ago (unix .Created)}}</span>
+    {{else if eq .Kind "head_restored"}}<span class="dot">{{template "i-branch"}}</span><span>{{if .Author}}<b>{{$p.Who .Author}}</b> pushed{{else}}Pushed{{end}} the branch again at <a class="sha" href="/{{$r.Name}}/-/commit/{{.Body}}">{{short .Body}}</a> {{ago (unix .Created)}}</span>{{end}}
   </div>
   {{end}}
   {{end}}
+
+  {{with $d.Pull}}{{if $is.IsOpen}}
+  <div class="comment" id="merge">
+    {{if or .HeadGone .BaseGone}}<span class="mergebox"><span class="dot muted">{{template "i-branch"}}</span></span>
+    <div class="box pad" style="flex:1"><b>{{if .HeadGone}}The branch {{.Head}} is deleted.{{else}}The branch {{.Base}} is deleted.{{end}}</b>
+      <div class="muted small">{{if .HeadGone}}Push it again to carry on, or close this pull request.{{else}}Push {{.Base}} again, or close this pull request.{{end}}</div></div>
+    {{else}}
+    <span class="mergebox">{{if or .FastForward (and .Checked .Merge.Clean)}}<span class="dot ok">{{template "i-check"}}</span>{{else if .Checked}}<span class="dot warn">!</span>{{else}}<span class="dot muted">?</span>{{end}}</span>
+    <div class="box" style="flex:1">
+      <div class="pad">
+        {{if .FastForward}}<b>{{.Base}} can fast-forward to {{.Head}}.</b><div class="muted small">No merge commit is needed.</div>
+        {{else if and .Checked .Merge.Clean}}<b>This branch has no conflicts with {{.Base}}.</b><div class="muted small">It merges cleanly.</div>
+        {{else if .Checked}}<b>This branch has conflicts to resolve.</b><div class="muted small">Conflicting files: {{range $i, $f := .Merge.Conflicts}}{{if $i}}, {{end}}<span class="mono">{{$f}}</span>{{end}}</div>
+        {{else}}<b>Whether this merges cleanly is not known here.</b><div class="muted small">Merge it locally to find out.</div>{{end}}
+      </div>
+      <div class="boxhead small" style="display:block;border-top:1px solid var(--border);border-bottom:0">
+        <div class="muted" style="margin-bottom:6px">{{if .CanMergeHere}}Merge it with git: the push merges this pull request and signs the branch with your key.{{else}}Someone who can push to {{.Base}} merges it, with git: the push marks this pull request merged.{{end}}</div>
+        <div class="clone"><input readonly value="{{.MergeCmd}}" aria-label="Merge command"><button class="btn" data-copy="{{.MergeCmd}}">Copy</button></div>
+      </div>
+    </div>
+    {{end}}
+  </div>
+  {{end}}{{end}}
 
   {{if $d.CanComment}}
   <div class="comment" id="reply">
@@ -85,7 +148,7 @@
       <div class="boxhead"><h3 class="grow">Add a comment</h3></div>
       <div style="padding:12px"><textarea name="body" maxlength="65536" placeholder="Leave a comment. Markdown works."></textarea>
       <div class="actions" style="margin-top:10px">
-        {{if $d.CanClose}}{{if $is.IsOpen}}<button class="btn" name="close" value="1">{{template "i-issue-closed"}}Close issue</button>{{else}}<button class="btn" name="reopen" value="1">{{template "i-issue"}}Reopen issue</button>{{end}}{{end}}
+        {{if $d.CanClose}}{{if $is.IsOpen}}<button class="btn" name="close" value="1">{{template "i-issue-closed"}}Close {{$d.Noun}}</button>{{else}}<button class="btn" name="reopen" value="1">{{template "i-issue"}}Reopen {{$d.Noun}}</button>{{end}}{{end}}
         <button class="btn primary">Comment</button>
       </div></div>
     </form>
@@ -94,7 +157,7 @@
   <div class="flash err">{{template "i-lock2"}}{{$d.Locked}}</div>
   {{if $d.CanClose}}
   <div class="actions">
-    <form class="inline" method="post" action="{{$d.Base}}{{$is.N}}/{{if $is.IsOpen}}close{{else}}reopen{{end}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="btn">{{if $is.IsOpen}}{{template "i-issue-closed"}}Close issue{{else}}{{template "i-issue"}}Reopen issue{{end}}</button></form>
+    <form class="inline" method="post" action="{{$d.Base}}{{$is.N}}/{{if $is.IsOpen}}close{{else}}reopen{{end}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="btn">{{if $is.IsOpen}}{{template "i-issue-closed"}}Close {{$d.Noun}}{{else}}{{template "i-issue"}}Reopen {{$d.Noun}}{{end}}</button></form>
   </div>
   {{end}}
   {{else if not .User}}
@@ -107,4 +170,5 @@
   </div>
   {{end}}
 </div>
+{{end}}
 {{end}}

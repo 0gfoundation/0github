@@ -1,6 +1,6 @@
 # Pull requests
 
-Status: proposed · 2026-12-18 · builds on issues (v0.1.x) and the compare view (v0.1.16)
+Status: agreed (§11: CLI merge first, shared numbers, anyone who may open issues, merge check needs git ≥ 2.38); plan steps 1–4 and 6 built, step 5 (CLI) next · 2026-12-18 · builds on issues (v0.1.x) and the compare view (v0.1.16)
 
 ## 1. Goals
 

@@ -235,6 +235,7 @@ func (s *Server) doPush(r *http.Request) (result *PushResponse, _ error) {
 		return nil, err
 	}
 	recorded := false
+	var applied []repo.RefUpdate
 	for _, r := range res {
 		for i := range results {
 			if results[i].Ref == r.Name && results[i].Error == "" {
@@ -242,7 +243,17 @@ func (s *Server) doPush(r *http.Request) (result *PushResponse, _ error) {
 			}
 		}
 		recorded = recorded || r.Err == ""
+		if r.Err == "" {
+			for _, u := range updates {
+				if u.Name == r.Name {
+					applied = append(applied, u)
+				}
+			}
+		}
 	}
+	// Pull requests the push merged or moved: after the commit, and never
+	// failing the push.
+	s.afterPush(ctx, t, g, st, applied, c.User)
 	if recorded && pack != nil {
 		resp.Pack = pack
 		packsync.Mark(s.seenFile(t), nil, pack.ID)

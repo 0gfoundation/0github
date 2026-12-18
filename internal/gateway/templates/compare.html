@@ -22,6 +22,19 @@
 {{else if $d.Same}}
 <div class="box"><div class="empty muted">There is nothing to compare: <b>{{$d.BaseLabel}}</b> has everything in <b>{{$d.HeadLbl}}</b>.</div></div>
 {{else}}
+{{if $d.OpenPull}}<div class="flash ok">{{template "i-pull"}} <a href="/{{$r.Name}}/-/pulls/{{$d.OpenPull}}">Pull request #{{$d.OpenPull}}</a> is open for these branches.</div>
+{{else if $d.CanPull}}{{if .User}}
+<details class="box" style="margin-bottom:16px" open>
+  <summary class="boxhead" style="cursor:pointer"><span class="grow"><b>{{template "i-pull"}} Open a pull request</b> <span class="muted small">to merge {{$d.HeadLbl}} into {{$d.BaseLabel}}</span></span></summary>
+  <form method="post" action="/{{$r.Name}}/-/pulls" class="pad">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="base" value="{{$d.Base}}"><input type="hidden" name="head" value="{{$d.Head}}">
+    <div class="field"><label for="title">Title</label><input class="title" type="text" id="title" name="title" required maxlength="256" value="{{with $d.Commits}}{{if eq (len .) 1}}{{(index . 0).Subject}}{{end}}{{end}}"></div>
+    <div class="field"><label for="body">Description</label><textarea id="body" name="body" maxlength="65536" placeholder="What does it change, and why? Markdown works."></textarea></div>
+    <div class="actions"><button class="btn primary">Open pull request</button></div>
+  </form>
+</details>
+{{else}}<p class="muted"><a href="/-/signin">Sign in</a> to open a pull request for these branches.</p>{{end}}{{end}}
 <div class="box">
   <div class="boxhead"><span class="grow"><b>{{$d.Count}} commit{{if ne $d.Count 1}}s{{end}}</b> on <span class="mono">{{$d.HeadLbl}}</span> that <span class="mono">{{$d.BaseLabel}}</span> does not have</span>
     <a class="btn ghost small" href="/{{$r.Name}}/-/compare/{{pe $d.Head}}...{{pe $d.Base}}">Swap</a></div>

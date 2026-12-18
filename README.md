@@ -36,6 +36,10 @@ curl -fsSL https://raw.githubusercontent.com/0gfoundation/0github/main/install.s
   encrypted on the pusher's machine, and its names and metadata are sealed.
   Only its organization's members can read it. Removing a member rotates the
   key and re-seals the repository.
+- **Pull requests.** Propose a branch's changes from the compare page,
+  discuss them, and see their commits, diff and whether they merge
+  cleanly. Merging is a signed push like any other: `git merge` and
+  `git push` mark the pull request merged.
 - **Issues.** Every repository has issues, with Markdown comments, closing
   and reopening, locking and `#12` links. On public repositories anyone
   signed in can take part, and private repositories' issues are encrypted
@@ -142,6 +146,26 @@ Every repository has an **Issues** tab:
   edit any issue, lock conversations and remove comments.
 - **Limits:** titles are up to 256 characters and texts up to 64 KB. People
   without a role in the repository can post 20 times an hour to it.
+
+### Pull requests
+
+Push a branch, then open **Compare** (from the repository's page or
+**Branches & tags**), choose the base and the branch, and open a pull
+request. It has a conversation like an issue's, plus its commits, the
+files it changes and whether it merges: a fast-forward, cleanly, or with
+conflicts (this check needs git 2.38 or later on the site).
+
+- **Who takes part:** anyone who may open issues opens pull requests from
+  the repository's branches, and comments. The author, or anyone who can
+  push, closes and reopens one.
+- **Merging is a push.** The gateway never moves a branch for anyone: the
+  page gives the git commands, and the push that brings the branch's
+  commits into the base marks the pull request merged, by whoever pushed.
+  Squash and rebase merges make new commits, so close those pull requests
+  by hand for now.
+- **Branches move:** pushes to the branch show in the conversation; a
+  deleted branch is shown, and the pull request reopens only once the
+  branch is pushed again.
 
 ### Command reference
 

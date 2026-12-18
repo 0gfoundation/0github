@@ -130,7 +130,7 @@ func TestExploreViewsPrivate(t *testing.T) {
 	bob := newBrowser(t, w.srv.URL)
 	bob.signIn(w.bobK)
 	anon := newBrowser(t, w.srv.URL)
-	for _, p := range []string{"compare", "compare/main...dev", "blame/main/a.txt", "search?q=key", "archive/main.zip"} {
+	for _, p := range []string{"compare", "compare/main...dev", "blame/main/a.txt", "search?q=key", "archive/main.zip", "pulls", "pulls/1", "pulls/1/files"} {
 		for _, b := range []*browser{bob, anon} {
 			if code, body := b.get("/alice/secret/-/" + p); code != http.StatusNotFound || strings.Contains(body, "secret/-/") {
 				t.Errorf("outsider %s: %d", p, code)

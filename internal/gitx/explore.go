@@ -6,8 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -246,4 +251,118 @@ func (g *Git) Archive(ctx context.Context, w io.Writer, rev, format, prefix stri
 		return ErrTooLarge
 	}
 	return nil
+}
+
+// MergeStatus is what merging head into base would do.
+type MergeStatus struct {
+	Known     bool     // false when this git cannot tell (before 2.38)
+	Clean     bool     // merges without conflicts
+	Conflicts []string // the files that conflict, when not clean
+}
+
+// MergeCheck merges head into base without touching any ref or the
+// repository's objects: git merge-tree --write-tree (git 2.38 and later)
+// writes the merged tree's new objects into a throwaway object directory
+// that borrows the repository's as an alternate.
+func (g *Git) MergeCheck(ctx context.Context, base, head string) (MergeStatus, error) {
+	if !CanMergeTree() {
+		return MergeStatus{}, nil
+	}
+	objects, err := g.ObjectDir()
+	if err != nil {
+		return MergeStatus{}, err
+	}
+	if !filepath.IsAbs(objects) {
+		dir, err := g.GitDir()
+		if err != nil {
+			return MergeStatus{}, err
+		}
+		objects = filepath.Join(dir, objects)
+	}
+	scratch, err := os.MkdirTemp("", "0github-merge-*")
+	if err != nil {
+		return MergeStatus{}, err
+	}
+	defer os.RemoveAll(scratch)
+	c := g.cmd("merge-tree", "--write-tree", "--name-only", "--no-messages", base, head)
+	if c.Env == nil {
+		c.Env = os.Environ()
+	}
+	c.Env = append(c.Env, "GIT_OBJECT_DIRECTORY="+scratch, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+objects)
+	var out, errb bytes.Buffer
+	c.Stdout, c.Stderr = &out, &errb
+	if err := c.Start(); err != nil {
+		return MergeStatus{}, err
+	}
+	done := make(chan error, 1)
+	go func() { done <- c.Wait() }()
+	select {
+	case <-ctx.Done():
+		c.Process.Kill()
+		<-done
+		return MergeStatus{}, ctx.Err()
+	case err = <-done:
+	}
+	code := 0
+	if err != nil {
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) {
+			return MergeStatus{}, err
+		}
+		code = ee.ExitCode()
+	}
+	switch code {
+	case 0:
+		return MergeStatus{Known: true, Clean: true}, nil
+	case 1:
+		st := MergeStatus{Known: true}
+		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+		for _, l := range lines[1:] { // the first line is the tree
+			if l == "" {
+				break
+			}
+			if !slices.Contains(st.Conflicts, l) {
+				st.Conflicts = append(st.Conflicts, l)
+			}
+		}
+		return st, nil
+	}
+	return MergeStatus{}, fmt.Errorf("git merge-tree: exit %d: %s", code, strings.TrimSpace(errb.String()))
+}
+
+var mergeTree struct {
+	once sync.Once
+	ok   bool
+}
+
+// CanMergeTree reports whether the installed git has merge-tree
+// --write-tree (2.38 and later).
+func CanMergeTree() bool {
+	mergeTree.once.Do(func() {
+		out, err := exec.Command("git", "version").Output()
+		if err != nil {
+			return
+		}
+		mergeTree.ok = gitAtLeast(string(out), 2, 38)
+	})
+	return mergeTree.ok
+}
+
+// gitAtLeast reports whether `git version` output v names major.minor or
+// later.
+func gitAtLeast(v string, major, minor int) bool {
+	f := strings.Fields(v)
+	if len(f) < 3 {
+		return false
+	}
+	parts := strings.SplitN(f[2], ".", 3)
+	if len(parts) < 2 {
+		return false
+	}
+	ma, err1 := strconv.Atoi(parts[0])
+	mi, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return ma > major || (ma == major && mi >= minor)
 }

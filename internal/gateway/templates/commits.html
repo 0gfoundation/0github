@@ -22,7 +22,7 @@
   </table>
 </div>
 <div class="pager">
-  {{if gt $d.Page 1}}<a class="btn" href="?page={{dec $d.Page}}">← Newer</a>{{end}}
-  {{if $d.More}}<a class="btn" href="?page={{inc $d.Page}}">Older →</a>{{end}}
+  {{if gt $d.Page 1}}<a class="btn" href="/{{$r.Name}}/-/commits/{{pe (full $r.Ref)}}{{if $d.Path}}/{{pe $d.Path}}{{end}}?page={{dec $d.Page}}">← Newer</a>{{end}}
+  {{if $d.More}}<a class="btn" href="/{{$r.Name}}/-/commits/{{pe (full $r.Ref)}}{{if $d.Path}}/{{pe $d.Path}}{{end}}?page={{inc $d.Page}}">Older →</a>{{end}}
 </div>
 {{end}}

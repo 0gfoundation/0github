@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -381,5 +382,33 @@ func TestSavedBranchLinkSurvivesNewTag(t *testing.T) {
 	}
 	if got := get(t, b, "/alice/app/-/raw/main/README.md", 200); got != "branch-readme\n" {
 		t.Fatalf("old short raw link: %q", got)
+	}
+}
+
+// #113 follow-up: the Source and pager links a short URL's page makes
+// carry the resolved ref and path, so saving them is safe from a tag
+// made later whose name continues the branch's into the path.
+func TestQueryLinksKeepRefAndPath(t *testing.T) {
+	r := newRig(t)
+	r.alice.Create(context.Background(), "public")
+	var tip string
+	for i := 0; i <= commitsPage; i++ {
+		tip = r.file("docs/notes.md", fmt.Sprintf("# branch %d\n", i), "branch")
+	}
+	r.pushRefs(map[string]string{"refs/heads/main": tip})
+	b := newBrowser(t, r.srv.URL)
+	source := hrefTo(t, get(t, b, "/alice/app/-/blob/main/docs/notes.md", 200), "/alice/app/-/blob/refs/heads/main/docs/notes.md?plain=1")
+	older := hrefTo(t, get(t, b, "/alice/app/-/commits/main/docs/notes.md", 200), "/alice/app/-/commits/refs/heads/main/docs/notes.md?page=2")
+
+	r.git("checkout", "-q", "-b", "other")
+	r.git("rm", "-rq", "docs")
+	tag := r.file("notes.md", "# tag\n", "tag")
+	r.git("checkout", "-q", "main")
+	r.pushRefs(map[string]string{"refs/tags/main/docs": tag})
+	if page := get(t, b, source, 200); !strings.Contains(page, "# branch") {
+		t.Fatalf("%s after tag main/docs:\n%s", source, page)
+	}
+	if page := get(t, b, older, 200); !strings.Contains(page, ">branch<") || strings.Contains(page, ">tag<") {
+		t.Fatalf("%s after tag main/docs:\n%s", older, page)
 	}
 }

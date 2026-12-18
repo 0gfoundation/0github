@@ -13,7 +13,7 @@
   {{end}}
   <div class="boxhead">
     <span class="grow muted small">{{if $d.Lines}}{{len $d.Lines}} line{{if ne (len $d.Lines) 1}}s{{end}} · {{end}}{{size $d.Size}}</span>
-    {{if $d.Markdown}}<a class="btn" href="?plain=1">Source</a>{{end}}
+    {{if $d.Markdown}}<a class="btn" href="/{{$r.Name}}/-/blob/{{pe (full $r.Ref)}}/{{pe $d.Path}}?plain=1">Source</a>{{end}}
     <a class="btn" href="/{{$r.Name}}/-/commits/{{pe (full $r.Ref)}}/{{pe $d.Path}}">History</a>
     <a class="btn" href="/{{$r.Name}}/-/raw/{{pe (full $r.Ref)}}/{{pe $d.Path}}">Raw</a>
   </div>

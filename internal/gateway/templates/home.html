@@ -43,8 +43,13 @@
   <a class="btn primary" href="/-/invitations">View invitation</a>
 </div>
 {{end}}
-<div class="pagehead"><h1>Repositories</h1>
-  <a class="btn primary" href="/-/new">{{template "i-plus"}}New repository</a></div>
+<section class="dash">
+  <span class="avatar lg" style="--h:{{hue .Name}}">{{initial .Name}}</span>
+  <div class="grow"><span class="muted small">Welcome back</span><h1>{{.Name}}</h1>
+    <div class="clone"><input readonly value="curl -fsSL {{.Site}}/install.sh | sh" aria-label="Install 0git"><button class="btn" data-copy="curl -fsSL {{.Site}}/install.sh | sh">Copy</button></div></div>
+  <a class="btn primary lg" href="/-/new">{{template "i-plus"}}New repository</a>
+</section>
+<h2 class="section-title">Repositories</h2>
 {{if not $mine}}
 <div class="box"><div class="empty">
   <div class="ico">{{template "i-repo"}}</div>
@@ -82,7 +87,7 @@
 
 {{define "repocard"}}
 <a class="card" href="/{{.Name}}">
-  <div class="title">{{template "i-repo"}}<span class="n"><span class="ns">{{parent .Name}} /</span> {{base .Name}}</span>{{if .Private}}<span class="badge warn">{{template "i-lock"}}private</span>{{end}}</div>
+  <div class="title"><span class="avatar sq sm" style="--h:{{hue (base .Name)}}">{{initial (base .Name)}}</span><span class="n"><span class="ns">{{parent .Name}} /</span> {{base .Name}}</span>{{if .Private}}<span class="badge warn">{{template "i-lock"}}private</span>{{end}}</div>
   <div class="meta">
     {{if .Head}}<span>{{template "i-branch"}}{{.Head}}</span>{{end}}
     <span>{{template "i-clock"}}{{if .Unavailable}}Temporarily unavailable{{else if not .Pushed.IsZero}}Updated {{ago .Pushed}}{{else}}Empty{{end}}</span>

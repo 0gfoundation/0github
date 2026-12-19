@@ -81,6 +81,7 @@ func init() {
 		"unix":      func(n int64) time.Time { return time.Unix(n, 0) },
 		"usd":       usd,
 		"hue":       hue,
+		"ftype":     fileType,
 		"expiresIn": expiresIn,
 		"roleName":  roleName,
 		"list":      func(v ...string) []string { return v },
@@ -313,6 +314,36 @@ func (p page) Who(id string) string {
 		return shortAddr(id)
 	}
 	return p.who(id)
+}
+
+// fileType is a short name for a file's kind, from its name, which the
+// tree view colors its icon by: "" for kinds it has no color for.
+func fileType(name string) string {
+	lower := strings.ToLower(name)
+	switch lower {
+	case "makefile", "dockerfile", "license", "copying":
+		return lower
+	case "go.mod", "go.sum", "package.json", "cargo.toml":
+		return "deps"
+	}
+	if strings.HasPrefix(lower, ".git") {
+		return "git"
+	}
+	ext := lower[strings.LastIndexByte(lower, '.')+1:]
+	if ext == lower {
+		return ""
+	}
+	switch ext {
+	case "go", "md", "js", "mjs", "ts", "tsx", "jsx", "css", "html", "json", "py", "rs", "sh", "c", "h", "cpp", "java", "rb", "sol", "toml", "lock":
+		return ext
+	case "yml", "yaml":
+		return "yml"
+	case "png", "jpg", "jpeg", "gif", "svg", "webp", "ico":
+		return "img"
+	case "txt", "rst":
+		return "txt"
+	}
+	return ""
 }
 
 // IsAdmin and IsOwner say what the signed-in user may manage here.

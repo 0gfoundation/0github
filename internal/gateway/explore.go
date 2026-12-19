@@ -57,6 +57,7 @@ func take(w http.ResponseWriter, pool chan struct{}) (release func(), ok bool) {
 
 type compareData struct {
 	Base, Head         string // as linked
+	BaseOID, HeadOID   string // the commits shown, which a pull request opened here must still be at
 	BaseLabel, HeadLbl string
 	Branches           []refLink
 	Picker             bool // no revisions given: just the form
@@ -117,6 +118,7 @@ func (s *Server) uiCompare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.Base, d.Head = bref, href
+	d.BaseOID, d.HeadOID = bc, hc
 	d.BaseLabel, d.HeadLbl = label(bref), label(href)
 	pg.Title = d.BaseLabel + "..." + d.HeadLbl + " · " + b.rp.Name
 	release, ok := heavy(w)

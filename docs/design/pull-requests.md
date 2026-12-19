@@ -1,6 +1,6 @@
 # Pull requests
 
-Status: agreed (§11: CLI merge first, shared numbers, anyone who may open issues, merge check needs git ≥ 2.38); plan steps 1–4 and 6 built, step 5 (CLI) next; §4–§6 state rules tightened after review (#126, #127) · 2026-12-19 · builds on issues (v0.1.x) and the compare view (v0.1.16)
+Status: agreed (§11: CLI merge first, shared numbers, anyone who may open issues, merge check needs git ≥ 2.38); plan steps 1–4 and 6 built, step 5 (CLI) next; §4–§6 state rules tightened after review (#126–#128) · 2026-12-19 · builds on issues (v0.1.x) and the compare view (v0.1.16)
 
 ## 1. Goals
 
@@ -87,7 +87,7 @@ type PullInfo struct {
 
 | Action | Who | Rule checked in the transaction |
 |---|---|---|
-| Open | anyone who may open issues on the repository | base and head are existing branches still at the commits the opener was shown; head ≠ base; head has commits base lacks; no open pull request for the pair; issues are on |
+| Open | anyone who may open issues on the repository | base and head are existing branches still at the commits the opener was shown (the compare form carries them); head ≠ base; head has commits base lacks; no open pull request for the pair; issues are on |
 | Comment, edit, lock | as for issues | as for issues |
 | Close, reopen | the author, or anyone who can push base | not merged (a close first applies a merge it finds, §5.1); to reopen, both branches exist and head still has commits base lacks |
 | Retitle, edit body, mark draft or ready | the author, or admins | |
@@ -154,11 +154,25 @@ the gateway saw it; else, for a merge commit that brought head in through a
 later parent, its first parent. A close keeps both branches' values as
 they are at the close.
 
-**The command the page shows** merges the reviewed head commit by its id,
-not whatever the branch holds when it runs, into base as the server has it
-(`git switch --detach origin/<base>`), not a local branch that may hold
-commits of its own. Its push is not forced, so it fails if base moved
-meanwhile. A fast-forward is `git push origin <head commit>:refs/heads/<base>`.
+**The command the page shows** merges the reviewed commits by their ids:
+head as the page showed it (not whatever the branch holds when the command
+runs) into base as the page showed it (`git switch --detach <base commit>`,
+so neither a local branch nor a ref named like `origin/<base>` can stand in
+for it). The push is leased on that base commit
+(`--force-with-lease=refs/heads/<base>:<base commit>`), so it fails if base
+moved or was deleted meanwhile, rather than overwriting or recreating it.
+A fast-forward is the same leased push of the head commit.
+
+**Commits the mirror lacks.** A transaction can read a branch at a commit
+another gateway pushed a moment ago, which this gateway's mirror does not
+hold yet; ancestry cannot be judged without it. A close or reopen then
+brings the mirror up to date and runs again (up to three times). The write
+after a push skips the pull request instead, leaving it to the next push
+or page view.
+
+**A merge repaired on reading** takes base's value before the merge from
+the signed statement that set base (its `old`), as the write after the
+push would have.
 
 ### 5.2 `0git pr merge`
 

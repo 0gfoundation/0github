@@ -2,8 +2,10 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -17,10 +19,13 @@ import (
 
 // move pushes, as alice through the gateway, refs to new values (""
 // deletes) from what they hold now.
-func (r *rig) move(refs map[string]string) {
+func (r *rig) move(refs map[string]string) { r.t.Helper(); r.moveVia(r.alice, refs) }
+
+// moveVia is move through client c.
+func (r *rig) moveVia(c *Client, refs map[string]string) {
 	r.t.Helper()
 	ctx := context.Background()
-	st, err := r.alice.Load(ctx)
+	st, err := c.Load(ctx)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -43,7 +48,7 @@ func (r *rig) move(refs map[string]string) {
 	if len(wants) > 0 {
 		pack = r.pack(wants, haves)
 	}
-	res, _, err := r.alice.Push(ctx, st.Gen, pack, us)
+	res, _, err := c.Push(ctx, st.Gen, pack, us)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -96,7 +101,7 @@ func TestPullRequestFlow(t *testing.T) {
 
 	page = get(t, bob, "/alice/app/-/pulls/1", 200)
 	wantIn(t, page, "Add b and c", "wants to merge 2 commits into", ">main</a>", ">feature</a>",
-		"main can fast-forward to feature", "git fetch origin &amp;&amp; git push origin "+head+":refs/heads/main", "Close pull request",
+		"main can fast-forward to feature", "git fetch origin &amp;&amp; git push --force-with-lease=refs/heads/main:"+base+" origin "+head+":refs/heads/main", "Close pull request",
 		`href="/alice/app/-/issues/1">#1</a>`, `<span class="count">1</span>`)
 	wantIn(t, get(t, bob, "/alice/app/-/pulls/1/commits", 200), "add b", "add c")
 	wantIn(t, get(t, anon, "/alice/app/-/refs", 200), `href="/alice/app/-/pulls/1"`)
@@ -455,13 +460,141 @@ func TestPullCloseAfterMergeAndReopen(t *testing.T) {
 }
 
 func TestMergeCommand(t *testing.T) {
-	oid := strings.Repeat("ab", 20)
-	if got, want := mergeCommand(3, "main", "feature", oid, true), "git fetch origin && git push origin "+oid+":refs/heads/main"; got != want {
+	oid, bo := strings.Repeat("ab", 20), strings.Repeat("cd", 20)
+	if got, want := mergeCommand(3, "main", "feature", bo, oid, true), "git fetch origin && git push --force-with-lease=refs/heads/main:"+bo+" origin "+oid+":refs/heads/main"; got != want {
 		t.Errorf("fast-forward:\n%s\nwant\n%s", got, want)
 	}
-	got := mergeCommand(3, "main", "it's", oid, false)
-	want := "git fetch origin && git switch --detach origin/main && git merge --no-ff -m 'Merge pull request #3 from it'\\''s' " + oid + " && git push origin HEAD:refs/heads/main"
+	got := mergeCommand(3, "main", "it's", bo, oid, false)
+	want := "git fetch origin && git switch --detach " + bo + " && git merge --no-ff -m 'Merge pull request #3 from it'\\''s' " + oid + " && git push --force-with-lease=refs/heads/main:" + bo + " origin HEAD:refs/heads/main"
 	if got != want {
 		t.Errorf("merge:\n%s\nwant\n%s", got, want)
+	}
+}
+
+// noIssueWrites refuses, while on, every write of an issue record: a
+// gateway whose writes after a push are lost.
+type noIssueWrites struct {
+	store.Streams
+	on atomic.Bool
+}
+
+func (n *noIssueWrites) Update(ctx context.Context, fn func(tx store.MultiTx) error) error {
+	return n.Streams.Update(ctx, func(tx store.MultiTx) error { return fn(&noIssueTx{tx, n}) })
+}
+
+type noIssueTx struct {
+	store.MultiTx
+	n *noIssueWrites
+}
+
+func (t *noIssueTx) Put(s store.StreamID, key, value []byte) error {
+	if t.n.on.Load() && strings.HasPrefix(string(key), "i/") {
+		return errors.New("injected: issue write lost")
+	}
+	return t.MultiTx.Put(s, key, value)
+}
+
+// secondGateway is another gateway on the same store, with its own mirror
+// and its writes after pushes lost: alice's client through it.
+func (r *rig) secondGateway() *Client {
+	r.t.Helper()
+	streams := &noIssueWrites{Streams: r.s}
+	streams.on.Store(true)
+	gw2 := &Server{Streams: streams, Registry: r.gw.Registry, Principal: r.gw.Principal, Blobs: r.gw.Blobs, Ledger: r.gw.Ledger, Key: r.gw.Key, CacheDir: r.t.TempDir()}
+	r.t.Cleanup(gw2.WaitBackground)
+	srv := httptest.NewServer(gw2.Handler())
+	r.t.Cleanup(srv.Close)
+	c, err := NewClient(srv.URL, r.aliceS, "alice/app", r.s.As(r.aliceS))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return c
+}
+
+// A close or reopen whose transaction reads branches at commits this
+// gateway's mirror lacks (another gateway just pushed them) catches up and
+// judges them with their commits.
+func TestPullPostCatchesUpMirror(t *testing.T) {
+	w, alice, hook := prRig(t)
+	other := w.secondGateway()
+	a := w.file("a.txt", "a\n", "a")
+	w.git("checkout", "-q", "-b", "one")
+	w.file("1.txt", "1\n", "one")
+	w.git("checkout", "-q", "-b", "two", a)
+	w.file("2.txt", "2\n", "two")
+	w.git("checkout", "-q", "main")
+	w.pushRefs(map[string]string{"refs/heads/main": a, "refs/heads/one": w.git("rev-parse", "one"), "refs/heads/two": w.git("rev-parse", "two")})
+	post(t, alice, "/alice/app/-/pulls", url.Values{"base": {"main"}, "head": {"one"}, "title": {"One"}})
+	post(t, alice, "/alice/app/-/pulls", url.Values{"base": {"main"}, "head": {"two"}, "title": {"Two"}})
+
+	// Merged by a new merge commit through the other gateway, just as
+	// this one closes it.
+	w.git("merge", "-q", "--no-ff", "-m", "merge one", "one")
+	m1 := w.git("rev-parse", "HEAD")
+	hook.fn = func() { w.moveVia(other, map[string]string{"refs/heads/main": m1}) }
+	hook.armed.Store(true)
+	post(t, alice, "/alice/app/-/pulls/1/close", nil)
+	if is := w.pull(1); !is.IsMerged() || is.PR.MergeOID != m1 {
+		t.Fatalf("closed rather than merged: %+v", is.PR)
+	}
+
+	post(t, alice, "/alice/app/-/pulls/2/close", nil)
+	w.git("merge", "-q", "--no-ff", "-m", "merge two", "two")
+	m2 := w.git("rev-parse", "HEAD")
+	hook.fn = func() { w.moveVia(other, map[string]string{"refs/heads/main": m2}) }
+	hook.armed.Store(true)
+	post(t, alice, "/alice/app/-/pulls/2/reopen", nil)
+	if is := w.pull(2); is.IsOpen() {
+		t.Fatalf("reopened with nothing left to merge: %+v", is.PR)
+	}
+}
+
+// A form from a compare page that showed other commits than the branches
+// now hold opens nothing.
+func TestPullOpenFromStaleComparePage(t *testing.T) {
+	w, alice, _ := prRig(t)
+	a := w.file("a.txt", "a\n", "a")
+	w.git("checkout", "-q", "-b", "feature")
+	b := w.file("b.txt", "b\n", "b")
+	w.pushRefs(map[string]string{"refs/heads/main": a, "refs/heads/feature": b})
+	wantIn(t, get(t, alice, "/alice/app/-/compare/main...feature", 200), `name="base_oid" value="`+a+`"`, `name="head_oid" value="`+b+`"`)
+	c := w.file("c.txt", "c\n", "c")
+	w.move(map[string]string{"refs/heads/feature": c})
+	shown := url.Values{"base": {"main"}, "head": {"feature"}, "base_oid": {a}, "head_oid": {b}, "title": {"B"}}
+	if loc := post(t, alice, "/alice/app/-/pulls", shown); !strings.Contains(loc, "/-/compare/") {
+		t.Fatalf("opened from a stale page: %s", loc)
+	}
+	shown.Set("head_oid", c)
+	if loc := post(t, alice, "/alice/app/-/pulls", shown); loc != "/alice/app/-/pulls/1" {
+		t.Fatalf("open from a current page: %s", loc)
+	}
+}
+
+// A merge whose write after the push was lost, repaired when the pull
+// request is shown, keeps base as the merging push found it.
+func TestPullRepairKeepsPreMergeBase(t *testing.T) {
+	w, alice, _ := prRig(t)
+	block := &noIssueWrites{Streams: w.gw.Streams}
+	w.gw.Streams = block
+	a := w.file("a.txt", "a\n", "a")
+	w.git("checkout", "-q", "-b", "feature")
+	b := w.file("b.txt", "b\n", "add b")
+	c := w.file("c.txt", "c\n", "add c")
+	w.pushRefs(map[string]string{"refs/heads/main": a, "refs/heads/feature": c})
+	post(t, alice, "/alice/app/-/pulls", url.Values{"base": {"main"}, "head": {"feature"}, "title": {"C"}})
+	w.move(map[string]string{"refs/heads/main": b})
+	block.on.Store(true)
+	w.move(map[string]string{"refs/heads/main": c})
+	block.on.Store(false)
+	if is := w.pull(1); !is.IsOpen() {
+		t.Fatalf("the merge was written after all: %+v", is.PR)
+	}
+	page := get(t, alice, "/alice/app/-/pulls/1/commits", 200)
+	if is := w.pull(1); !is.IsMerged() || is.PR.BaseOID != b {
+		t.Fatalf("repaired: %+v", is.PR)
+	}
+	wantIn(t, page, "add c")
+	if strings.Contains(page, "add b") {
+		t.Fatal("the repaired pull request shows a commit base already had")
 	}
 }

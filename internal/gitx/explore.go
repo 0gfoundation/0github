@@ -256,27 +256,33 @@ func (g *Git) Archive(ctx context.Context, w io.Writer, rev, format, prefix stri
 	return nil
 }
 
-// Excerpt cuts text to at most limit bytes around the first match of q
+// Excerpt cuts text to about limit bytes around the first match of q
 // (ASCII letters matched without regard to case, as the pages highlight
-// them), on character boundaries, marking a cut with "…".
+// them), on character boundaries, marking a cut with "…". The match is
+// always kept whole, even when that makes the excerpt longer.
 func Excerpt(text, q string, limit int) string {
 	if len(text) <= limit {
 		return text
 	}
-	at := indexFold(text, q)
-	start := 0
-	if at > limit/3 {
-		start = at - limit/3
+	at, n := indexFold(text, q), len(q)
+	if at < 0 {
+		at, n = 0, 0
 	}
-	end := min(start+limit, len(text))
+	// A third of the room left over goes before the match.
+	start := max(at-max(limit-n, 0)/3, 0)
+	end := min(max(start+limit, at+n), len(text))
 	if end-start < limit {
 		start = max(end-limit, 0)
 	}
-	for start > 0 && start < len(text) && !utf8.RuneStart(text[start]) {
-		start++
+	for start > 0 && !utf8.RuneStart(text[start]) {
+		start--
 	}
 	for end < len(text) && !utf8.RuneStart(text[end]) {
 		end--
+	}
+	if end < at+n { // cut inside the match's last character: keep it
+		for end = at + n; end < len(text) && !utf8.RuneStart(text[end]); end++ {
+		}
 	}
 	out := text[start:end]
 	if start > 0 {
@@ -288,8 +294,7 @@ func Excerpt(text, q string, limit int) string {
 	return out
 }
 
-// indexFold is strings.Index with ASCII letters folded; 0 when q is not
-// found.
+// indexFold is strings.Index with ASCII letters folded.
 func indexFold(s, q string) int {
 	fold := func(s string) string {
 		b := []byte(s)
@@ -300,10 +305,7 @@ func indexFold(s, q string) int {
 		}
 		return string(b)
 	}
-	if i := strings.Index(fold(s), fold(q)); i > 0 {
-		return i
-	}
-	return 0
+	return strings.Index(fold(s), fold(q))
 }
 
 // MergeStatus is what merging head into base would do.

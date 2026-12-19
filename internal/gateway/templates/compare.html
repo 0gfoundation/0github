@@ -29,6 +29,7 @@
   <form method="post" action="/{{$r.Name}}/-/pulls" class="pad">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <input type="hidden" name="base" value="{{$d.Base}}"><input type="hidden" name="head" value="{{$d.Head}}">
+    <input type="hidden" name="base_oid" value="{{$d.BaseOID}}"><input type="hidden" name="head_oid" value="{{$d.HeadOID}}">
     <div class="field"><label for="title">Title</label><input class="title" type="text" id="title" name="title" required maxlength="256" value="{{with $d.Commits}}{{if eq (len .) 1}}{{(index . 0).Subject}}{{end}}{{end}}"></div>
     <div class="field"><label for="body">Description</label><textarea id="body" name="body" maxlength="65536" placeholder="What does it change, and why? Markdown works."></textarea></div>
     <div class="actions"><button class="btn primary">Open pull request</button></div>

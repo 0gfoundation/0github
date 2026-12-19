@@ -204,5 +204,12 @@ func TestExcerpt(t *testing.T) {
 		if got := Excerpt(c.text, c.q, 8); got != c.want {
 			t.Errorf("Excerpt(%q, %q) = %q, want %q", c.text, c.q, got, c.want)
 		}
+	} // A long match is kept whole, whatever the limit (#128 review).
+	for _, q := range []string{strings.Repeat("q", 201), strings.Repeat("说", 86), strings.Repeat("Ab", 200)} {
+		text := strings.Repeat("é", 300) + strings.ToUpper(q) + strings.Repeat("x", 500)
+		got := Excerpt(text, q, 300)
+		if !strings.Contains(got, strings.ToUpper(q)) || !utf8.ValidString(got) || len(got) > len(q)+300+2*len("…")+4 {
+			t.Errorf("Excerpt with a %d-byte match: %d bytes, match kept %v", len(q), len(got), strings.Contains(got, strings.ToUpper(q)))
+		}
 	}
 }

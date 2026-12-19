@@ -160,3 +160,27 @@ func (r *Repo) listPull(ctx context.Context, tx store.Tx, n int, pr PullInfo, op
 	}
 	return r.putJSON(tx, r.pullsKey(), rec)
 }
+
+// RefsIn reads refs by full name in tx: those that exist, by name. A
+// transaction that reads a pull request's branches this way commits only
+// if they still hold these values, so what it writes about them cannot be
+// stale.
+func (r *Repo) RefsIn(ctx context.Context, tx store.Tx, names ...string) (map[string]RefEntry, error) {
+	out := map[string]RefEntry{}
+	for _, name := range names {
+		_, v, found, err := r.findRef(ctx, tx, name)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			continue
+		}
+		var e RefEntry
+		if err := json.Unmarshal(v, &e); err != nil {
+			return nil, fmt.Errorf("repo: ref %s: %w", name, err)
+		}
+		e.Name = ""
+		out[name] = e
+	}
+	return out, nil
+}

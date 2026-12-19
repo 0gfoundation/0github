@@ -8,6 +8,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"testing"
@@ -63,6 +64,11 @@ func TestExploreViews(t *testing.T) {
 	wantIn(t, get(t, b, "/alice/app/-/search?q=needle", 200), "No text files")
 	wantIn(t, get(t, b, "/alice/app/-/search?q=x", 200), "at least two characters")
 	wantIn(t, get(t, b, "/alice/app/-/search?q=<b>", 200), "&lt;b&gt;")
+	// The text is taken as given: spaces count, and one too long is
+	// refused rather than cut down to a broader search.
+	wantIn(t, get(t, b, "/alice/app/-/search/feature?q="+url.QueryEscape(" t"), 200), "1 matching line", "Needle<mark> t</mark>oo")
+	wantIn(t, get(t, b, "/alice/app/-/search/feature?q="+url.QueryEscape(strings.Repeat("说", 257)), 200), "at most 256 characters")
+	wantIn(t, get(t, b, "/alice/app/-/search/feature?q="+url.QueryEscape(strings.Repeat("说", 256)), 200), "No text files")
 	wantIn(t, get(t, b, "/alice/app", 200), `action="/alice/app/-/search/refs/heads/main"`,
 		`href="/alice/app/-/archive/main.zip"`, `href="/alice/app/-/compare"`)
 

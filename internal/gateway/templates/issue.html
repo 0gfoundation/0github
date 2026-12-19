@@ -31,8 +31,7 @@
     {{if $d.Pull}}{{if $is.IsOpen}}<span class="state open">{{template "i-pull"}}Open</span>{{else if $is.IsMerged}}<span class="state merged">{{template "i-merged"}}Merged</span>{{else}}<span class="state declined">{{template "i-pull-closed"}}Closed</span>{{end}}
     {{else if $is.IsOpen}}<span class="state open">{{template "i-issue"}}Open</span>{{else}}<span class="state closed">{{template "i-issue-closed"}}Closed</span>{{end}}
     {{if $is.Locked}}<span class="badge">{{template "i-lock"}}locked</span>{{end}}
-    {{with $d.Pull}}<span class="muted"><b style="color:var(--fg)">{{$p.Who $is.Author}}</b>
-      {{if $is.IsMerged}}merged {{.Count}} commit{{if ne .Count 1}}s{{end}} into{{else}}wants to merge {{.Count}} commit{{if ne .Count 1}}s{{end}} into{{end}}
+    {{with $d.Pull}}<span class="muted">{{if $is.IsMerged}}{{if $is.PR.MergedBy}}<b style="color:var(--fg)">{{$p.Who $is.PR.MergedBy}}</b> merged{{else}}Merged{{end}} {{.Count}} commit{{if ne .Count 1}}s{{end}} into{{else}}<b style="color:var(--fg)">{{$p.Who $is.Author}}</b> wants to merge {{.Count}} commit{{if ne .Count 1}}s{{end}} into{{end}}
       {{if .BaseLink}}<a class="badge mono" href="/{{$r.Name}}/-/tree/{{pe .BaseLink}}">{{.Base}}</a>{{else}}<span class="badge mono" title="deleted"><s>{{.Base}}</s></span>{{end}} from
       {{if .HeadLink}}<a class="badge mono" href="/{{$r.Name}}/-/tree/{{pe .HeadLink}}">{{.Head}}</a>{{else}}<span class="badge mono" title="deleted"><s>{{.Head}}</s></span>{{end}}</span>
     {{else}}<span class="muted"><b style="color:var(--fg)">{{$p.Who $is.Author}}</b> opened this {{ago (unix $is.Created)}} · {{$is.Comments}} comment{{if ne $is.Comments 1}}s{{end}}</span>{{end}}
@@ -64,7 +63,7 @@
     {{if .LinkRev}}<a class="small" href="/{{$r.Name}}/-/blob/{{.LinkRev}}/{{pe .LinkPath}}">view file</a>{{end}}</div>
   <div class="code diff"><table>{{range .Lines}}<tr class="{{.Kind}}"><td>{{.Text}}</td></tr>{{end}}</table></div>
 </div>
-{{else}}<div class="box"><div class="empty muted">No changes.</div></div>{{end}}
+{{else}}<div class="box"><div class="empty muted">{{if .Unrelated}}{{.Head}} and {{.Base}} share no history, so there is no diff to show.{{else}}No changes.{{end}}</div></div>{{end}}
 {{if .Truncated}}<p class="muted">The diff is too large to show in full. Clone the repository to see all of it.</p>{{end}}
 {{end}}
 {{end}}
@@ -122,6 +121,9 @@
     {{if or .HeadGone .BaseGone}}<span class="mergebox"><span class="dot muted">{{template "i-branch"}}</span></span>
     <div class="box pad" style="flex:1"><b>{{if .HeadGone}}The branch {{.Head}} is deleted.{{else}}The branch {{.Base}} is deleted.{{end}}</b>
       <div class="muted small">{{if .HeadGone}}Push it again to carry on, or close this pull request.{{else}}Push {{.Base}} again, or close this pull request.{{end}}</div></div>
+    {{else if .Unrelated}}<span class="mergebox"><span class="dot warn">!</span></span>
+    <div class="box pad" style="flex:1"><b>{{.Head}} and {{.Base}} share no history.</b>
+      <div class="muted small">Git does not merge unrelated histories by default. Merge them locally if that is what you want.</div></div>
     {{else}}
     <span class="mergebox">{{if or .FastForward (and .Checked .Merge.Clean)}}<span class="dot ok">{{template "i-check"}}</span>{{else if .Checked}}<span class="dot warn">!</span>{{else}}<span class="dot muted">?</span>{{end}}</span>
     <div class="box" style="flex:1">

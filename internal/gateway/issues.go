@@ -457,20 +457,26 @@ func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []str
 	back := fmt.Sprintf("%s/%d", base, n)
 	anchor := ""
 	var msg string
-	var draft *issueDraft                // an edit refused for a conflict
-	var refsNow map[string]repo.RefEntry // a pull request's branches, to reopen it
-	if kind == "pulls" && len(rest) == 2 {
-		st, lerr := t.rp.Load(ctx)
-		if lerr != nil {
-			s.uiError(w, lerr)
+	var draft *issueDraft // an edit refused for a conflict
+	// A pull request's branches: read again in the transaction, which
+	// first brings it up to date with them (so a close that races a
+	// merging push leaves it merged), and checks them to reopen it.
+	var pv *pullPost
+	if len(rest) == 2 {
+		if pv, err = s.pullPostFor(ctx, t, n); err != nil {
+			if errors.Is(err, repo.ErrNoIssue) {
+				http.NotFound(w, r)
+			} else {
+				s.uiError(w, err)
+			}
 			return
 		}
-		refsNow = st.Refs
 	}
+	preN := 0 // timeline entries the update adds before this post's own
 	switch {
 	case len(rest) == 2:
 		action := rest[1]
-		err = t.rp.UpdateIssue(ctx, n, func(tx store.Tx, is *repo.Issue) ([]repo.IssueEvent, error) {
+		err = t.rp.UpdateIssue(ctx, n, pv.wrap(ctx, t, s.now().Unix(), &preN, func(tx store.Tx, is *repo.Issue) ([]repo.IssueEvent, error) {
 			role, err := issueGuard(r, t, tx, user)
 			if err != nil {
 				return nil, err
@@ -478,16 +484,12 @@ func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []str
 			author := me == is.Author
 			canClose := author || role >= repo.RoleWriter
 			if is.IsPull() && !is.IsOpen() && (r.PostFormValue("reopen") == "1" || action == "reopen") {
-				// Closed pull requests do not follow their branches: the
-				// head is looked up as it is now.
-				head, ok := refsNow[is.PR.Head]
-				switch {
-				case is.IsMerged():
-					return nil, errors.New("a merged pull request cannot be reopened")
-				case !ok:
-					return nil, errors.New("its branch is deleted: push it again to reopen the pull request")
+				if err := pv.reopen(is); err != nil {
+					return nil, err
 				}
-				is.PR.HeadGone, is.PR.HeadOID = false, head.OID
+			}
+			if is.IsPull() && is.IsOpen() && (r.PostFormValue("close") == "1" || action == "close") {
+				pv.snapshot(is)
 			}
 			switch action {
 			case "comment":
@@ -525,7 +527,7 @@ func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []str
 					}
 					return nil, errors.New("write a comment first")
 				}
-				anchor = fmt.Sprintf("#e%d", is.Seq+1)
+				anchor = fmt.Sprintf("#e%d", is.Seq+preN+1)
 				return evs, nil
 			case "close", "reopen":
 				if !canClose {
@@ -588,7 +590,7 @@ func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []str
 				return []repo.IssueEvent{{Kind: kind, Author: me}}, nil
 			}
 			return nil, errNoAction
-		})
+		}))
 	case len(rest) == 4 && rest[1] == "c":
 		seq, perr := strconv.Atoi(rest[2])
 		if perr != nil {

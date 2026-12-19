@@ -531,9 +531,12 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
   cannot sign or upload for anyone, so there is no merge button: a pull
   request is marked merged when a push brings its head commit into its
   base (noticed after the push, and again when the pull request is
-  shown). Squash and rebase merges make new commits and are not noticed;
-  their pull requests are closed by hand. Closed pull requests do not
-  follow their branches. A closed pull request's commits are shown from
+  shown). If the write after the push is lost and head moves on before
+  anyone looks, the merge goes unseen, as there is no log of past ref
+  values. A head whose deletion was recorded cannot merge. Squash and
+  rebase merges make new commits and are not noticed; their pull
+  requests are closed by hand. Closed pull requests do not follow their
+  branches. A closed pull request's commits are shown from
   the commits it last recorded; once no ref reaches them and a repack
   prunes them, they are gone and only the conversation remains. A pull
   request is an issue record with a `pr` part, sharing the issues'
@@ -541,11 +544,13 @@ go install github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/cmd/kvload@v0
   a site's gateways together.
 - **The heavier pages are bounded.** Compare, blame, code search and
   archive downloads read the gateway's mirror, never 0G, but each runs git
-  for longer than other pages do. At most four run at once (more are
-  answered 503 with `Retry-After`). Blame and search stop after 20 seconds,
-  archives after 5 minutes or 512 MB (the download is then cut short, not
-  sent incomplete). Search is a literal, case-blind `git grep` of one
-  revision's text files, up to 200 lines, with no index.
+  for longer than other pages do. At most four compare, blame, search or
+  merge-check runs go at once, and separately at most four archives (more
+  are answered 503 with `Retry-After`). Blame and search stop after 20
+  seconds, archives after 5 minutes or 512 MB (the download is then cut
+  short, not sent incomplete). Search is a literal, case-blind `git grep`
+  of one revision's text files, up to 200 lines, with no index: the text
+  is searched as typed, spaces included, up to 256 characters.
 - **Fetch downloads every pack the clone hasn't seen.** Between repacks,
   that is one pack per push. A clone holding only some of a repacked pack's
   covered packs downloads the whole repacked pack.

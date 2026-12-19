@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/0gfoundation/0github/internal/gitx"
 )
@@ -253,7 +254,8 @@ type searchData struct {
 	Hits     int
 	More     bool
 	TimedOut bool
-	Short    bool // the query is too short
+	Short    bool   // the query is too short
+	Bad      string // why the query is refused
 }
 
 type searchFile struct {
@@ -284,13 +286,17 @@ func (s *Server) uiSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b.rv.Ref = ref
-	d := searchData{Q: strings.TrimSpace(r.URL.Query().Get("q"))}
-	if len(d.Q) > maxQuery {
-		d.Q = strings.ToValidUTF8(d.Q[:maxQuery], "")
-	}
-	switch {
-	case d.Q == "":
-	case len(d.Q) < 2:
+	// The text is searched as given, spaces and all; one too long is
+	// refused, not cut (which would find more than was asked for).
+	d := searchData{Q: r.URL.Query().Get("q")}
+	switch n := utf8.RuneCountInString(d.Q); {
+	case strings.TrimSpace(d.Q) == "":
+		d.Q = ""
+	case !utf8.ValidString(d.Q) || strings.ContainsAny(d.Q, "\x00\n\r"):
+		d.Bad = "The search text cannot hold line breaks."
+	case n > maxQuery:
+		d.Bad = fmt.Sprintf("Search for at most %d characters.", maxQuery)
+	case n < 2:
 		d.Short = true
 	default:
 		release, ok := heavy(w)

@@ -200,6 +200,9 @@ func (r *Repo) Issue(ctx context.Context, n int) (*Issue, []IssueEvent, error) {
 	return nil, nil, ErrIssueBusy
 }
 
+// IssueRecord reads issue n's record alone, without its timeline.
+func (r *Repo) IssueRecord(ctx context.Context, n int) (*Issue, error) { return r.issueRecord(ctx, n) }
+
 // issueRecord reads issue n's record alone.
 func (r *Repo) issueRecord(ctx context.Context, n int) (*Issue, error) {
 	v, found, err := r.read(ctx, r.issueKey(n))

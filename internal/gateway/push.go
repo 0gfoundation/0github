@@ -253,7 +253,7 @@ func (s *Server) doPush(r *http.Request) (result *PushResponse, _ error) {
 	}
 	// Pull requests the push merged or moved: after the commit, and never
 	// failing the push.
-	s.afterPush(ctx, t, g, st, applied, c.User)
+	s.afterPush(ctx, t, g, applied, c.User)
 	if recorded && pack != nil {
 		resp.Pack = pack
 		packsync.Mark(s.seenFile(t), nil, pack.ID)

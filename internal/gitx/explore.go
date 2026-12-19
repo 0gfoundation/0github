@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // This file holds the browser's heavier read-only views: comparing two
@@ -204,7 +205,8 @@ type GrepMatch struct {
 
 // Grep searches the text files of rev's tree for query, a literal string
 // matched without regard to case. It returns up to max matches, and
-// whether there were more. Lines are cut to 300 bytes.
+// whether there were more. Long lines are cut to 300 bytes around the
+// first match (Excerpt).
 func (g *Git) Grep(ctx context.Context, rev, query string, max int) ([]GrepMatch, bool, error) {
 	b, truncated, err := g.bytesCtx(ctx, 4<<20, "grep", "-I", "-n", "-z", "-F", "-i", "--no-color", "-e", query, rev, "--")
 	if err != nil {
@@ -216,24 +218,25 @@ func (g *Git) Grep(ctx context.Context, rev, query string, max int) ([]GrepMatch
 	}
 	prefix := rev + ":"
 	var out []GrepMatch
-	for _, rec := range strings.Split(string(b), "\n") {
-		// -z: <rev>:<path>\0<line>\0<text>
-		f := strings.SplitN(rec, "\x00", 3)
-		if len(f) != 3 {
-			continue
+	// -z: <rev>:<path>\0<line>\0<text>\n. A path may hold a newline,
+	// a line of text cannot.
+	rest := string(b)
+	for rest != "" {
+		path, after, ok1 := strings.Cut(rest, "\x00")
+		num, after, ok2 := strings.Cut(after, "\x00")
+		text, after, _ := strings.Cut(after, "\n")
+		rest = after
+		if !ok1 || !ok2 {
+			break // cut short by the output limit
 		}
-		n, err := strconv.Atoi(f[1])
+		n, err := strconv.Atoi(num)
 		if err != nil {
 			continue
 		}
 		if len(out) == max {
 			return out, true, nil
 		}
-		text := f[2]
-		if len(text) > 300 {
-			text = text[:300]
-		}
-		out = append(out, GrepMatch{Path: strings.TrimPrefix(f[0], prefix), Line: n, Text: text})
+		out = append(out, GrepMatch{Path: strings.TrimPrefix(path, prefix), Line: n, Text: Excerpt(text, query, 300)})
 	}
 	return out, truncated, nil
 }
@@ -251,6 +254,56 @@ func (g *Git) Archive(ctx context.Context, w io.Writer, rev, format, prefix stri
 		return ErrTooLarge
 	}
 	return nil
+}
+
+// Excerpt cuts text to at most limit bytes around the first match of q
+// (ASCII letters matched without regard to case, as the pages highlight
+// them), on character boundaries, marking a cut with "…".
+func Excerpt(text, q string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	at := indexFold(text, q)
+	start := 0
+	if at > limit/3 {
+		start = at - limit/3
+	}
+	end := min(start+limit, len(text))
+	if end-start < limit {
+		start = max(end-limit, 0)
+	}
+	for start > 0 && start < len(text) && !utf8.RuneStart(text[start]) {
+		start++
+	}
+	for end < len(text) && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	out := text[start:end]
+	if start > 0 {
+		out = "…" + out
+	}
+	if end < len(text) {
+		out += "…"
+	}
+	return out
+}
+
+// indexFold is strings.Index with ASCII letters folded; 0 when q is not
+// found.
+func indexFold(s, q string) int {
+	fold := func(s string) string {
+		b := []byte(s)
+		for i, c := range b {
+			if 'A' <= c && c <= 'Z' {
+				b[i] = c + 'a' - 'A'
+			}
+		}
+		return string(b)
+	}
+	if i := strings.Index(fold(s), fold(q)); i > 0 {
+		return i
+	}
+	return 0
 }
 
 // MergeStatus is what merging head into base would do.
@@ -284,7 +337,7 @@ func (g *Git) MergeCheck(ctx context.Context, base, head string) (MergeStatus, e
 		return MergeStatus{}, err
 	}
 	defer os.RemoveAll(scratch)
-	c := g.cmd("merge-tree", "--write-tree", "--name-only", "--no-messages", base, head)
+	c := g.cmd("merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", base, head)
 	if c.Env == nil {
 		c.Env = os.Environ()
 	}
@@ -316,13 +369,14 @@ func (g *Git) MergeCheck(ctx context.Context, base, head string) (MergeStatus, e
 		return MergeStatus{Known: true, Clean: true}, nil
 	case 1:
 		st := MergeStatus{Known: true}
-		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-		for _, l := range lines[1:] { // the first line is the tree
-			if l == "" {
+		// -z: <tree>\0 then each conflicting path and \0, unquoted.
+		fields := strings.Split(out.String(), "\x00")
+		for _, f := range fields[1:] {
+			if f == "" {
 				break
 			}
-			if !slices.Contains(st.Conflicts, l) {
-				st.Conflicts = append(st.Conflicts, l)
+			if !slices.Contains(st.Conflicts, f) {
+				st.Conflicts = append(st.Conflicts, f)
 			}
 		}
 		return st, nil

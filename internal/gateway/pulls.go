@@ -51,6 +51,7 @@ type pullView struct {
 	Checked            bool // Merge holds an answer
 	BaseGone, HeadGone bool
 	CommitsGone        bool // a closed pull request's commits are no longer stored
+	Unrelated          bool // the branches share no history
 	MergeCmd           string
 	CanMergeHere       bool // the signed-in person can push base
 	OpenPullsFor       int  // on the compare page: the open pull request for the pair
@@ -160,11 +161,16 @@ func (s *Server) pullFor(ctx context.Context, b *browse, is *repo.Issue, tab, us
 		return v
 	}
 	v.Count = b.g.CountRange(v.BaseOID, v.HeadOID)
+	mb, err := b.g.MergeBase(v.BaseOID, v.HeadOID)
+	if err == nil && mb == "" {
+		// Nothing to diff against, and nothing git merges by default.
+		v.Unrelated = true
+	}
 	switch tab {
 	case "commits":
 		v.Commits, _ = b.g.LogRange(v.BaseOID, v.HeadOID, compareCommits)
 	case "files":
-		if mb, err := b.g.MergeBase(v.BaseOID, v.HeadOID); err == nil && mb != "" {
+		if mb != "" {
 			if raw, truncated, err := b.g.Diff(v.HeadOID, mb, maxDiff); err == nil {
 				if changes, err := b.g.Changes(v.HeadOID, mb); err == nil {
 					v.Truncated = truncated
@@ -173,19 +179,31 @@ func (s *Server) pullFor(ctx context.Context, b *browse, is *repo.Issue, tab, us
 			}
 		}
 	}
-	if is.IsOpen() && !v.BaseGone && !v.HeadGone {
+	if is.IsOpen() && !v.BaseGone && !v.HeadGone && !v.Unrelated {
 		v.FastForward = b.g.IsAncestor(v.BaseOID, v.HeadOID)
 		if !v.FastForward {
 			v.Merge, v.Checked = s.mergeStatus(ctx, b.g, v.BaseOID, v.HeadOID)
 		}
-		bq, hq := shellQuote(v.Base), shellQuote("origin/"+v.Head)
-		v.MergeCmd = fmt.Sprintf("git fetch origin && git switch %s && git merge --ff-only %s && git merge %s && git push origin %s",
-			bq, shellQuote("origin/"+v.Base), hq, bq)
+		v.MergeCmd = mergeCommand(is.N, v.Base, v.Head, v.HeadOID, v.FastForward)
 		// A merge only adds to base, which writers may do to a protected
 		// branch too.
 		v.CanMergeHere = effective(b.st.ACL, b.rv.OrgRole, user) >= repo.RoleWriter
 	}
 	return v
+}
+
+// mergeCommand is the git to copy that merges the reviewed head commit
+// (not whatever the branch holds by the time it runs) into base as it is
+// on the server (not a local branch that may hold commits of its own).
+// The push is not forced: it fails if base moved meanwhile.
+func mergeCommand(n int, base, head, headOID string, fastForward bool) string {
+	dst := shellQuote("refs/heads/" + base)
+	if fastForward {
+		return fmt.Sprintf("git fetch origin && git push origin %s:%s", headOID, dst)
+	}
+	msg := shellQuote(fmt.Sprintf("Merge pull request #%d from %s", n, head))
+	return fmt.Sprintf("git fetch origin && git switch --detach %s && git merge --no-ff -m %s %s && git push origin HEAD:%s",
+		shellQuote("origin/"+base), msg, headOID, dst)
 }
 
 // shellQuote quotes a branch name for a command shown to copy: a name
@@ -243,37 +261,72 @@ func (s *Server) mergeStatus(ctx context.Context, g *gitx.Git, base, head string
 }
 
 // ---- noticing merges and branch moves ----
+//
+// Every write about a pull request's branches reads them in its own
+// transaction (repo.RefsIn), so it commits only if they still hold the
+// values it judged: a push that lost a race cannot apply what it saw to a
+// pull request opened or moved since. Who set a branch is worked out
+// before the transaction (refWho), since looking a key's owner up reads
+// the store, which must not happen inside one.
+
+// setBy is who set a branch, and to what.
+type setBy struct{ OID, Who string }
+
+// refWho names who set branches, by full ref name.
+type refWho map[string]setBy
+
+// name is who set ref to e: as worked out beforehand if it still holds
+// that value, else the address of the key that signed it.
+func (m refWho) name(ref string, e repo.RefEntry) string {
+	if x, ok := m[ref]; ok && x.OID == e.OID {
+		return x.Who
+	}
+	if e.Update != nil {
+		return repo.Addr(e.Update.Signer)
+	}
+	return ""
+}
 
 // pullChanges brings open pull request is up to date with its branches:
-// refs holds the live value of each branch (absent when deleted), and
-// by(ref) names who set a ref. It changes is and returns the timeline
-// entries to add; none when nothing changed. Merged is when head's commit
-// is in base: it is then closed as merged, by whoever set base.
-func pullChanges(is *repo.Issue, refs map[string]string, g *gitx.Git, by func(ref string) string, now int64) []repo.IssueEvent {
+// refs holds their entries (absent when deleted), before what a push just
+// moved them from (nil when not known), and who who set them. It changes
+// is and returns the timeline entries to add; none when nothing changed.
+//
+// It is merged when head's commit is in base: it is then closed as merged,
+// by whoever set base. A head deleted and gone when the pull request was
+// last written cannot merge (docs/design/pull-requests.md §6); one deleted
+// by the same push that merged it, or after a write that was missed, has
+// its last known commit checked instead.
+func pullChanges(is *repo.Issue, refs map[string]repo.RefEntry, before map[string]string, g *gitx.Git, who refWho, now int64) []repo.IssueEvent {
 	if is.PR == nil || !is.IsOpen() {
 		return nil
 	}
 	pr := is.PR
-	head, headOK := refs[pr.Head]
-	base, baseOK := refs[pr.Base]
+	he, headOK := refs[pr.Head]
+	be, baseOK := refs[pr.Base]
+	head, base := he.OID, be.OID
 	tip := head
 	if !headOK {
-		tip = pr.HeadOID
+		tip = ""
+		if !pr.HeadGone {
+			tip = pr.HeadOID
+		}
 	}
 	if baseOK && tip != "" && g.Has(tip) && g.Has(base) && g.IsAncestor(tip, base) {
-		who := by(pr.Base)
-		pr.HeadOID, pr.Merged, pr.MergedBy, pr.MergeOID = tip, now, who, base
-		is.State, is.Closed, is.ClosedBy = repo.IssueClosed, now, who
-		return []repo.IssueEvent{{Kind: repo.EventMerged, Author: who, Body: base}}
+		by := who.name(pr.Base, be)
+		pr.BaseOID = preMerge(g, pr.BaseOID, before[pr.Base], base, tip)
+		pr.HeadOID, pr.Merged, pr.MergedBy, pr.MergeOID = tip, now, by, base
+		is.State, is.Closed, is.ClosedBy = repo.IssueClosed, now, by
+		return []repo.IssueEvent{{Kind: repo.EventMerged, Author: by, Body: base}}
 	}
 	var evs []repo.IssueEvent
 	switch {
 	case headOK && pr.HeadGone:
 		pr.HeadGone, pr.HeadOID = false, head
-		evs = append(evs, repo.IssueEvent{Kind: repo.EventHeadRestored, Author: by(pr.Head), Body: head})
+		evs = append(evs, repo.IssueEvent{Kind: repo.EventHeadRestored, Author: who.name(pr.Head, he), Body: head})
 	case headOK && head != pr.HeadOID:
 		forced := !(g.Has(pr.HeadOID) && g.IsAncestor(pr.HeadOID, head))
-		evs = append(evs, repo.IssueEvent{Kind: repo.EventHeadPushed, Author: by(pr.Head), Body: pr.HeadOID + ".." + head, Forced: forced})
+		evs = append(evs, repo.IssueEvent{Kind: repo.EventHeadPushed, Author: who.name(pr.Head, he), Body: pr.HeadOID + ".." + head, Forced: forced})
 		pr.HeadOID = head
 	case !headOK && !pr.HeadGone:
 		pr.HeadGone = true
@@ -285,42 +338,66 @@ func pullChanges(is *repo.Issue, refs map[string]string, g *gitx.Git, by func(re
 	return evs
 }
 
-// applyPull writes pullChanges for pull request n, if any, in a
-// transaction that works them out again from the issue as it then is; it
-// reports whether it wrote.
-func (s *Server) applyPull(ctx context.Context, t *target, g *gitx.Git, n int, refs map[string]string, by func(string) string) (bool, error) {
-	wrote := false
-	err := t.rp.UpdateIssue(ctx, n, func(_ store.Tx, is *repo.Issue) ([]repo.IssueEvent, error) {
-		evs := pullChanges(is, refs, g, by, s.now().Unix())
+// preMerge is base as it was just before the push that merged tip, which
+// a merged pull request's commits are shown against: what the push moved
+// it from when known; else, for a merge commit that brought tip in through
+// a later parent, its first parent; else the base last written (stored).
+func preMerge(g *gitx.Git, stored, from, merge, tip string) string {
+	if from != "" && from != merge && g.Has(from) && !g.IsAncestor(tip, from) {
+		return from
+	}
+	if merge != tip {
+		if c, err := g.CommitInfo(merge); err == nil && len(c.Parents) > 1 && !g.IsAncestor(tip, c.Parents[0]) {
+			return c.Parents[0]
+		}
+	}
+	return stored
+}
+
+// applyPull writes pullChanges for open pull request n, if any, reading
+// its branches in the transaction; it reports whether it wrote.
+func (s *Server) applyPull(ctx context.Context, t *target, g *gitx.Git, n int, before map[string]string, who refWho) (bool, error) {
+	err := t.rp.UpdateIssue(ctx, n, func(tx store.Tx, is *repo.Issue) ([]repo.IssueEvent, error) {
+		if !is.IsPull() || !is.IsOpen() {
+			return nil, errNoChange
+		}
+		refs, err := t.rp.RefsIn(ctx, tx, is.PR.Base, is.PR.Head)
+		if err != nil {
+			return nil, err
+		}
+		evs := pullChanges(is, refs, before, g, who, s.now().Unix())
 		if len(evs) == 0 {
 			return nil, errNoChange
 		}
-		wrote = true
 		return evs, nil
 	})
 	if errors.Is(err, errNoChange) {
 		return false, nil
 	}
-	return wrote, err
+	return err == nil, err
 }
 
 var errNoChange = errors.New("no change")
 
+var errBranchesMoved = errors.New("a branch moved or was deleted just now: look at the comparison again")
+
 // syncPull brings open pull request is up to date with the repository's
-// refs as the page read them, and returns it as written when it changed.
+// branches, when the refs the page read differ from it, and returns it as
+// written when it changed.
 func (s *Server) syncPull(ctx context.Context, b *browse, is *repo.Issue) (*repo.Issue, bool) {
-	refs := branchValues(b.st)
 	probe := *is
 	if is.PR != nil {
 		pr := *is.PR
 		probe.PR = &pr
 	}
-	if len(pullChanges(&probe, refs, b.g, func(string) string { return "" }, 0)) == 0 {
+	if len(pullChanges(&probe, b.st.Refs, nil, b.g, nil, 0)) == 0 {
 		return is, false
 	}
-	by := s.refSetters(ctx, b.st)
-	if _, err := s.applyPull(ctx, b.t, b.g, is.N, refs, by); err != nil {
-		s.logf("pull %s#%d: %v", b.rp.Name, is.N, err)
+	who := s.refSetters(ctx, b.st, is.PR.Base, is.PR.Head)
+	if wrote, err := s.applyPull(ctx, b.t, b.g, is.N, nil, who); err != nil || !wrote {
+		if err != nil {
+			s.logf("pull %s#%d: %v", b.rp.Name, is.N, err)
+		}
 		return is, false
 	}
 	is2, _, err := b.rp.Issue(ctx, is.N)
@@ -330,55 +407,48 @@ func (s *Server) syncPull(ctx context.Context, b *browse, is *repo.Issue) (*repo
 	return is2, true
 }
 
-// branchValues is each branch's commit.
-func branchValues(st *repo.State) map[string]string {
-	refs := map[string]string{}
-	for name, e := range st.Refs {
-		if strings.HasPrefix(name, "refs/heads/") {
-			refs[name] = e.OID
-		}
-	}
-	return refs
-}
-
-// refSetters names who set each ref, from its signed statement: the
-// person whose key signed it, or the key's address.
-func (s *Server) refSetters(ctx context.Context, st *repo.State) func(string) string {
-	cache := map[string]string{}
-	return func(ref string) string {
+// refSetters names who set each of refs as st holds them, from its signed
+// statement: the person whose key signed it, or the key's address.
+func (s *Server) refSetters(ctx context.Context, st *repo.State, refs ...string) refWho {
+	out := refWho{}
+	names := map[string]string{}
+	for _, ref := range refs {
 		e, ok := st.Refs[ref]
 		if !ok || e.Update == nil {
-			return ""
+			continue
 		}
 		signer := repo.Addr(e.Update.Signer)
-		if who, ok := cache[signer]; ok {
-			return who
+		who, ok := names[signer]
+		if !ok {
+			who = signer
+			if ko, err := s.registry().KeyOwner(ctx, signer); err == nil && ko != nil && ko.User != "" {
+				who = ko.User
+			}
+			names[signer] = who
 		}
-		who := signer
-		if ko, err := s.registry().KeyOwner(ctx, signer); err == nil && ko != nil && ko.User != "" {
-			who = ko.User
-		}
-		cache[signer] = who
-		return who
+		out[ref] = setBy{OID: e.OID, Who: who}
 	}
+	return out
 }
 
 // afterPush updates the open pull requests that name a branch the push
 // moved: merged, head pushed, head deleted or back. It runs after the
 // push committed, and its failures are only logged: the pages correct a
-// missed write when they show the pull request.
-func (s *Server) afterPush(ctx context.Context, t *target, g *gitx.Git, st *repo.State, applied []repo.RefUpdate, user string) {
+// missed write when they show the pull request, though not every one
+// (a merge missed here is lost if head moves on before anyone looks;
+// docs/design/pull-requests.md §5.1).
+func (s *Server) afterPush(ctx context.Context, t *target, g *gitx.Git, applied []repo.RefUpdate, user string) {
 	moved := map[string]bool{}
-	refs := branchValues(st)
+	before := map[string]string{}
+	who := refWho{}
 	for _, u := range applied {
 		if !strings.HasPrefix(u.Name, "refs/heads/") {
 			continue
 		}
 		moved[u.Name] = true
-		if u.New == "" {
-			delete(refs, u.Name)
-		} else {
-			refs[u.Name] = u.New
+		before[u.Name] = u.Old
+		if u.New != "" {
+			who[u.Name] = setBy{OID: u.New, Who: repo.UserID(user)}
 		}
 	}
 	if len(moved) == 0 {
@@ -389,18 +459,111 @@ func (s *Server) afterPush(ctx context.Context, t *target, g *gitx.Git, st *repo
 		s.logf("pulls %s: %v", t.name, err)
 		return
 	}
-	by := func(string) string { return repo.UserID(user) }
 	for head, es := range rec {
 		for _, e := range es {
 			if !moved[head] && !moved[e.Base] {
 				continue
 			}
-			if wrote, err := s.applyPull(ctx, t, g, e.N, refs, by); err != nil {
+			if wrote, err := s.applyPull(ctx, t, g, e.N, before, who); err != nil {
 				s.logf("pull %s#%d after push: %v", t.name, e.N, err)
 			} else if wrote {
 				s.logf("pull %s#%d updated by a push of %s", t.name, e.N, user)
 			}
 		}
+	}
+}
+
+// ---- posts: close and reopen ----
+
+// pullPost is what a post to a pull request needs to look at its
+// branches: worked out before its transaction, then the branches as the
+// transaction read them. A nil *pullPost is a post to an issue.
+type pullPost struct {
+	g    *gitx.Git
+	who  refWho
+	live map[string]repo.RefEntry
+}
+
+// pullPostFor prepares a post to issue n, nil when it is no pull request.
+func (s *Server) pullPostFor(ctx context.Context, t *target, n int) (*pullPost, error) {
+	is, err := t.rp.IssueRecord(ctx, n)
+	if err != nil || !is.IsPull() {
+		return nil, err
+	}
+	st, err := t.rp.Load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	g, st, err := s.mirror(ctx, t, st)
+	if err != nil {
+		return nil, err
+	}
+	return &pullPost{g: g, who: s.refSetters(ctx, st, is.PR.Base, is.PR.Head)}, nil
+}
+
+// wrap runs fn, a post's change, after reading the pull request's
+// branches in the transaction and bringing it up to date with them: a
+// close that loses a race with a merging push finds it merged. preN is
+// set to the number of timeline entries that adds before fn's.
+func (p *pullPost) wrap(ctx context.Context, t *target, now int64, preN *int, fn func(store.Tx, *repo.Issue) ([]repo.IssueEvent, error)) func(store.Tx, *repo.Issue) ([]repo.IssueEvent, error) {
+	if p == nil {
+		return fn
+	}
+	return func(tx store.Tx, is *repo.Issue) ([]repo.IssueEvent, error) {
+		*preN, p.live = 0, nil
+		var pre []repo.IssueEvent
+		if is.IsPull() {
+			live, err := t.rp.RefsIn(ctx, tx, is.PR.Base, is.PR.Head)
+			if err != nil {
+				return nil, err
+			}
+			p.live = live
+			pre = pullChanges(is, live, nil, p.g, p.who, now)
+			*preN = len(pre)
+		}
+		evs, err := fn(tx, is)
+		if err != nil {
+			return nil, err
+		}
+		return append(pre, evs...), nil
+	}
+}
+
+// reopen checks that closed pull request is may reopen, against its
+// branches as they are now (a closed pull request does not follow them),
+// and takes them up.
+func (p *pullPost) reopen(is *repo.Issue) error {
+	if p == nil || p.live == nil {
+		return errors.New("the pull request changed just now: try again")
+	}
+	pr := is.PR
+	head, headOK := p.live[pr.Head]
+	base, baseOK := p.live[pr.Base]
+	switch {
+	case is.IsMerged():
+		return errors.New("a merged pull request cannot be reopened")
+	case !headOK:
+		return errors.New("its branch is deleted: push it again to reopen the pull request")
+	case !baseOK:
+		return fmt.Errorf("the branch it would merge into, %s, is deleted", shortName(pr.Base))
+	case p.g.Has(head.OID) && p.g.Has(base.OID) && p.g.IsAncestor(head.OID, base.OID):
+		return fmt.Errorf("%s already has every commit of %s: there is nothing left to merge", shortName(pr.Base), shortName(pr.Head))
+	}
+	pr.HeadGone, pr.HeadOID, pr.BaseOID = false, head.OID, base.OID
+	return nil
+}
+
+// snapshot keeps an open pull request's branches as they are now, for
+// showing its commits once it is closed.
+func (p *pullPost) snapshot(is *repo.Issue) {
+	if p == nil {
+		return
+	}
+	if e, ok := p.live[is.PR.Base]; ok {
+		is.PR.BaseOID = e.OID
+	}
+	if e, ok := p.live[is.PR.Head]; ok {
+		is.PR.HeadOID = e.OID
 	}
 }
 
@@ -445,6 +608,15 @@ func (s *Server) uiPullOpen(w http.ResponseWriter, r *http.Request) {
 		role, err := issueGuard(r, b.t, tx, user)
 		if err != nil {
 			return err
+		}
+		// The branches as checked above, or the pull request is not
+		// opened: one deleted or moved meanwhile is looked at again.
+		live, err := b.rp.RefsIn(ctx, tx, base, head)
+		if err != nil {
+			return err
+		}
+		if live[base].OID != be.OID || live[head].OID != he.OID {
+			return errBranchesMoved
 		}
 		if role >= repo.RoleWriter || refund != nil {
 			return nil

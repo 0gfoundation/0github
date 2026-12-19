@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1167,6 +1168,7 @@ type refRow struct {
 	HasStatement    bool
 	Protected       bool
 	Default         bool
+	Pulls           []int // the open pull requests from this branch
 }
 
 func (s *Server) uiRefs(w http.ResponseWriter, r *http.Request) {
@@ -1175,8 +1177,16 @@ func (s *Server) uiRefs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var rows []refRow
+	var pulls repo.OpenPulls
+	if b.rv.IssuesOn {
+		pulls, _ = b.rp.OpenPullsByHead(r.Context()) // the links are a convenience
+	}
 	for full, e := range b.st.Refs {
 		row := refRow{OID: e.OID, Protected: b.st.ACL.IsProtected(full), Default: full == b.st.Head}
+		for _, p := range pulls[full] {
+			row.Pulls = append(row.Pulls, p.N)
+		}
+		slices.Sort(row.Pulls)
 		switch {
 		case strings.HasPrefix(full, "refs/heads/"):
 			row.Name, row.Kind = strings.TrimPrefix(full, "refs/heads/"), "branch"

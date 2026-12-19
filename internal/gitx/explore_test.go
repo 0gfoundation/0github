@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestCompareBlameGrepArchive(t *testing.T) {
@@ -124,6 +125,7 @@ func TestMergeCheck(t *testing.T) {
 	write := func(name, body string) { os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644) }
 	write("a.txt", "one\n")
 	write("b.txt", "b\n")
+	write("说明.txt", "1\n")
 	run(t, dir, nil, "add", "-A")
 	run(t, dir, nil, "commit", "-qm", "base")
 	run(t, dir, nil, "checkout", "-q", "-b", "clean")
@@ -132,10 +134,12 @@ func TestMergeCheck(t *testing.T) {
 	clean := run(t, dir, nil, "rev-parse", "HEAD")
 	run(t, dir, nil, "checkout", "-q", "-b", "clash", "main")
 	write("a.txt", "theirs\n")
+	write("说明.txt", "2\n")
 	run(t, dir, nil, "commit", "-qam", "clash")
 	clash := run(t, dir, nil, "rev-parse", "HEAD")
 	run(t, dir, nil, "checkout", "-q", "main")
 	write("a.txt", "ours\n")
+	write("说明.txt", "3\n")
 	run(t, dir, nil, "commit", "-qam", "main moves")
 	main := run(t, dir, nil, "rev-parse", "HEAD")
 	g := &Git{Dir: filepath.Join(dir, ".git"), Isolated: true}
@@ -156,10 +160,49 @@ func TestMergeCheck(t *testing.T) {
 		t.Fatalf("clean merge: %+v", st)
 	}
 	st, err = g.MergeCheck(ctx, main, clash)
-	if err != nil || !st.Known || st.Clean || len(st.Conflicts) != 1 || st.Conflicts[0] != "a.txt" {
+	if err != nil || !st.Known || st.Clean || len(st.Conflicts) != 2 || st.Conflicts[0] != "a.txt" || st.Conflicts[1] != "说明.txt" {
 		t.Fatalf("conflict: %+v %v", st, err)
 	}
 	if after := countObjects(); after != before {
 		t.Fatalf("the check wrote objects into the repository: %s → %s", before, after)
+	}
+}
+
+// A path may hold a newline; a long line is cut around its match.
+func TestGrepPathsAndExcerpts(t *testing.T) {
+	dir := t.TempDir()
+	run(t, dir, nil, "init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(dir, "one\nsecond.txt"), []byte("a needle\n"), 0o644)
+	long := strings.Repeat("é", 200) + "NEEDLE" + strings.Repeat("x", 400)
+	os.WriteFile(filepath.Join(dir, "long.txt"), []byte(long+"\n"), 0o644)
+	run(t, dir, nil, "add", "-A")
+	run(t, dir, nil, "commit", "-qm", "first")
+	head := run(t, dir, nil, "rev-parse", "HEAD")
+	g := &Git{Dir: filepath.Join(dir, ".git"), Isolated: true}
+	ms, _, err := g.Grep(context.Background(), head, "needle", 10)
+	if err != nil || len(ms) != 2 {
+		t.Fatalf("grep: %+v %v", ms, err)
+	}
+	if ms[0].Path != "long.txt" || ms[1].Path != "one\nsecond.txt" || ms[1].Line != 1 {
+		t.Fatalf("paths: %q %q", ms[0].Path, ms[1].Path)
+	}
+	x := ms[0].Text
+	if !strings.Contains(x, "NEEDLE") || !utf8.ValidString(x) || len(x) > 300+2*len("…") ||
+		!strings.HasPrefix(x, "…") || !strings.HasSuffix(x, "…") {
+		t.Fatalf("excerpt: %q", x)
+	}
+}
+
+func TestExcerpt(t *testing.T) {
+	for _, c := range []struct{ text, q, want string }{
+		{"short", "x", "short"},
+		{"abcdefghij", "ij", "…cdefghij"},
+		{"abcdefghij", "ab", "abcdefgh…"},
+		{"abcdefghij", "zz", "abcdefgh…"},
+		{"ééééé", "z", "éééé…"},
+	} {
+		if got := Excerpt(c.text, c.q, 8); got != c.want {
+			t.Errorf("Excerpt(%q, %q) = %q, want %q", c.text, c.q, got, c.want)
+		}
 	}
 }

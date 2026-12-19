@@ -1,6 +1,6 @@
 # Pull requests
 
-Status: agreed (§11: CLI merge first, shared numbers, anyone who may open issues, merge check needs git ≥ 2.38); plan steps 1–4 and 6 built, step 5 (CLI) next · 2026-12-18 · builds on issues (v0.1.x) and the compare view (v0.1.16)
+Status: agreed (§11: CLI merge first, shared numbers, anyone who may open issues, merge check needs git ≥ 2.38); plan steps 1–4 and 6 built, step 5 (CLI) next; §4–§6 state rules tightened after review (#126, #127) · 2026-12-19 · builds on issues (v0.1.x) and the compare view (v0.1.16)
 
 ## 1. Goals
 
@@ -87,9 +87,9 @@ type PullInfo struct {
 
 | Action | Who | Rule checked in the transaction |
 |---|---|---|
-| Open | anyone who may open issues on the repository | base and head are existing branches; head ≠ base; head has commits base lacks; no open pull request for the pair; issues are on |
+| Open | anyone who may open issues on the repository | base and head are existing branches still at the commits the opener was shown; head ≠ base; head has commits base lacks; no open pull request for the pair; issues are on |
 | Comment, edit, lock | as for issues | as for issues |
-| Close, reopen | the author, or anyone who can push base | not merged; to reopen, head still exists |
+| Close, reopen | the author, or anyone who can push base | not merged (a close first applies a merge it finds, §5.1); to reopen, both branches exist and head still has commits base lacks |
 | Retitle, edit body, mark draft or ready | the author, or admins | |
 | Change base | the author, or anyone who can push base | the new base exists; no open pull request for the new pair |
 
@@ -98,6 +98,13 @@ type PullInfo struct {
   public repository, anyone signed in may open one from an existing branch,
   as anyone may open an issue. Outsiders proposing their own changes need
   forks (§8).
+- **Branches are read in the transaction.** Every write that judges a pull
+  request's branches (opening, closing, reopening, and the writes of
+  §5.1 and §6) reads them inside its own transaction. The store's
+  transactions are serializable, so the write commits only if the branches
+  still hold the values it judged; otherwise it runs again on the new
+  values. A push that loses a race therefore cannot apply what it saw to a
+  pull request opened, or a branch moved, after it.
 - **Rate limits.** The issues' limits apply: people without a role post 20
   times an hour.
 
@@ -115,17 +122,43 @@ base. For those, the client says which pull request it merged (§5.2).
 Without that, the pull request stays open until someone closes it, as with
 any branch merged by hand on GitHub.
 
-The gateway notices merges in two places, so none is missed:
+The gateway notices merges in two places:
 
 1. **After a push** that moves a branch some open pull request targets
    (`pulls` record), outside the push's transaction. For each such pull
-   request, `IsAncestor(headOID, newBase)` decides whether to write
-   `merged`, in a transaction of its own that checks the pull request is
-   still open. Doing this outside the push keeps pushes as cheap as today,
-   and a failure here never fails a push.
+   request, a transaction of its own reads base and head and writes
+   `merged` if head's commit is in base. Doing this outside the push keeps
+   pushes as cheap as today, and a failure here never fails a push.
 2. **On reading.** The pull request's page and list check the same
    condition against the live refs, and write the change if step 1 was
    missed (a gateway restart between the push and the write).
+
+**What this does not guarantee.** Both checks look at the branches as they
+are now; there is no log of past ref values. If step 1's write is lost
+*and* head moves on before anyone looks at the pull request, its old head
+is no longer what head holds and the merge goes unseen: the pull request
+stays open, showing only the new commits. A ref-change log would close
+this gap, at the cost of a write per push; it is left out until it is
+seen to matter. `0git pr merge` (§5.2) names the pull request in the push
+itself, which closes the gap for merges made with it.
+
+**Merge and close race.** A close reads the branches in its transaction and
+first applies what it finds: if head is already in base, the pull request
+is recorded as merged (by whoever set base) and the close does nothing. A
+close that commits before the merging push stays closed, and the push then
+leaves it alone, since only open pull requests are checked.
+
+**The commits a merged pull request shows** are head against base as it
+was just before the merging push: the value the push moved base from when
+the gateway saw it; else, for a merge commit that brought head in through a
+later parent, its first parent. A close keeps both branches' values as
+they are at the close.
+
+**The command the page shows** merges the reviewed head commit by its id,
+not whatever the branch holds when it runs, into base as the server has it
+(`git switch --detach origin/<base>`), not a local branch that may hold
+commits of its own. Its push is not forced, so it fails if base moved
+meanwhile. A fast-forward is `git push origin <head commit>:refs/heads/<base>`.
 
 ### 5.2 `0git pr merge`
 
@@ -200,7 +233,7 @@ heavy-view pool, like compare.
 |---|---|
 | Head gets new commits | A `head_pushed` event is written after the push (best effort, like §5.1). The page shows the live head, so a missed event only loses a timeline line. Reviews (phase 2) of an older head show as outdated. |
 | Head force-pushed | The same event, marked *force-pushed*. |
-| Head deleted | The pull request stays open and says so. It can be closed, not merged. Pushing the branch again restores it (`head_restored`). |
+| Head deleted | The pull request stays open and says so. It can be closed, not merged: once its deletion is recorded, a later push that puts its last commit in base does not mark it merged. A push that merges head and deletes it at once does (its last commit is checked, since its deletion was not recorded yet). Pushing the branch again restores it (`head_restored`). |
 | Base deleted | The pull request stays open until retargeted or closed. |
 | Merged | Merged (§5.1). The merge commit links to its commit page. |
 

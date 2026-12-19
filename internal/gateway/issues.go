@@ -476,7 +476,7 @@ func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []str
 	switch {
 	case len(rest) == 2:
 		action := rest[1]
-		err = t.rp.UpdateIssue(ctx, n, pv.wrap(ctx, t, s.now().Unix(), &preN, func(tx store.Tx, is *repo.Issue) ([]repo.IssueEvent, error) {
+		change := func(tx store.Tx, is *repo.Issue) ([]repo.IssueEvent, error) {
 			role, err := issueGuard(r, t, tx, user)
 			if err != nil {
 				return nil, err
@@ -590,7 +590,19 @@ func (s *Server) uiIssuesPost(w http.ResponseWriter, r *http.Request, rest []str
 				return []repo.IssueEvent{{Kind: kind, Author: me}}, nil
 			}
 			return nil, errNoAction
-		}))
+		}
+		// A pull request's branches may have moved, by another gateway,
+		// to commits this one's mirror lacks: it catches up and tries
+		// again rather than judge them without their commits.
+		for try := 0; ; try++ {
+			err = t.rp.UpdateIssue(ctx, n, pv.wrap(ctx, t, s.now().Unix(), &preN, change))
+			if !errors.Is(err, errMirrorBehind) || try == 2 {
+				break
+			}
+			if pv, err = s.pullPostFor(ctx, t, n); err != nil {
+				break
+			}
+		}
 	case len(rest) == 4 && rest[1] == "c":
 		seq, perr := strconv.Atoi(rest[2])
 		if perr != nil {

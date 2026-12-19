@@ -184,7 +184,7 @@ func (s *Server) pullFor(ctx context.Context, b *browse, is *repo.Issue, tab, us
 		if !v.FastForward {
 			v.Merge, v.Checked = s.mergeStatus(ctx, b.g, v.BaseOID, v.HeadOID)
 		}
-		v.MergeCmd = mergeCommand(is.N, v.Base, v.Head, v.HeadOID, v.FastForward)
+		v.MergeCmd = mergeCommand(is.N, v.Base, v.Head, v.BaseOID, v.HeadOID, v.FastForward)
 		// A merge only adds to base, which writers may do to a protected
 		// branch too.
 		v.CanMergeHere = effective(b.st.ACL, b.rv.OrgRole, user) >= repo.RoleWriter
@@ -192,18 +192,21 @@ func (s *Server) pullFor(ctx context.Context, b *browse, is *repo.Issue, tab, us
 	return v
 }
 
-// mergeCommand is the git to copy that merges the reviewed head commit
-// (not whatever the branch holds by the time it runs) into base as it is
-// on the server (not a local branch that may hold commits of its own).
-// The push is not forced: it fails if base moved meanwhile.
-func mergeCommand(n int, base, head, headOID string, fastForward bool) string {
+// mergeCommand is the git to copy that merges the reviewed commits: head
+// as the page showed it (not whatever the branch holds by the time it
+// runs) into base as the page showed it, by commit id, so no local branch
+// or ref named like origin/<base> can stand in for it. The push is leased
+// on that base commit: it fails if base moved or was deleted meanwhile,
+// rather than overwriting or recreating it.
+func mergeCommand(n int, base, head, baseOID, headOID string, fastForward bool) string {
 	dst := shellQuote("refs/heads/" + base)
+	lease := "--force-with-lease=" + dst + ":" + baseOID
 	if fastForward {
-		return fmt.Sprintf("git fetch origin && git push origin %s:%s", headOID, dst)
+		return fmt.Sprintf("git fetch origin && git push %s origin %s:%s", lease, headOID, dst)
 	}
 	msg := shellQuote(fmt.Sprintf("Merge pull request #%d from %s", n, head))
-	return fmt.Sprintf("git fetch origin && git switch --detach %s && git merge --no-ff -m %s %s && git push origin HEAD:%s",
-		shellQuote("origin/"+base), msg, headOID, dst)
+	return fmt.Sprintf("git fetch origin && git switch --detach %s && git merge --no-ff -m %s %s && git push %s origin HEAD:%s",
+		baseOID, msg, headOID, lease, dst)
 }
 
 // shellQuote quotes a branch name for a command shown to copy: a name
@@ -314,7 +317,13 @@ func pullChanges(is *repo.Issue, refs map[string]repo.RefEntry, before map[strin
 	}
 	if baseOK && tip != "" && g.Has(tip) && g.Has(base) && g.IsAncestor(tip, base) {
 		by := who.name(pr.Base, be)
-		pr.BaseOID = preMerge(g, pr.BaseOID, before[pr.Base], base, tip)
+		from := before[pr.Base]
+		if from == "" && be.Update != nil && be.Update.New == base {
+			// Not seen by the push itself (its write was missed): the
+			// signed statement that set base says what it moved from.
+			from = be.Update.Old
+		}
+		pr.BaseOID = preMerge(g, pr.BaseOID, from, base, tip)
 		pr.HeadOID, pr.Merged, pr.MergedBy, pr.MergeOID = tip, now, by, base
 		is.State, is.Closed, is.ClosedBy = repo.IssueClosed, now, by
 		return []repo.IssueEvent{{Kind: repo.EventMerged, Author: by, Body: base}}
@@ -340,7 +349,8 @@ func pullChanges(is *repo.Issue, refs map[string]repo.RefEntry, before map[strin
 
 // preMerge is base as it was just before the push that merged tip, which
 // a merged pull request's commits are shown against: what the push moved
-// it from when known; else, for a merge commit that brought tip in through
+// it from when known (from the push, or the signed statement that set
+// base); else, for a merge commit that brought tip in through
 // a later parent, its first parent; else the base last written (stored).
 func preMerge(g *gitx.Git, stored, from, merge, tip string) string {
 	if from != "" && from != merge && g.Has(from) && !g.IsAncestor(tip, from) {
@@ -365,6 +375,11 @@ func (s *Server) applyPull(ctx context.Context, t *target, g *gitx.Git, n int, b
 		if err != nil {
 			return nil, err
 		}
+		if !hasAll(g, refs) {
+			// Moved since, by another gateway: left to the next push or
+			// read, which sees their commits.
+			return nil, errNoChange
+		}
 		evs := pullChanges(is, refs, before, g, who, s.now().Unix())
 		if len(evs) == 0 {
 			return nil, errNoChange
@@ -378,6 +393,20 @@ func (s *Server) applyPull(ctx context.Context, t *target, g *gitx.Git, n int, b
 }
 
 var errNoChange = errors.New("no change")
+
+// errMirrorBehind is a transaction that read branches at commits the
+// mirror does not hold yet.
+var errMirrorBehind = errors.New("the branches moved just now: try again")
+
+// hasAll reports whether the mirror holds every ref's commit.
+func hasAll(g *gitx.Git, refs map[string]repo.RefEntry) bool {
+	for _, e := range refs {
+		if !g.Has(e.OID) {
+			return false
+		}
+	}
+	return true
+}
 
 var errBranchesMoved = errors.New("a branch moved or was deleted just now: look at the comparison again")
 
@@ -517,6 +546,9 @@ func (p *pullPost) wrap(ctx context.Context, t *target, now int64, preN *int, fn
 			if err != nil {
 				return nil, err
 			}
+			if !hasAll(p.g, live) {
+				return nil, errMirrorBehind
+			}
 			p.live = live
 			pre = pullChanges(is, live, nil, p.g, p.who, now)
 			*preN = len(pre)
@@ -595,6 +627,16 @@ func (s *Server) uiPullOpen(w http.ResponseWriter, r *http.Request) {
 	he, ok2 := b.st.Refs[head]
 	if !ok1 || !ok2 {
 		fail(errors.New("both branches must exist"))
+		return
+	}
+	// The commits the compare page showed (a form from an older page
+	// carries none): opened only if the branches are still there.
+	if want := r.PostFormValue("base_oid"); want != "" && want != be.OID {
+		fail(errBranchesMoved)
+		return
+	}
+	if want := r.PostFormValue("head_oid"); want != "" && want != he.OID {
+		fail(errBranchesMoved)
 		return
 	}
 	if b.g.CountRange(be.OID, he.OID) == 0 {

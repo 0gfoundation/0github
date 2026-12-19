@@ -157,3 +157,14 @@ func TestMarkMatches(t *testing.T) {
 		}
 	}
 }
+
+func TestFileType(t *testing.T) {
+	for name, want := range map[string]string{
+		"main.go": "go", "README.md": "md", "Makefile": "makefile", "go.mod": "deps", ".gitignore": "git",
+		"a.YAML": "yml", "logo.PNG": "img", "noext": "", "x.weird": "", "LICENSE": "license",
+	} {
+		if got := fileType(name); got != want {
+			t.Errorf("fileType(%q) = %q, want %q", name, got, want)
+		}
+	}
+}

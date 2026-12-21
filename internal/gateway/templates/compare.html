@@ -44,7 +44,7 @@
     <tr class="commitrow">
       <td><a class="subj" href="/{{$r.Name}}/-/commit/{{.OID}}">{{.Subject}}</a>
         <div class="muted small">{{.Author}} committed {{ago .Time}}</div></td>
-      <td class="right"><a class="sha" href="/{{$r.Name}}/-/commit/{{.OID}}">{{short .OID}}</a></td>
+      <td class="right"><a class="sha" href="/{{$r.Name}}/-/commit/{{.OID}}">{{glyph .OID}}{{short .OID}}</a></td>
     </tr>
     {{end}}
     {{if gt $d.Count (len $d.Commits)}}<tr><td colspan="2" class="muted small">and {{sub $d.Count (len $d.Commits)}} older…</td></tr>{{end}}

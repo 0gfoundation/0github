@@ -168,3 +168,26 @@ func TestFileType(t *testing.T) {
 		}
 	}
 }
+
+// A commit id draws as cells whose strength is its hex digits, in order;
+// anything but hex draws nothing.
+func TestGlyph(t *testing.T) {
+	g := string(glyph("0f48c000", 1, 8, 3, 10, 1, false))
+	for _, want := range []string{`<rect class="g0" x="0" y="0"`, `<rect class="g3" x="4" y="0"`, `<rect class="g1" x="8"`, `<rect class="g2" x="12"`, `viewBox="0 0 31 10"`} {
+		if !strings.Contains(g, want) {
+			t.Errorf("glyph lacks %q: %s", want, g)
+		}
+	}
+	if strings.Count(g, "<rect") != 8 || strings.Contains(g, "--i") {
+		t.Errorf("glyph: %s", g)
+	}
+	lg := string(glyph(strings.Repeat("a", 40), 2, 12, 8, 8, 2, true))
+	if strings.Count(lg, "<rect") != 24 || !strings.Contains(lg, `x="110" y="10"`) || !strings.Contains(lg, `style="--i:23"`) {
+		t.Errorf("large glyph: %s", lg)
+	}
+	for _, bad := range []string{"", "abc", `"><script>`, "zzzzzzzz"} {
+		if g := glyph(bad, 1, 8, 3, 10, 1, false); g != "" {
+			t.Errorf("glyph(%q) = %s", bad, g)
+		}
+	}
+}

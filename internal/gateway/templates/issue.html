@@ -49,7 +49,7 @@
   {{range .Commits}}
   <tr class="commitrow">
     <td><a class="subj" href="/{{$r.Name}}/-/commit/{{.OID}}">{{.Subject}}</a><div class="muted small">{{.Author}} committed {{ago .Time}}</div></td>
-    <td class="right"><a class="sha" href="/{{$r.Name}}/-/commit/{{.OID}}">{{short .OID}}</a>
+    <td class="right"><a class="sha" href="/{{$r.Name}}/-/commit/{{.OID}}">{{glyph .OID}}{{short .OID}}</a>
       <div class="small" style="margin-top:4px"><a href="/{{$r.Name}}/-/tree/{{.OID}}">Browse files</a></div></td>
   </tr>
   {{else}}<tr><td class="muted">No commits.</td></tr>{{end}}
@@ -108,10 +108,10 @@
     {{else if eq .Kind "locked"}}<span class="dot">{{template "i-lock2"}}</span><span><b>{{$p.Who .Author}}</b> locked this {{ago (unix .Created)}}</span>
     {{else if eq .Kind "unlocked"}}<span class="dot">{{template "i-lock2"}}</span><span><b>{{$p.Who .Author}}</b> unlocked this {{ago (unix .Created)}}</span>
     {{else if eq .Kind "retitled"}}<span class="dot">{{template "i-pencil"}}</span><span><b>{{$p.Who .Author}}</b> changed the title from <s>{{.Body}}</s> {{ago (unix .Created)}}</span>
-    {{else if eq .Kind "merged"}}<span class="dot closed">{{template "i-merged"}}</span><span>{{if .Author}}<b>{{$p.Who .Author}}</b> merged this{{else}}Merged{{end}} in <a class="sha" href="/{{$r.Name}}/-/commit/{{.Body}}">{{short .Body}}</a> {{ago (unix .Created)}}</span>
-    {{else if eq .Kind "head_pushed"}}<span class="dot">{{template "i-commit"}}</span><span>{{if .Author}}<b>{{$p.Who .Author}}</b> {{end}}{{if .Forced}}force-pushed{{else}}pushed to{{end}} the branch: <span class="sha">{{short (rangeOld .Body)}}</span> → <a class="sha" href="/{{$r.Name}}/-/commit/{{rangeNew .Body}}">{{short (rangeNew .Body)}}</a> {{ago (unix .Created)}}</span>
+    {{else if eq .Kind "merged"}}<span class="dot closed">{{template "i-merged"}}</span><span>{{if .Author}}<b>{{$p.Who .Author}}</b> merged this{{else}}Merged{{end}} in <a class="sha" href="/{{$r.Name}}/-/commit/{{.Body}}">{{glyph .Body}}{{short .Body}}</a> {{ago (unix .Created)}}</span>
+    {{else if eq .Kind "head_pushed"}}<span class="dot">{{template "i-commit"}}</span><span>{{if .Author}}<b>{{$p.Who .Author}}</b> {{end}}{{if .Forced}}force-pushed{{else}}pushed to{{end}} the branch: <span class="sha">{{glyph (rangeOld .Body)}}{{short (rangeOld .Body)}}</span> → <a class="sha" href="/{{$r.Name}}/-/commit/{{rangeNew .Body}}">{{glyph (rangeNew .Body)}}{{short (rangeNew .Body)}}</a> {{ago (unix .Created)}}</span>
     {{else if eq .Kind "head_deleted"}}<span class="dot declined">{{template "i-branch"}}</span><span>The branch was deleted {{ago (unix .Created)}}</span>
-    {{else if eq .Kind "head_restored"}}<span class="dot">{{template "i-branch"}}</span><span>{{if .Author}}<b>{{$p.Who .Author}}</b> pushed{{else}}Pushed{{end}} the branch again at <a class="sha" href="/{{$r.Name}}/-/commit/{{.Body}}">{{short .Body}}</a> {{ago (unix .Created)}}</span>{{end}}
+    {{else if eq .Kind "head_restored"}}<span class="dot">{{template "i-branch"}}</span><span>{{if .Author}}<b>{{$p.Who .Author}}</b> pushed{{else}}Pushed{{end}} the branch again at <a class="sha" href="/{{$r.Name}}/-/commit/{{.Body}}">{{glyph .Body}}{{short .Body}}</a> {{ago (unix .Created)}}</span>{{end}}
   </div>
   {{end}}
   {{end}}

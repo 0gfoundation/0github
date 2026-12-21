@@ -114,7 +114,7 @@ func (s *Server) formZG(w http.ResponseWriter, r *http.Request) (*zgSession, boo
 func zgRefused(err error) string {
 	switch account.Code(err) {
 	case "bad_code":
-		return "That code is wrong or expired: ask for a new one."
+		return "That code is wrong or expired: send a new code and try again."
 	case "invalid_session", "invalid_credential":
 		return "Your 0G sign-in expired: sign in again."
 	case "login_disabled":
@@ -161,12 +161,19 @@ func (s *Server) zgEmailStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ret := safeReturn(r.PostFormValue("return"))
+	// A resend comes from the code page, and a refusal goes back there
+	// rather than to an empty email form.
+	resend := r.PostFormValue("resend") != ""
+	back := "/-/signin?return=" + url.QueryEscape(ret)
+	addr, err := mail.ParseAddress(strings.TrimSpace(r.PostFormValue("email")))
+	if err == nil && resend {
+		back = "/-/signin?email=" + url.QueryEscape(addr.Address) + "&return=" + url.QueryEscape(ret)
+	}
 	if !s.mailLimit.allow(clientIP(r), s.now()) {
 		flash(w, "err", "Too many codes asked for from here: wait a few minutes.")
-		http.Redirect(w, r, "/-/signin?return="+url.QueryEscape(ret), http.StatusSeeOther)
+		http.Redirect(w, r, back, http.StatusSeeOther)
 		return
 	}
-	addr, err := mail.ParseAddress(strings.TrimSpace(r.PostFormValue("email")))
 	if err == nil {
 		err = s.Accounts.EmailStart(r.Context(), addr.Address)
 	}
@@ -177,8 +184,11 @@ func (s *Server) zgEmailStart(w http.ResponseWriter, r *http.Request) {
 			s.logf("0G sign-in start: %v", err)
 		}
 		flash(w, "err", msg)
-		http.Redirect(w, r, "/-/signin?return="+url.QueryEscape(ret), http.StatusSeeOther)
+		http.Redirect(w, r, back, http.StatusSeeOther)
 		return
+	}
+	if resend {
+		flash(w, "ok", "We sent a new code to "+addr.Address+". Codes sent before it no longer work.")
 	}
 	http.Redirect(w, r, "/-/signin?email="+url.QueryEscape(addr.Address)+"&return="+url.QueryEscape(ret), http.StatusSeeOther)
 }

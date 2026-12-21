@@ -13,7 +13,13 @@
     <input type="text" name="code" placeholder="Enter the code" required autocomplete="one-time-code" inputmode="numeric" spellcheck="false" aria-label="Code" autofocus class="mono" style="text-align:center;font-size:18px;letter-spacing:4px">
     <button class="btn primary">Sign in</button>
   </form>
-  <p class="center small" style="margin:16px 0 0"><a href="/-/signin{{if $d.Return}}?return={{$d.Return}}{{end}}">Use a different email</a></p>
+  <form method="post" action="/-/auth/email/start" class="resend">
+    <input type="hidden" name="email" value="{{$d.Email}}">
+    <input type="hidden" name="return" value="{{$d.Return}}">
+    <input type="hidden" name="resend" value="1">
+    <span class="muted small">Code expired or never arrived?</span> <button class="btn ghost">Send a new code</button>
+  </form>
+  <p class="center small" style="margin:4px 0 0"><a href="/-/signin{{if $d.Return}}?return={{$d.Return}}{{end}}">Use a different email</a></p>
   {{else}}
   <h1>Welcome to 0github</h1>
   <p class="sub">Sign in or create an account. No password needed.</p>

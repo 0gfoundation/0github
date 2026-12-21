@@ -14,7 +14,7 @@
   {{else if $d.Binary}}<div class="empty muted">Binary file: no lines to blame.</div>
   {{else}}<div class="code blame"><table>
     {{range $d.Runs}}{{$run := .}}{{range $i, $l := .Lines}}<tr id="L{{add $run.Start $i}}" {{if eq $i 0}}class="first"{{end}}>
-      <td class="blamer">{{if eq $i 0}}<a class="sha" href="/{{$r.Name}}/-/commit/{{$run.OID}}" title="{{$run.Subject}}">{{short $run.OID}}</a> <span class="muted small">{{$run.Author}} · {{ago $run.Time}}</span>{{end}}</td>
+      <td class="blamer">{{if eq $i 0}}<a class="sha" href="/{{$r.Name}}/-/commit/{{$run.OID}}" title="{{$run.Subject}}">{{glyph $run.OID}}{{short $run.OID}}</a> <span class="muted small">{{$run.Author}} · {{ago $run.Time}}</span>{{end}}</td>
       <td class="ln"><a href="#L{{add $run.Start $i}}">{{add $run.Start $i}}</a></td><td>{{$l}}</td></tr>{{end}}{{end}}
   </table></div>{{end}}
 </div>

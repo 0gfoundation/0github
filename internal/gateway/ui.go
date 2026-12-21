@@ -81,6 +81,8 @@ func init() {
 		"unix":      func(n int64) time.Time { return time.Unix(n, 0) },
 		"usd":       usd,
 		"hue":       hue,
+		"glyph":     func(oid string) template.HTML { return glyph(oid, 1, 8, 3, 10, 1, false) },
+		"glyphLg":   func(oid string) template.HTML { return glyph(oid, 2, 12, 8, 8, 2, true) },
 		"ftype":     fileType,
 		"expiresIn": expiresIn,
 		"roleName":  roleName,
@@ -383,6 +385,7 @@ type repoView struct {
 	OrgRole         org.Role // the signed-in user's, in the repository's organization
 	Ref             string   // the ref being browsed, "" if none
 	Head            string   // the revision the repository opens on, as linked (linkRef)
+	HeadOID         string   // the commit Head names, for the header's glyph; "" if unknown
 	Branches        []refLink
 	ACL             *repo.ACL
 	Empty           bool
@@ -528,11 +531,11 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request) (*browse, bool) {
 	}
 	// The default branch is linked by a name that opens it, not an
 	// equal-named tag (#68).
-	if _, ok := st.Refs[st.Head]; ok && strings.HasPrefix(st.Head, "refs/heads/") {
-		rv.Head = b.linkRef(st.Head)
+	if e, ok := st.Refs[st.Head]; ok && strings.HasPrefix(st.Head, "refs/heads/") {
+		rv.Head, rv.HeadOID = b.linkRef(st.Head), e.OID
 	} else {
 		if len(rv.Branches) > 0 {
-			rv.Head = rv.Branches[0].Link
+			rv.Head, rv.HeadOID = rv.Branches[0].Link, st.Refs["refs/heads/"+rv.Branches[0].Label].OID
 		} else {
 			// No branch: a repository of tags only opens on its last
 			// tag by name that is a commit (a tag may name a file),
@@ -545,8 +548,8 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request) (*browse, bool) {
 			}
 			sort.Sort(sort.Reverse(sort.StringSlice(tags)))
 			for _, tag := range tags {
-				if _, err := g.Peel(st.Refs["refs/tags/"+tag].OID); err == nil {
-					rv.Head = b.linkRef("refs/tags/" + tag)
+				if c, err := g.Peel(st.Refs["refs/tags/"+tag].OID); err == nil {
+					rv.Head, rv.HeadOID = b.linkRef("refs/tags/"+tag), c
 					break
 				}
 			}
@@ -1486,6 +1489,34 @@ func crumbs(p string) []crumb {
 }
 
 // hue is a stable color for a name's avatar, 0 to 359.
+// glyph draws a commit id as rows×cols cells of w×h pixels, gap apart:
+// cell i shows hex digit i of the id at one of four strengths, so the
+// same commit always draws the same glyph, and the first cells are the
+// short id the page prints beside it. A numbered glyph's cells carry
+// their index, for the header's one-time settle.
+func glyph(oid string, rows, cols, w, h, gap int, numbered bool) template.HTML {
+	n := rows * cols
+	if len(oid) < n {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, `<svg class="glyph" viewBox="0 0 %d %d" width="%d" height="%d" aria-hidden="true">`,
+		cols*(w+gap)-gap, rows*(h+gap)-gap, cols*(w+gap)-gap, rows*(h+gap)-gap)
+	for i := 0; i < n; i++ {
+		v, err := strconv.ParseUint(oid[i:i+1], 16, 8)
+		if err != nil {
+			return ""
+		}
+		fmt.Fprintf(&b, `<rect class="g%d" x="%d" y="%d" width="%d" height="%d"`, v>>2, i%cols*(w+gap), i/cols*(h+gap), w, h)
+		if numbered {
+			fmt.Fprintf(&b, ` style="--i:%d"`, i)
+		}
+		b.WriteString("/>")
+	}
+	b.WriteString("</svg>")
+	return template.HTML(b.String())
+}
+
 func hue(name string) int {
 	h := uint32(2166136261)
 	for i := 0; i < len(name); i++ {

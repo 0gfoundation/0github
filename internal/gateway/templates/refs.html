@@ -11,8 +11,8 @@
         {{if and .Link (eq .Kind "branch") (not .Default) $r.Head}}<a class="small" href="/{{$r.Name}}/-/compare/{{pe $r.Head}}...{{pe .Link}}">compare</a>{{end}}
         {{range .Pulls}}<a class="badge" href="/{{$r.Name}}/-/pulls/{{.}}">{{template "i-pull"}}#{{.}}</a>{{end}}
         {{if .Protected}}<span class="badge warn">protected</span>{{end}}
-        {{if .Type}}<div class="small muted">{{.Type}} <span class="sha">{{short .OID}}</span></div>{{end}}
-        {{with .Commit}}<div class="small muted"><a class="sha" href="/{{$r.Name}}/-/commit/{{.OID}}">{{short .OID}}</a> {{.Subject}} · {{ago .Time}}</div>{{end}}</td>
+        {{if .Type}}<div class="small muted">{{.Type}} <span class="sha">{{glyph .OID}}{{short .OID}}</span></div>{{end}}
+        {{with .Commit}}<div class="small muted"><a class="sha" href="/{{$r.Name}}/-/commit/{{.OID}}">{{glyph .OID}}{{short .OID}}</a> {{.Subject}} · {{ago .Time}}</div>{{end}}</td>
       <td class="right small">
         {{if .HasStatement}}
           {{if .Verified}}<span class="badge ok" title="Pushed with a signature that checks out">{{template "i-check"}}verified</span>{{else}}<span class="badge bad" title="The signature does not check out">unverified</span>{{end}}

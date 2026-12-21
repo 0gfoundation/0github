@@ -13,7 +13,7 @@
     <tr class="commitrow">
       <td><a class="subj" href="/{{$r.Name}}/-/commit/{{.OID}}">{{.Subject}}</a>
         <div class="muted small">{{.Author}} committed {{ago .Time}}</div></td>
-      <td class="right"><a class="sha" href="/{{$r.Name}}/-/commit/{{.OID}}">{{short .OID}}</a>
+      <td class="right"><a class="sha" href="/{{$r.Name}}/-/commit/{{.OID}}">{{glyph .OID}}{{short .OID}}</a>
         <div class="small" style="margin-top:4px"><a href="/{{$r.Name}}/-/tree/{{.OID}}">Browse files</a></div></td>
     </tr>
     {{else}}

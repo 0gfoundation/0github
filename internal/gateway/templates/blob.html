@@ -8,7 +8,7 @@
   {{with $d.Last}}
   <div class="boxhead">
     <span class="grow"><a href="/{{$r.Name}}/-/commit/{{.OID}}" class="commitrow"><span class="subj">{{.Subject}}</span></a><span class="muted small"> · {{.Author}}</span></span>
-    <a class="sha" href="/{{$r.Name}}/-/commit/{{.OID}}">{{short .OID}}</a><span class="muted small">{{ago .Time}}</span>
+    <a class="sha" href="/{{$r.Name}}/-/commit/{{.OID}}">{{glyph .OID}}{{short .OID}}</a><span class="muted small">{{ago .Time}}</span>
   </div>
   {{end}}
   <div class="boxhead">

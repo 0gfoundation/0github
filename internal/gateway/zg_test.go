@@ -232,3 +232,49 @@ func TestMailLimit(t *testing.T) {
 		t.Fatal("limiter")
 	}
 }
+
+// A code that expired is replaced from the code page itself: the person
+// asks for a new one without typing the address again, and a refusal
+// (here, too many codes) keeps them on that page.
+func TestZGResendCode(t *testing.T) {
+	r := newRig(t)
+	f := accounttest.New()
+	defer f.Close()
+	r.gw.Accounts = &account.Client{Base: f.URL}
+	b := newBrowser(t, r.srv.URL)
+	const email = "alice@example.com"
+	b.form("/-/auth/email/start", url.Values{"email": {email}, "return": {"/alice"}})
+	old := f.Code(email)
+	_, body := b.get("/-/signin?email=" + url.QueryEscape(email) + "&return=%2Falice")
+	for _, want := range []string{`name="resend" value="1"`, `<input type="hidden" name="email" value="` + email + `">`, "Send a new code"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("code page lacks %q:\n%s", want, body)
+		}
+	}
+	code, _, h := b.form("/-/auth/email/start", url.Values{"email": {email}, "return": {"/alice"}, "resend": {"1"}})
+	if code != http.StatusSeeOther || h.Get("Location") != "/-/signin?email=alice%40example.com&return=%2Falice" {
+		t.Fatalf("resend: %d %s", code, h.Get("Location"))
+	}
+	if msg := flashOf(t, b, h.Get("Location")); !strings.Contains(msg, "We sent a new code to "+email) {
+		t.Fatalf("resend flash: %q", msg)
+	}
+	if f.Code(email) == old {
+		t.Fatal("no new code was sent")
+	}
+	if _, _, h := b.form("/-/auth/email/verify", url.Values{"email": {email}, "code": {old}}); !strings.HasPrefix(h.Get("Location"), "/-/signin?email=") {
+		t.Fatalf("the replaced code still signs in: %s", h.Get("Location"))
+	}
+	for i := 0; i < 3; i++ { // 2 codes so far; the limit is 5
+		b.form("/-/auth/email/start", url.Values{"email": {email}, "resend": {"1"}})
+	}
+	_, _, h = b.form("/-/auth/email/start", url.Values{"email": {email}, "resend": {"1"}})
+	if h.Get("Location") != "/-/signin?email=alice%40example.com&return=" {
+		t.Fatalf("a refused resend leaves the code page: %s", h.Get("Location"))
+	}
+	if msg := flashOf(t, b, h.Get("Location")); !strings.Contains(msg, "Too many codes") {
+		t.Fatalf("refused resend flash: %q", msg)
+	}
+	if _, _, h := b.form("/-/auth/email/verify", url.Values{"email": {email}, "code": {f.Code(email)}, "return": {"/alice"}}); strings.HasPrefix(h.Get("Location"), "/-/signin") {
+		t.Fatalf("the newest code does not sign in: %s", h.Get("Location"))
+	}
+}
